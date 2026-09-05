@@ -507,7 +507,28 @@ dialog[open] {
   color: var(--cobalt);
 }
 .option button {
-  margin-top: 10px;
+  margin-top: 0;
+}
+.option-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.option .reserve {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 0 16px;
+  border-radius: 6px;
+  color: var(--paper);
+  background: var(--cobalt);
+  text-decoration: none;
+}
+.option .reserve:focus-visible {
+  outline: 2px solid var(--navy);
+  outline-offset: 3px;
 }
 a {
   overflow-wrap: anywhere;

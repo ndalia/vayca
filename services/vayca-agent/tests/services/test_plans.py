@@ -21,7 +21,14 @@ def test_conversational_plan_routes_and_private_button():
         "What am I doing tomorrow?",
     ):
         assert plan_intent(query) == "view", query
-    for query in ("What should we do there?", "Recommend things to do", "Any ideas for Seattle?"):
+    for query in (
+        "What should we do there?",
+        "Recommend things to do",
+        "Any ideas for Seattle?",
+        "Where should we eat in Seattle?",
+        "Find me a restaurant",
+        "Book a table for two",
+    ):
         assert plan_intent(query) == "recommend", query
     for query in ("Move it back an hour", "Cancel lunch", "Add the second option"):
         assert plan_intent(query) == "edit" and plan_request(query)
@@ -39,6 +46,43 @@ def test_conversational_plan_routes_and_private_button():
         itinerary_button("https://example.com/itinerary?trip=unsafe", "https://example.com")[1]
         is None
     )
+
+
+def test_booking_links_require_independent_public_source_evidence():
+    option = Option(
+        title="Cafe",
+        kind="dining",
+        location="Seattle",
+        reason="Italian food",
+        source_url="https://example.com/cafe",
+        source_title="Cafe",
+        reservation_url="https://www.opentable.com/r/example-cafe-seattle",
+    )
+    sources = [{"url": option.source_url}]
+    response = NS(
+        output_parsed=Options(options=[option]),
+        output=[NS(type="web_search_call", action=NS(sources=sources))],
+    )
+    assert verified_options(response)[0]["reservation_url"] is None
+    sources.append({"url": option.reservation_url})
+    assert verified_options(response)[0]["reservation_url"] == option.reservation_url
+    sources.pop(0)
+    assert verified_options(response)[0]["source_url"] == option.reservation_url
+    assert verified_options(response)[0]["source_title"] == "Reservation page"
+    sources.append({"url": option.source_url})
+    for unsafe in (
+        "https://127.0.0.1/book",
+        "https://user:password@example.com/book",
+        "http://example.com/book",
+        "javascript:alert(1)",
+        "https://example.com/\nbook",
+    ):
+        option.reservation_url = unsafe
+        sources.append({"url": unsafe})
+        assert verified_options(response)[0]["reservation_url"] is None
+    option.reservation_url = option.source_url
+    option.kind = "activity"
+    assert verified_options(response)[0]["reservation_url"] is None
 
 
 def test_itinerary_timezone_labels_follow_the_event_date():

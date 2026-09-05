@@ -79,7 +79,9 @@ def plan_intent(text):
         return None
     if re.search(
         r"\b(?:recommend\w*|suggest\w*|things to do|help me plan|what (?:can|should|could) "
-        r"(?:i|we) (?:do|visit|see)|anything fun|ideas for)\b",
+        r"(?:i|we) (?:do|visit|see)|anything fun|ideas for|where (?:can|should|could) "
+        r"(?:i|we) (?:eat|dine)|find (?:me |us )?(?:a |some )?restaurants?|"
+        r"(?:book|reserve) (?:me |us )?(?:a )?table)\b",
         text,
     ):
         return "recommend"
@@ -325,6 +327,17 @@ async def plan_reply(coordinator, envelope):
                         "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                     },
                 }
+            if re.search(
+                r"\b(?:eat|dine|dining|food|restaurants?|table|dinner|lunch|breakfast)\b",
+                text,
+                re.I,
+            ):
+                return (
+                    f"For {view['trip']['name']}, any dining preferences or dietary needs "
+                    "beyond what you already mentioned? Cuisine, budget, neighborhood and party "
+                    "size help. You can say “use my request”.\n"
+                    "I'll find options and booking links; you complete the reservation."
+                )
             return (
                 f"For {view['trip']['name']}, what sounds fun—food, outdoors, museums, "
                 "shopping, or something else? Any budget or things to avoid?\n"
@@ -351,15 +364,25 @@ async def plan_reply(coordinator, envelope):
                 "plan_clarification": None,
                 "recommendation_options": {
                     "trip_id": str(trip_id),
-                    "options": result["options"],
+                    **result,
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
             }
         lines = [f"A few ideas for {view['trip']['name']}:"]
         for index, option in enumerate(result["options"], 1):
-            lines.append(
-                f"\n{index}. {option['title']}\n{option['reason']}\n{option['source_url']}"
+            lines.append(f"\n{index}. {option['title'][:80]}\n{option['reason'][:100]}")
+        if result["options"] and (coordinator.itinerary_base_url or "").startswith("https://"):
+            editor = await editor_reply(coordinator, envelope, view)
+            link = next(line for line in editor.splitlines() if line.startswith("https://"))
+            return (
+                "\n".join(lines)
+                + "\n\nView your plan for sources, Reserve links and Add as an idea. "
+                "Nothing is booked.\n" + link + "\nPrivate edit access · 2 hours. Don't forward it."
             )
+        for option in result["options"]:
+            lines.append(option["source_url"])
+            if option.get("reservation_url"):
+                lines.append("Reserve: " + option["reservation_url"])
         return (
             "\n".join(lines)
             + "\n\n"

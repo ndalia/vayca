@@ -1,5 +1,6 @@
 """Trip-scoped editor API. Never accepts user/tenant ownership headers."""
 
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -7,6 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
 from vayca_agent.api.dependencies import get_container
+from vayca_agent.db.models import Conversation
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.services.plans import (
     PlanConflict,
@@ -63,6 +65,15 @@ async def get_agenda(auth=Depends(access)):
     async with coordinator._unit_of_work() as uow:
         await grant_scope(uow.repository, token)
         result = await agenda(uow.repository, *scope)
+        conversation = await uow.repository.session.get(Conversation, UUID(token.split(".")[0]))
+        recent = conversation.metadata_json.get("recommendation_options")
+        result["recommendations"] = (
+            recent
+            if recent
+            and recent.get("trip_id") == str(scope[2])
+            and datetime.fromisoformat(recent["expires_at"]) > datetime.now(UTC)
+            else None
+        )
     return JSONResponse(result, headers=HEADERS)
 
 
@@ -75,7 +86,23 @@ async def add_item(data: PlanCreate, auth=Depends(access)):
 async def recommendations(data: RecommendationRequest, auth=Depends(access)):
     coordinator, scope, token = auth
     try:
-        return JSONResponse(await recommend(coordinator, scope, data.query), headers=HEADERS)
+        result = await recommend(coordinator, scope, data.query)
+        async with coordinator._unit_of_work() as uow:
+            await grant_scope(uow.repository, token)
+            conversation = await uow.repository.session.get(Conversation, UUID(token.split(".")[0]))
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "recommendation_options": {
+                    **result,
+                    "trip_id": str(scope[2]),
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+                },
+            }
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(
+            401, "This link expired. Request a new one in WhatsApp.", headers=HEADERS
+        ) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc), headers=HEADERS) from exc
 

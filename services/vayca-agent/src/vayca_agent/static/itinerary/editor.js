@@ -148,6 +148,7 @@ async function load() {
     if ([...$('day').options].some((o) => o.value === current)) $('day').value = current;
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
     render();
+    renderRecommendations(view.recommendations);
   } catch (error) {
     $('message').textContent = error.message;
   } finally {
@@ -326,6 +327,45 @@ function refreshOnReturn() {
 }
 addEventListener('focus', refreshOnReturn);
 document.addEventListener('visibilitychange', refreshOnReturn);
+function renderRecommendations(result) {
+  $('options').replaceChildren();
+  $('research-message').textContent = result?.notice || '';
+  if (!result?.options?.length) return;
+  document.querySelector('.research').open = true;
+  result.options.forEach((option) => {
+    const row = element('article', null, 'option');
+    row.append(element('h3', option.title), element('p', option.reason));
+    const source = element('a', 'Source: ' + option.source_title);
+    source.href = option.source_url;
+    source.target = '_blank';
+    source.rel = 'noopener noreferrer';
+    row.append(source);
+    const actions = element('div', null, 'option-actions');
+    if (option.kind === 'dining' && option.reservation_url) {
+      const reserve = element('a', 'Reserve ↗', 'reserve');
+      reserve.href = option.reservation_url;
+      reserve.target = '_blank';
+      reserve.rel = 'noopener noreferrer';
+      reserve.setAttribute('aria-label', 'Reserve at ' + option.title + ' (external booking page)');
+      actions.append(reserve);
+    } else if (option.kind === 'dining') {
+      row.append(element('p', 'No booking link verified. Check the venue website.', 'optional'));
+    }
+    const button = element('button', 'Add as an idea', 'quiet');
+    button.addEventListener('click', () =>
+      openEditor({
+        title: option.title,
+        status: 'idea',
+        kind: option.kind,
+        location: option.location,
+        note: option.reason + '\nSource: ' + option.source_url,
+      }),
+    );
+    actions.append(button);
+    row.append(actions);
+    $('options').append(row);
+  });
+}
 $('research-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('research-button').disabled = true;
@@ -336,28 +376,7 @@ $('research-form').addEventListener('submit', async (event) => {
       method: 'POST',
       body: JSON.stringify({ query: $('research-query').value }),
     });
-    $('research-message').textContent = result.notice;
-    result.options.forEach((option) => {
-      const row = element('article', null, 'option');
-      row.append(element('h3', option.title), element('p', option.reason));
-      const source = element('a', 'Source: ' + option.source_title);
-      source.href = option.source_url;
-      source.target = '_blank';
-      source.rel = 'noopener noreferrer';
-      row.append(source);
-      const button = element('button', 'Add as an idea', 'quiet');
-      button.addEventListener('click', () =>
-        openEditor({
-          title: option.title,
-          status: 'idea',
-          kind: option.kind,
-          location: option.location,
-          note: option.reason + '\nSource: ' + option.source_url,
-        }),
-      );
-      row.append(document.createElement('br'), button);
-      $('options').append(row);
-    });
+    renderRecommendations(result);
   } catch (error) {
     $('research-message').textContent = error.message;
   } finally {

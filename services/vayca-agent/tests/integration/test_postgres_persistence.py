@@ -162,7 +162,19 @@ async def test_named_itinerary_overrides_active_trip(engine):
     coordinator.recommendation_client = NS(responses=NS(parse=fake_search))
     answer = envelope.model_copy(update={"text": "Museums and food, under $40, no hiking"})
     assert await plan_reply(coordinator, answer.model_copy(update={"user_id": uuid4()})) is None
-    assert "1. Museum" in await runtime._trip_query_reply(answer)
+    recommendations_reply = await runtime._trip_query_reply(answer)
+    assert "1. Museum" in recommendations_reply
+    assert (
+        await coordinator._send_message_text(
+            delivery.model_copy(
+                update={"envelope_id": uuid4(), "external_message_id": "research-reply"}
+            ),
+            recommendations_reply,
+        )
+        == "provider_accepted"
+    )
+    assert "https://" not in sent[-1].text and "Nothing is booked" in sent[-1].text
+    assert f"trip={trips[0].id}#" in sent[-1].metadata["whatsapp_cta"]["url"]
     assert len(calls) == 1
     assert "1. Museum" in await runtime._trip_query_reply(query)
     assert len(calls) == 2  # Uses the saved trip answer; does not ask again.
@@ -184,6 +196,10 @@ async def test_named_itinerary_overrides_active_trip(engine):
     async with coordinator._unit_of_work() as uow:
         saved_user = await uow.repository.get_user(tenant.id, user.id)
         assert saved_user.home_airport is None  # The interest is not mistaken for airport ART.
+    assert "1. Museum" in await runtime._trip_query_reply(
+        envelope.model_copy(update={"text": "Where should we eat in Seattle?"})
+    )
+    assert calls[-1]["query"] == "Where should we eat in Seattle?"
 
 
 @pytest.mark.asyncio
@@ -373,12 +389,13 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
             assert kwargs["max_tool_calls"] == 1
             assert "15550009999" not in str(kwargs["input"])
             option = Option(
-                title="Museum",
-                kind="activity",
+                title="Cafe",
+                kind="dining",
                 location="Seattle",
                 reason="An afternoon idea",
-                source_url="https://example.com/museum",
-                source_title="Museum website",
+                source_url="https://example.com/cafe",
+                source_title="Cafe website",
+                reservation_url="https://example.com/cafe",
             )
             return NS(
                 output_parsed=Options(options=[option]),
@@ -396,6 +413,28 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
                 json={"query": "A relaxed afternoon"},
             )
             assert research.status_code == 200 and len(research.json()["options"]) == 1
+            assert research.json()["options"][0]["reservation_url"] == "https://example.com/cafe"
+        refreshed = await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
+        assert refreshed.json()["recommendations"]["options"] == research.json()["options"]
+        async with coordinator._unit_of_work() as uow:
+            row = await uow.repository.session.get(Conversation, UUID(fresh.split(".")[0]))
+            recent = row.metadata_json["recommendation_options"]
+            row.metadata_json = {
+                **row.metadata_json,
+                "recommendation_options": {**recent, "trip_id": str(other_trip.id)},
+            }
+        assert (
+            await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
+        ).json()["recommendations"] is None
+        async with coordinator._unit_of_work() as uow:
+            row = await uow.repository.session.get(Conversation, UUID(fresh.split(".")[0]))
+            row.metadata_json = {
+                **row.metadata_json,
+                "recommendation_options": {**recent, "expires_at": "2020-01-01T00:00:00+00:00"},
+            }
+        assert (
+            await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
+        ).json()["recommendations"] is None
         assert (
             await client.post(
                 "/itinerary/api/recommendations",
