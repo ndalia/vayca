@@ -1,0 +1,76 @@
+// Run with: node --test services/vayca-agent/tests/editor_navigation.test.cjs
+const assert = require('node:assert/strict');
+const { readFileSync } = require('node:fs');
+const { test } = require('node:test');
+const vm = require('node:vm');
+const source = readFileSync(
+  require('node:path').join(__dirname, '../src/vayca_agent/static/itinerary/editor.js'),
+  'utf8',
+);
+
+function browser(search = '', hash = '', stored = {}) {
+  const events = {},
+    nodes = {},
+    storage = new Map(Object.entries(stored));
+  let reloads = 0;
+  const context = vm.createContext({
+    URLSearchParams,
+    location: {
+      search,
+      hash,
+      pathname: '/itinerary',
+      reload() {
+        reloads++;
+      },
+    },
+    history: {
+      replaceState(_state, _title, url) {
+        context.replacedUrl = url;
+        context.location.hash = '';
+      },
+    },
+    sessionStorage: {
+      getItem: (key) => storage.get(key),
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: (key) => storage.delete(key),
+    },
+    addEventListener: (event, handler) => {
+      events[event] = handler;
+    },
+    document: { getElementById: (id) => (nodes[id] ||= { addEventListener() {}, hidden: true }) },
+    fetch: () => new Promise(() => {}),
+  });
+  vm.runInContext(source, context);
+  return { context, events, nodes, storage, reloads: () => reloads };
+}
+
+test('trip links replace old tab credentials and reload same-document or restored views', () => {
+  const b = browser('?trip=stl', '#stl-token', { 'vayca.itinerary': 'sea-token' });
+  assert.equal(vm.runInContext('token', b.context), 'stl-token');
+  assert.equal(b.context.replacedUrl, '/itinerary?trip=stl');
+  assert.equal(b.storage.get('vayca.itinerary:stl'), 'stl-token');
+  b.context.location.hash = '#next-token';
+  b.events.hashchange();
+  assert.equal(b.reloads(), 1);
+  b.events.pageshow({ persisted: false });
+  assert.equal(b.reloads(), 1);
+  b.events.pageshow({ persisted: true });
+  assert.equal(b.reloads(), 2);
+  const fresh = browser('?trip=stl', '', { 'vayca.itinerary:sea': 'sea-token' });
+  assert.equal(vm.runInContext('token', fresh.context), '');
+});
+
+test('a mismatched or failed trip load never leaves the previous workspace visible', async () => {
+  const b = browser('?trip=stl');
+  b.nodes.workspace = { hidden: false };
+  b.context.fetch = async () => ({ ok: true, json: async () => ({ trip: { id: 'sea' } }) });
+  await vm.runInContext('load()', b.context);
+  assert.equal(b.nodes.workspace.hidden, true);
+  assert.match(b.nodes.message.textContent, /does not match/);
+  b.nodes.workspace.hidden = false;
+  b.context.fetch = async () => {
+    throw new Error('Offline');
+  };
+  await vm.runInContext('load()', b.context);
+  assert.equal(b.nodes.workspace.hidden, true);
+});

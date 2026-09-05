@@ -1,10 +1,19 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
-let token = location.hash.slice(1) || sessionStorage.getItem('vayca.itinerary') || '';
+const expectedTrip = new URLSearchParams(location.search).get('trip');
+const storageKey = 'vayca.itinerary' + (expectedTrip ? ':' + expectedTrip : '');
+let token = location.hash.slice(1) || sessionStorage.getItem(storageKey) || '';
 if (location.hash) {
-  history.replaceState(null, '', location.pathname);
-  sessionStorage.setItem('vayca.itinerary', token);
+  history.replaceState(null, '', location.pathname + location.search);
+  sessionStorage.setItem(storageKey, token);
 }
+// A second WhatsApp link can be a same-document navigation in a reused browser tab.
+addEventListener('hashchange', () => {
+  if (location.hash) location.reload();
+});
+addEventListener('pageshow', (event) => {
+  if (event.persisted) location.reload();
+});
 let view,
   editing = null,
   requestId = null;
@@ -25,7 +34,7 @@ async function api(path = '', options = {}) {
   if (!response.ok) {
     if (response.status === 401) {
       token = '';
-      sessionStorage.removeItem('vayca.itinerary');
+      sessionStorage.removeItem(storageKey);
       $('workspace').hidden = true;
     }
     const detail = Array.isArray(data.detail)
@@ -36,8 +45,16 @@ async function api(path = '', options = {}) {
   return data;
 }
 async function load() {
+  $('workspace').hidden = true;
+  $('trip-name').textContent = 'Loading your itinerary…';
+  $('dates').textContent = '';
   try {
     view = await api();
+    if (expectedTrip && view.trip.id !== expectedTrip) {
+      throw new Error(
+        'This link does not match the loaded trip. Request a fresh link in WhatsApp.',
+      );
+    }
     $('message').textContent = '';
     $('workspace').hidden = false;
     $('trip-name').textContent = view.trip.name;

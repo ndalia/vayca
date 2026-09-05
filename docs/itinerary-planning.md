@@ -25,6 +25,12 @@ the URL fragment until the app removes it and keeps it in tab session storage; t
 only its hash. APIs accept this bearer token, not client-supplied tenant/user IDs. Responses are
 no-store, have no referrer, reject framing, and load no third-party scripts or media.
 
+Links include a non-secret `?trip=<id>` to give each trip a distinct browser URL. The fragment
+remains the credential; the trip ID alone grants no access. Tab storage is keyed by trip, and
+the editor refuses to render a different trip than the URL names. New fragments and restored
+browser snapshots trigger a reload so reusing a WhatsApp browser tab cannot retain old trip data.
+Run `node --test services/vayca-agent/tests/editor_navigation.test.cjs` for navigation regressions.
+
 Updates require a matching revision; conflicting edits return 409. Browser creates carry an
 idempotency UUID so retrying an uncertain save does not duplicate it. Imported-flight edits,
 out-of-trip start dates, invalid timezones and ambiguous/nonexistent DST clock times are rejected.

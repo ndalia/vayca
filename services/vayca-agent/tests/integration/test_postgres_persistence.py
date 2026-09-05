@@ -96,6 +96,7 @@ async def test_named_itinerary_overrides_active_trip(engine):
     ):
         reply = await plan_reply(coordinator, envelope.model_copy(update={"text": query}))
         assert expected.name in reply
+        assert f"/itinerary?trip={expected.id}#" in reply
         token = reply.split("#", 1)[1].splitlines()[0]
         async with coordinator._unit_of_work() as uow:
             scope = await grant_scope(uow.repository, token)

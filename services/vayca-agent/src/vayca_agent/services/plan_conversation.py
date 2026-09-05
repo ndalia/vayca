@@ -207,7 +207,7 @@ async def plan_reply(coordinator, envelope):
                 token = await issue_grant(uow.repository, envelope, trip_id)
             return (
                 f"Your private itinerary editor for {view['trip']['name']} (expires in 2 hours):\n"
-                f"{coordinator.itinerary_base_url.rstrip('/')}/itinerary#{token}\n"
+                f"{coordinator.itinerary_base_url.rstrip('/')}/itinerary?trip={trip_id}#{token}\n"
                 "Anyone with this link can edit this trip. Don't forward it."
             )
         if "tomorrow" in lowered:
