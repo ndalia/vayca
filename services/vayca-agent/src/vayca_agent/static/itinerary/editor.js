@@ -47,6 +47,46 @@ function durationText(minutes) {
     .filter(Boolean)
     .join(' ');
 }
+function mapsLinks(item, previous) {
+  const place = (plan) =>
+    plan && plan.kind !== 'flight' && plan.status !== 'cancelled'
+      ? (plan.location || '').trim()
+      : '';
+  const destination = place(item);
+  if (!destination) return [];
+  // Only location text is shared: never titles, companions, notes, or private trip tokens.
+  const links = [
+    {
+      label: 'Open in Google Maps',
+      url:
+        'https://www.google.com/maps/search/?' +
+        new URLSearchParams({ api: '1', query: destination }),
+    },
+    {
+      label: 'Directions here',
+      url: 'https://www.google.com/maps/dir/?' + new URLSearchParams({ api: '1', destination }),
+    },
+  ];
+  const origin = place(previous);
+  if (
+    origin &&
+    origin.toLowerCase() !== destination.toLowerCase() &&
+    item.starts_local &&
+    previous.starts_local &&
+    item.starts_local.slice(0, 10) === previous.starts_local.slice(0, 10) &&
+    item.timezone === previous.timezone &&
+    item.status !== 'idea' &&
+    previous.status !== 'idea'
+  ) {
+    links.push({
+      label: 'From previous stop',
+      url:
+        'https://www.google.com/maps/dir/?' +
+        new URLSearchParams({ api: '1', origin, destination }),
+    });
+  }
+  return links.filter((link) => link.url.length <= 2048);
+}
 async function api(path = '', options = {}) {
   const response = await fetch('/itinerary/api' + path, {
     ...options,
@@ -133,7 +173,7 @@ function render() {
     section.append(
       element('h2', day === 'unscheduled' ? 'Someday, maybe' : dayText(day), 'day-heading'),
     );
-    items.forEach((item) => {
+    items.forEach((item, index) => {
       const flight = item.kind === 'flight';
       const row = element(
         'details',
@@ -199,6 +239,22 @@ function render() {
         ),
       );
       if (item.note) detail.append(element('p', item.note, 'plan-note'));
+      const links = mapsLinks(item, items[index - 1]);
+      if (links.length) {
+        const maps = element('div', null, 'map-links');
+        links.forEach(({ label, url }) => {
+          const link = element('a', label, 'quiet');
+          link.href = url;
+          link.target = '_blank';
+          link.rel = 'noopener noreferrer';
+          link.setAttribute('aria-label', label + ' for ' + item.title + ' (opens Google Maps)');
+          maps.append(link);
+        });
+        detail.append(
+          maps,
+          element('p', 'Uses your saved location; confirm the match in Maps.', 'hint'),
+        );
+      }
       if (item.editable) {
         const button = element('button', 'Edit', 'quiet');
         button.setAttribute('aria-label', 'Edit ' + item.title);

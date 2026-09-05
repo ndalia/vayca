@@ -104,3 +104,50 @@ test('compact date and time labels preserve local clocks across midnight', () =>
   assert.equal(vm.runInContext('clockText(null)', b.context), 'Anytime');
   assert.equal(vm.runInContext('durationText(90)', b.context), '1h 30m');
 });
+
+test('free map links encode only locations and safely limit consecutive-stop directions', () => {
+  const b = browser('?trip=private-trip', '#private-token');
+  const item = {
+    kind: 'dining',
+    status: 'planned',
+    location: 'Cafe & Bar, Seattle #2',
+    title: 'Private lunch with Claire',
+    note: 'Secret reservation',
+    starts_local: '2026-09-11T13:00',
+    timezone: 'America/Los_Angeles',
+  };
+  const previous = { ...item, location: 'Museum, Seattle', starts_local: '2026-09-11T10:00' };
+  function links(current = item, prior = previous) {
+    b.context.mapItem = current;
+    b.context.mapPrevious = prior;
+    return vm.runInContext('mapsLinks(mapItem, mapPrevious)', b.context);
+  }
+  const result = links();
+  assert.equal(result.length, 3);
+  const search = new URL(result[0].url);
+  assert.equal(search.origin, 'https://www.google.com');
+  assert.equal(search.searchParams.get('api'), '1');
+  assert.equal(search.searchParams.get('query'), item.location);
+  assert.equal(new URL(result[1].url).searchParams.get('origin'), null);
+  assert.equal(new URL(result[2].url).searchParams.get('origin'), previous.location);
+  assert.equal(new URL(result[2].url).searchParams.get('destination'), item.location);
+  assert.doesNotMatch(JSON.stringify(result), /Claire|Secret|private/);
+  for (const patch of [{ kind: 'flight' }, { status: 'cancelled' }, { location: '  ' }])
+    assert.equal(links({ ...item, ...patch }).length, 0);
+  for (const prior of [
+    undefined,
+    { ...previous, kind: 'flight' },
+    { ...previous, status: 'cancelled' },
+    { ...previous, status: 'idea' },
+    { ...previous, location: '' },
+    { ...previous, starts_local: '2026-09-10T10:00' },
+    { ...previous, timezone: 'America/Chicago' },
+    { ...previous, location: item.location },
+  ]) {
+    b.context.mapPrevious = prior;
+    b.context.mapItem = item;
+    assert.equal(vm.runInContext('mapsLinks(mapItem, mapPrevious)', b.context).length, 2);
+  }
+  assert.equal(links({ ...item, starts_local: null }).length, 2);
+  assert.equal(links({ ...item, location: '東'.repeat(300) }).length, 0);
+});

@@ -310,6 +310,20 @@ summary::-webkit-details-marker {
   border: 1px solid var(--sand);
   margin-top: 6px;
 }
+.map-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.map-links a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  text-decoration: none;
+  font-weight: 600;
+}
 .plan .summary-meta {
   margin: 4px 0 0;
 }
