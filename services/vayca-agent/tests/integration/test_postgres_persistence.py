@@ -193,8 +193,10 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
         update={"text": "", "metadata": {"interactive_reply_id": choices[0]["id"]}}
     )
     assert await plan_reply(coordinator, click.model_copy(update={"user_id": other.id})) is None
-    assert "Saved" in await plan_reply(coordinator, click)
-    assert "expired" in await plan_reply(coordinator, click)
+    # Exercise the runtime's intake -> plan dispatch, not just the plan helper.
+    runtime = Runtime(coordinator, graph=None)
+    assert "Saved" in await runtime._trip_query_reply(click)
+    assert "expired" in await runtime._trip_query_reply(click)
     app = create_app(settings=Settings(app_env="test"), coordinator=coordinator)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

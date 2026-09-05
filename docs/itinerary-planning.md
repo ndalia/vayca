@@ -30,6 +30,9 @@ remains the credential; the trip ID alone grants no access. Tab storage is keyed
 the editor refuses to render a different trip than the URL names. New fragments and restored
 browser snapshots trigger a reload so reusing a WhatsApp browser tab cannot retain old trip data.
 Run `node --test services/vayca-agent/tests/editor_navigation.test.cjs` for navigation regressions.
+Saving a plan does not rotate the editor grant: the same valid link reads the updated trip.
+The editor refreshes when it regains focus or becomes visible after WhatsApp, unless an edit
+dialog is open. Refresh remains available manually; an expired or revoked link still needs renewal.
 
 Updates require a matching revision; conflicting edits return 409. Browser creates carry an
 idempotency UUID so retrying an uncertain save does not duplicate it. Imported-flight edits,

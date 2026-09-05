@@ -37,7 +37,13 @@ function browser(search = '', hash = '', stored = {}) {
     addEventListener: (event, handler) => {
       events[event] = handler;
     },
-    document: { getElementById: (id) => (nodes[id] ||= { addEventListener() {}, hidden: true }) },
+    document: {
+      visibilityState: 'visible',
+      addEventListener: (event, handler) => {
+        events[event] = handler;
+      },
+      getElementById: (id) => (nodes[id] ||= { addEventListener() {}, hidden: true }),
+    },
     fetch: () => new Promise(() => {}),
   });
   vm.runInContext(source, context);
@@ -73,4 +79,19 @@ test('a mismatched or failed trip load never leaves the previous workspace visib
   };
   await vm.runInContext('load()', b.context);
   assert.equal(b.nodes.workspace.hidden, true);
+});
+
+test('returning from WhatsApp refreshes the existing link without interrupting an edit', () => {
+  const b = browser('?trip=stl', '#stl-token');
+  vm.runInContext('var refreshCount = 0; load = () => { refreshCount++; };', b.context);
+  b.events.focus();
+  b.events.visibilitychange();
+  assert.equal(vm.runInContext('refreshCount', b.context), 2);
+  b.nodes.editor.open = true;
+  b.events.focus();
+  assert.equal(vm.runInContext('refreshCount', b.context), 2);
+  b.nodes.editor.open = false;
+  b.context.document.visibilityState = 'hidden';
+  b.events.visibilitychange();
+  assert.equal(vm.runInContext('refreshCount', b.context), 2);
 });

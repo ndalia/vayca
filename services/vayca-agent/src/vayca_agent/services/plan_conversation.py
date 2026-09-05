@@ -144,7 +144,10 @@ async def plan_reply(coordinator, envelope):
                 )
             except ValueError as exc:
                 return str(exc)
-            return f"Saved: {item['title']} — {item['status']}. Ask “show my itinerary” to see it."
+            return (
+                f"Saved: {item['title']} — {item['status']}. "
+                "Your existing itinerary link includes this plan. Return to it or tap Refresh."
+            )
         prior = metadata.get("plan_clarification")
         continuing = prior and (
             clicked.startswith("vayca:trip:")

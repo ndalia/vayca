@@ -16,7 +16,8 @@ addEventListener('pageshow', (event) => {
 });
 let view,
   editing = null,
-  requestId = null;
+  requestId = null,
+  loading = false;
 const form = $('plan-form');
 const element = (tag, text, cls) => {
   const node = document.createElement(tag);
@@ -45,6 +46,8 @@ async function api(path = '', options = {}) {
   return data;
 }
 async function load() {
+  if (loading) return;
+  loading = true;
   $('workspace').hidden = true;
   $('trip-name').textContent = 'Loading your itinerary…';
   $('dates').textContent = '';
@@ -72,6 +75,8 @@ async function load() {
     render();
   } catch (error) {
     $('message').textContent = error.message;
+  } finally {
+    loading = false;
   }
 }
 function render() {
@@ -187,6 +192,11 @@ $('cancel').addEventListener('click', () => $('editor').close());
 $('day').addEventListener('change', render);
 $('add').addEventListener('click', () => openEditor());
 $('refresh').addEventListener('click', load);
+function refreshOnReturn() {
+  if (token && document.visibilityState === 'visible' && !$('editor').open) load();
+}
+addEventListener('focus', refreshOnReturn);
+document.addEventListener('visibilitychange', refreshOnReturn);
 $('research-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   $('research-button').disabled = true;

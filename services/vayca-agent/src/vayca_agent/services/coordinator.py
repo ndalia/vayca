@@ -1758,6 +1758,9 @@ class ApplicationCoordinator:
                     f"Saved {airport} as your home airport. "
                     "I'll use it as context and ask before grouping an uncertain flight."
                 )
+            # Photo assignment must not consume another feature's interactive buttons.
+            if clicked and not str(clicked).startswith(("vayca:new:", "vayca:join:")):
+                return None
             if not clicked and not (
                 re.search(r"\b(new|separate)\s+trip\b", text, re.I)
                 or re.fullmatch(r"trip\s*#?\s*\d+|\d{4}-\d{2}-\d{2}", text, re.I)
