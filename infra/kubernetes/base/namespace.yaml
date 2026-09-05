@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: vk-sandbox
+  labels:
+    app.kubernetes.io/part-of: vayca
+    app.kubernetes.io/managed-by: kustomize

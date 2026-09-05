@@ -1,0 +1,809 @@
+"""FastAPI entrypoint for the VAYCA agent service."""
+
+from __future__ import annotations
+
+import importlib
+import inspect
+import secrets
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from enum import Enum
+from typing import Any, NoReturn
+from uuid import UUID, uuid4
+
+from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
+from fastapi.responses import PlainTextResponse
+from langgraph.types import Command
+
+from vayca_agent.api.dependencies import (
+    DEVELOPMENT_TENANT_ID,
+    DEVELOPMENT_USER_ID,
+    AppContainer,
+    ApplicationCoordinator,
+    RequestScope,
+    get_container,
+)
+from vayca_agent.api.schemas import ApprovalResponse, EventRequest, MessageRequest
+from vayca_agent.channels.loopmessage import (
+    LoopMessageWebhookAuthError,
+    normalize_loopmessage_inbound,
+    require_loopmessage_webhook_auth,
+)
+from vayca_agent.channels.registry import build_channel_registry
+from vayca_agent.channels.resend import (
+    ResendWebhookVerificationError,
+    normalize_resend_inbound,
+    resend_delivery_id,
+)
+from vayca_agent.channels.whatsapp import WhatsAppWebhookAuthError
+from vayca_agent.db.checkpoints import checkpoint_saver
+from vayca_agent.db.repositories import (
+    ApprovalAlreadyResolvedError,
+    NotFoundError,
+    TenantScopeError,
+)
+from vayca_agent.db.session import UnitOfWork, create_engine, create_session_factory
+from vayca_agent.domain.events import ExternalEvent
+from vayca_agent.domain.messages import IncomingEnvelope
+from vayca_agent.logging import configure_logging, get_logger, log_request
+from vayca_agent.providers.errors import ProviderError
+
+
+class RuntimeUnavailable(RuntimeError):
+    """Raised when a deployment has not supplied its application runtime."""
+
+
+class _UnavailableCoordinator:
+    """Keep health/OpenAPI available while the optional runtime is absent."""
+
+    def __init__(self, reason: str) -> None:
+        self.reason = reason
+
+    def _raise(self) -> NoReturn:
+        raise RuntimeUnavailable(self.reason)
+
+    async def process_message(
+        self, envelope: IncomingEnvelope, *, thread_id: str
+    ) -> Mapping[str, object]:
+        del envelope, thread_id
+        self._raise()
+
+    async def process_event(self, event: ExternalEvent, *, thread_id: str) -> Mapping[str, object]:
+        del event, thread_id
+        self._raise()
+
+    async def get_trip(
+        self, tenant_id: UUID, user_id: UUID, trip_id: UUID
+    ) -> Mapping[str, object] | None:
+        del tenant_id, user_id, trip_id
+        self._raise()
+
+    async def get_weather(
+        self, location: str, *, date: date | str | None = None, days: int = 1
+    ) -> NoReturn:
+        del location, date, days
+        self._raise()
+
+    async def get_flight_status(
+        self, airline_code: str, flight_number: str, departure_date: date | str
+    ) -> NoReturn:
+        del airline_code, flight_number, departure_date
+        self._raise()
+
+    async def resume_approval(
+        self,
+        tenant_id: UUID,
+        user_id: UUID,
+        approval_id: UUID,
+        resume: Command,
+    ) -> Mapping[str, object]:
+        del tenant_id, user_id, approval_id, resume
+        self._raise()
+
+    async def process_webhook(
+        self,
+        *,
+        provider: str,
+        webhook_id: str,
+        payload: Mapping[str, object],
+        envelope: IncomingEnvelope,
+        thread_id: str,
+    ) -> Mapping[str, object]:
+        del provider, webhook_id, payload, envelope, thread_id
+        self._raise()
+
+
+def _secret_value(value: object) -> str | None:
+    if value is None:
+        return None
+    getter = getattr(value, "get_secret_value", None)
+    result = getter() if getter is not None else value
+    return str(result) if result else None
+
+
+def _settings_env(settings: Any) -> str:
+    return str(getattr(settings, "app_env", "development")).lower()
+
+
+def _request_id(request: Request) -> str:
+    value = request.headers.get("x-request-id", "").strip()
+    return (value or str(uuid4()))[:300]
+
+
+def _header(request: Request, *names: str) -> str | None:
+    for name in names:
+        value = request.headers.get(name)
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+def _scope(request: Request, settings: Any, *, require_user: bool = True) -> RequestScope:
+    tenant_value = _header(
+        request,
+        "x-tenant-id",
+        "x-authenticated-tenant-id",
+        "x-user-tenant-id",
+    )
+    user_value = _header(
+        request,
+        "x-user-id",
+        "x-authenticated-user-id",
+        "x-user-user-id",
+    )
+    if _settings_env(settings) in {"development", "test"}:
+        tenant_value = tenant_value or str(DEVELOPMENT_TENANT_ID)
+        user_value = user_value or str(DEVELOPMENT_USER_ID)
+    if not tenant_value or (require_user and not user_value):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="authenticated tenant and user context is required",
+        )
+    try:
+        tenant_id = UUID(tenant_value)
+        user_id = UUID(user_value or str(DEVELOPMENT_USER_ID))
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="tenant and user context must be UUIDs",
+        ) from exc
+    return RequestScope(tenant_id=tenant_id, user_id=user_id, request_id=_request_id(request))
+
+
+def _require_internal_key(request: Request, settings: Any) -> None:
+    expected = _secret_value(getattr(settings, "internal_api_key", None))
+    if expected is None:
+        return
+    supplied = request.headers.get("x-internal-api-key")
+    if not supplied or not secrets.compare_digest(supplied, expected):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="invalid internal API key",
+            headers={"WWW-Authenticate": "X-Internal-API-Key"},
+        )
+
+
+async def _authorize(
+    request: Request, container: AppContainer, *, require_user: bool = True
+) -> RequestScope:
+    _require_internal_key(request, container.settings)
+    return _scope(request, container.settings, require_user=require_user)
+
+
+def _thread_id(*values: object) -> str:
+    for value in values:
+        if value is None:
+            continue
+        text = str(value).strip()
+        if text:
+            return text[:300]
+    return str(uuid4())
+
+
+def _message_envelope(body: MessageRequest, scope: RequestScope) -> IncomingEnvelope:
+    metadata = dict(body.metadata)
+    metadata["request_id"] = scope.request_id
+    if body.conversation_id is not None:
+        metadata["conversation_id"] = str(body.conversation_id)
+    if body.trip_id is not None:
+        metadata["trip_id"] = str(body.trip_id)
+    if body.thread_id:
+        metadata["thread_id"] = body.thread_id
+    if body.payload:
+        metadata["payload"] = body.payload
+    return IncomingEnvelope(
+        tenant_id=scope.tenant_id,
+        user_id=scope.user_id,
+        channel=body.channel,
+        provider=body.provider,
+        external_message_id=body.external_message_id,
+        external_thread_id=body.external_thread_id,
+        sender=body.sender,
+        recipients=body.recipients,
+        text=body.text,
+        attachments=body.attachments,
+        timestamp=body.timestamp,
+        metadata=metadata,
+    )
+
+
+def _whatsapp_scope(request: Request, settings: Any) -> RequestScope:
+    tenant_id = getattr(settings, "whatsapp_tenant_id", None)
+    user_id = getattr(settings, "whatsapp_user_id", None)
+    if tenant_id is not None and user_id is not None:
+        return RequestScope(
+            tenant_id=tenant_id,
+            user_id=user_id,
+            request_id=_request_id(request),
+        )
+    return _scope(request, settings)
+
+
+def _external_event(body: EventRequest, scope: RequestScope) -> ExternalEvent:
+    return ExternalEvent(
+        tenant_id=scope.tenant_id,
+        user_id=scope.user_id,
+        trip_id=body.trip_id,
+        event_type=body.event_type,
+        source_provider=body.source_provider,
+        external_event_id=body.external_event_id,
+        payload=body.payload,
+        occurred_at=body.occurred_at,
+    )
+
+
+async def _read_json(request: Request) -> Mapping[str, object]:
+    try:
+        value = await request.json()
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST, detail="invalid JSON body"
+        ) from exc
+    if not isinstance(value, Mapping):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="JSON body must be an object"
+        )
+    return value
+
+
+async def _maybe_await(value: Any) -> Any:
+    return await value if inspect.isawaitable(value) else value
+
+
+async def _call(container: AppContainer, method_name: str, *args: Any, **kwargs: Any) -> Any:
+    try:
+        method = getattr(container.coordinator, method_name, None)
+        if method is None:
+            raise RuntimeUnavailable(f"coordinator does not implement {method_name}")
+        return await _maybe_await(method(*args, **kwargs))
+    except RuntimeUnavailable as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc)
+        ) from exc
+    except (NotFoundError, TenantScopeError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="record not found"
+        ) from exc
+    except ApprovalAlreadyResolvedError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
+    except ProviderError as exc:
+        if exc.code in {"INVALID_LOCATION", "INVALID_FLIGHT", "DATE_OUTSIDE_SUPPORTED_RANGE"}:
+            code = status.HTTP_422_UNPROCESSABLE_ENTITY
+        elif exc.code == "FLIGHT_NOT_FOUND":
+            code = status.HTTP_404_NOT_FOUND
+        else:
+            code = status.HTTP_502_BAD_GATEWAY
+        raise HTTPException(status_code=code, detail=exc.as_dict()) from exc
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+        ) from exc
+
+
+def _jsonable(value: Any) -> Any:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, (UUID, datetime, date)):
+        return str(value)
+    if isinstance(value, Enum):
+        return value.value
+    if hasattr(value, "model_dump"):
+        return _jsonable(value.model_dump(mode="python"))
+    if isinstance(value, Mapping):
+        return {str(key): _jsonable(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_jsonable(item) for item in value]
+    return str(value)
+
+
+def _response(value: Any) -> Any:
+    if value is None:
+        return {"accepted": True}
+    if isinstance(value, Mapping):
+        return _jsonable(value)
+    return {"result": _jsonable(value)}
+
+
+def _runtime_factory() -> Callable[..., Any] | None:
+    try:
+        module = importlib.import_module("vayca_agent.services.runtime")
+    except ModuleNotFoundError as exc:
+        if exc.name in {"vayca_agent.services", "vayca_agent.services.runtime"}:
+            return None
+        raise
+    factory = getattr(module, "create_runtime", None) or getattr(module, "build_runtime", None)
+    if factory is None:
+        return None
+    return factory
+
+
+async def _default_container(settings: Any) -> AppContainer:
+    factory = _runtime_factory()
+    if factory is None:
+        return AppContainer(
+            settings=settings,
+            coordinator=_UnavailableCoordinator(
+                "application runtime is not installed; provide services.runtime.create_runtime"
+            ),
+            loopmessage_verifier=lambda headers: require_loopmessage_webhook_auth(
+                headers, getattr(settings, "loopmessage_webhook_token", None)
+            ),
+        )
+
+    engine = create_engine(getattr(settings, "database_url", None))
+    session_factory = create_session_factory(engine)
+
+    def unit_of_work_factory() -> UnitOfWork:
+        return UnitOfWork(session_factory)
+
+    channels = build_channel_registry(settings)
+    checkpoint_context = checkpoint_saver(getattr(settings, "database_url", None))
+    try:
+        checkpointer = await checkpoint_context.__aenter__()
+        setup = getattr(checkpointer, "setup", None)
+        if setup is not None:
+            await _maybe_await(setup())
+        runtime = factory(
+            settings=settings,
+            session_factory=session_factory,
+            unit_of_work_factory=unit_of_work_factory,
+            checkpointer=checkpointer,
+            channel_registry=channels,
+        )
+        runtime = await _maybe_await(runtime)
+    except BaseException:
+        await checkpoint_context.__aexit__(None, None, None)
+        await engine.dispose()
+        raise
+
+    resend_adapter = channels.get("resend")
+    resend_verifier = getattr(resend_adapter, "verify_webhook", None)
+    return AppContainer(
+        settings=settings,
+        coordinator=runtime,
+        session_factory=session_factory,
+        checkpointer=checkpointer,
+        channel_registry=channels,
+        loopmessage_verifier=lambda headers: require_loopmessage_webhook_auth(
+            headers, getattr(settings, "loopmessage_webhook_token", None)
+        ),
+        resend_verifier=resend_verifier,
+        checkpoint_context=checkpoint_context,
+        engine=engine,
+        owns_resources=True,
+    )
+
+
+def create_app(
+    *,
+    settings: Any | None = None,
+    coordinator: ApplicationCoordinator | None = None,
+    container: AppContainer | None = None,
+    checkpointer: Any | None = None,
+    session_factory: Any | None = None,
+    saver: Any | None = None,
+    loopmessage_verifier: Callable[[Mapping[str, str]], Any] | None = None,
+    resend_verifier: Callable[[bytes, Mapping[str, str]], Any] | None = None,
+) -> FastAPI:
+    """Create the HTTP application with injectable runtime seams for tests."""
+
+    if settings is None:
+        from vayca_agent.config import get_settings
+
+        settings = get_settings()
+    injected = container
+    if injected is None and coordinator is not None:
+        injected = AppContainer(
+            settings=settings,
+            coordinator=coordinator,
+            checkpointer=checkpointer if checkpointer is not None else saver,
+            session_factory=session_factory,
+            loopmessage_verifier=loopmessage_verifier,
+            resend_verifier=resend_verifier,
+        )
+
+    logger = get_logger(getattr(settings, "app_name", "vayca-agent"))
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        owns_container = injected is None
+        active = injected or await _default_container(settings)
+        app.state.container = active
+        configure_logging(str(getattr(settings, "log_level", "INFO")))
+        log_request(
+            logger, "agent_runtime_started", environment=getattr(settings, "app_env", "development")
+        )
+        try:
+            yield
+        finally:
+            if owns_container:
+                await active.aclose()
+            log_request(logger, "agent_runtime_stopped")
+
+    app = FastAPI(
+        title=str(getattr(settings, "app_name", "vayca-agent")),
+        version="0.1.0",
+        lifespan=lifespan,
+    )
+    app.state.settings = settings
+    if injected is not None:
+        app.state.container = injected
+
+    @app.get("/health", tags=["system"])
+    async def health() -> Mapping[str, str]:
+        return {
+            "status": "ok",
+            "service": str(getattr(settings, "app_name", "vayca-agent")),
+            "environment": _settings_env(settings),
+        }
+
+    @app.get("/ready", tags=["system"])
+    async def ready() -> Mapping[str, str]:
+        """Lightweight readiness probe; dependency checks stay out of liveness."""
+
+        return {
+            "status": "ready",
+            "service": str(getattr(settings, "app_name", "vayca-agent")),
+        }
+
+    @app.post("/v1/messages", tags=["agent"])
+    async def post_message(
+        body: MessageRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        scope = await _authorize(request, active)
+        envelope = _message_envelope(body, scope)
+        thread_id = _thread_id(
+            body.thread_id, body.conversation_id, body.external_thread_id, body.external_message_id
+        )
+        result = await _call(active, "process_message", envelope, thread_id=thread_id)
+        return _response(result)
+
+    @app.post("/v1/events", tags=["agent"])
+    async def post_event(
+        body: EventRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        scope = await _authorize(request, active)
+        event = _external_event(body, scope)
+        thread_id = _thread_id(body.thread_id, body.external_event_id)
+        result = await _call(active, "process_event", event, thread_id=thread_id)
+        return _response(result)
+
+    @app.get("/v1/telemetry", tags=["operations"])
+    async def get_telemetry(
+        request: Request,
+        limit: int = Query(default=50, ge=1, le=100),
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        # Operator-only: unlike development convenience routes, always require a key.
+        if not _secret_value(active.settings.internal_api_key):
+            raise HTTPException(status_code=503, detail="operator API key is not configured")
+        scope = await _authorize(request, active)
+        return _response(
+            await _call(active, "get_telemetry", scope.tenant_id, scope.user_id, limit)
+        )
+
+    @app.get("/v1/trips/{trip_id}", tags=["trips"])
+    async def get_trip(
+        trip_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        scope = await _authorize(request, active)
+        result = await _call(active, "get_trip", scope.tenant_id, scope.user_id, trip_id)
+        if result is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="trip not found")
+        return _response(result)
+
+    @app.get("/v1/weather", tags=["tools"])
+    @app.get("/api/weather", tags=["tools"], include_in_schema=False)
+    async def get_weather(
+        request: Request,
+        location: str = Query(..., min_length=1, max_length=300),
+        date_value: str | None = Query(default=None, alias="date", max_length=10),
+        days: int = Query(default=1, ge=1, le=14),
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        await _authorize(request, active)
+        target_date = None
+        if date_value is not None:
+            try:
+                target_date = date.fromisoformat(date_value)
+            except ValueError as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="date must use YYYY-MM-DD",
+                ) from exc
+        result = await _call(active, "get_weather", location, date=target_date, days=days)
+        return _response(result)
+
+    @app.get("/v1/flights/status", tags=["tools"])
+    @app.get("/api/flights/status", tags=["tools"], include_in_schema=False)
+    async def get_flight_status(
+        request: Request,
+        airline: str = Query(..., min_length=2, max_length=3),
+        flight_number: str = Query(..., alias="flightNumber", min_length=1, max_length=4),
+        date_value: str = Query(..., alias="date", min_length=10, max_length=10),
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        await _authorize(request, active)
+        try:
+            departure_date = date.fromisoformat(date_value)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="date must use YYYY-MM-DD",
+            ) from exc
+        result = await _call(
+            active,
+            "get_flight_status",
+            airline,
+            flight_number,
+            departure_date,
+        )
+        if result is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail={
+                    "code": "FLIGHT_NOT_FOUND",
+                    "message": "No matching flight was found.",
+                    "retryable": False,
+                },
+            )
+        return _response(result)
+
+    @app.post("/v1/approvals/{approval_id}/respond", tags=["approvals"])
+    async def respond_to_approval(
+        approval_id: UUID,
+        body: ApprovalResponse,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        scope = await _authorize(request, active)
+        command: Command = Command(resume=body.resume_value())
+        result = await _call(
+            active,
+            "resume_approval",
+            scope.tenant_id,
+            scope.user_id,
+            approval_id,
+            command,
+        )
+        return _response(result)
+
+    @app.post("/webhooks/loopmessage", tags=["webhooks"])
+    async def loopmessage_webhook(
+        request: Request, active: AppContainer = Depends(get_container)
+    ) -> Any:
+        try:
+            payload = await _read_json(request)
+            verifier = active.loopmessage_verifier
+            if verifier is None:
+                adapter = (
+                    active.channel_registry.get("loopmessage")
+                    if active.channel_registry is not None
+                    else None
+                )
+                verifier = getattr(adapter, "require_webhook_auth", None)
+            if verifier is None:
+
+                def verifier(headers: Mapping[str, str]) -> None:
+                    require_loopmessage_webhook_auth(
+                        headers, getattr(active.settings, "loopmessage_webhook_token", None)
+                    )
+
+            verified = await _maybe_await(verifier(request.headers))
+            if verified is False:
+                raise LoopMessageWebhookAuthError("invalid LoopMessage webhook authorization")
+        except (LoopMessageWebhookAuthError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(exc)) from exc
+        if payload.get("event") != "message_inbound":
+            return {
+                "accepted": True,
+                "ignored": True,
+                "event": str(payload.get("event") or "unknown"),
+            }
+        # Provider authentication is the webhook boundary; the internal API
+        # key is intentionally only required on private /v1 endpoints.
+        scope = _scope(request, active.settings)
+        delivery_id = str(
+            payload.get("webhook_id")
+            or payload.get("delivery_id")
+            or _header(request, "x-webhook-id")
+            or payload.get("message_id")
+            or ""
+        ).strip()
+        if not delivery_id:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail="webhook_id is required"
+            )
+        try:
+            envelope = normalize_loopmessage_inbound(
+                payload,
+                tenant_id=scope.tenant_id,
+                user_id=scope.user_id,
+                delivery_id=delivery_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        thread_id = _thread_id(envelope.external_thread_id, delivery_id)
+        result = await _call(
+            active,
+            "process_webhook",
+            provider="loopmessage",
+            webhook_id=delivery_id,
+            payload=payload,
+            envelope=envelope,
+            thread_id=thread_id,
+        )
+        return _response(result)
+
+    @app.get("/webhooks/whatsapp", tags=["webhooks"])
+    async def whatsapp_webhook_verification(
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> PlainTextResponse:
+        adapter = (
+            active.channel_registry.get("whatsapp") if active.channel_registry is not None else None
+        )
+        if adapter is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="WhatsApp adapter is not configured",
+            )
+        try:
+            challenge = adapter.verify_challenge(
+                request.query_params.get("hub.mode"),
+                request.query_params.get("hub.verify_token"),
+                request.query_params.get("hub.challenge", ""),
+            )
+        except WhatsAppWebhookAuthError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="invalid WhatsApp verification token",
+            ) from exc
+        return PlainTextResponse(challenge)
+
+    @app.post("/webhooks/whatsapp", tags=["webhooks"])
+    async def whatsapp_webhook(
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        adapter = (
+            active.channel_registry.get("whatsapp") if active.channel_registry is not None else None
+        )
+        if adapter is None:
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="WhatsApp adapter is not configured",
+            )
+        raw_body = await request.body()
+        try:
+            adapter.require_webhook_auth(raw_body, request.headers)
+        except WhatsAppWebhookAuthError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="invalid WhatsApp webhook signature",
+            ) from exc
+        payload = await _read_json(request)
+        scope = _whatsapp_scope(request, active.settings)
+        envelopes = adapter.normalize_inbound(
+            payload,
+            tenant_id=scope.tenant_id,
+            user_id=scope.user_id,
+        )
+        results = []
+        for envelope in envelopes:
+            result = await _call(
+                active,
+                "process_webhook",
+                provider="whatsapp",
+                webhook_id=envelope.external_message_id,
+                payload=payload,
+                envelope=envelope,
+                thread_id=_thread_id(envelope.external_thread_id),
+            )
+            results.append(result)
+        return _response(
+            {
+                "accepted": True,
+                "processed": len(results),
+                "ignored": not results,
+                "results": results,
+            }
+        )
+
+    @app.post("/webhooks/resend", tags=["webhooks"])
+    async def resend_webhook(
+        request: Request, active: AppContainer = Depends(get_container)
+    ) -> Any:
+        raw_body = await request.body()
+        verifier = active.resend_verifier
+        if verifier is None:
+            adapter = (
+                active.channel_registry.get("resend")
+                if active.channel_registry is not None
+                else None
+            )
+            verifier = getattr(adapter, "verify_webhook", None)
+        if verifier is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Resend webhook verifier is not configured",
+            )
+        try:
+            verified = await _maybe_await(verifier(raw_body, request.headers))
+        except (ResendWebhookVerificationError, ValueError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED, detail="invalid Resend webhook signature"
+            ) from exc
+        if not isinstance(verified, Mapping):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="verified Resend payload must be an object",
+            )
+        delivery_id = resend_delivery_id(request.headers)
+        if not delivery_id:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST, detail="svix-id is required"
+            )
+        # Provider authentication is the webhook boundary; the internal API
+        # key is intentionally only required on private /v1 endpoints.
+        scope = _scope(request, active.settings)
+        try:
+            envelope = normalize_resend_inbound(
+                verified,
+                tenant_id=scope.tenant_id,
+                user_id=scope.user_id,
+                delivery_id=delivery_id,
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)
+            ) from exc
+        thread_id = _thread_id(envelope.external_thread_id, delivery_id)
+        result = await _call(
+            active,
+            "process_webhook",
+            provider="resend",
+            webhook_id=delivery_id,
+            payload=verified,
+            envelope=envelope,
+            thread_id=thread_id,
+        )
+        return _response(result)
+
+    return app
+
+
+app = create_app()
+
+build_app = create_app
+
+__all__ = ["app", "build_app", "create_app"]

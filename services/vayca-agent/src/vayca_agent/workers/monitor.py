@@ -1,0 +1,390 @@
+"""Standalone async monitor worker for provider polling and change callbacks."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import inspect
+import json
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, timedelta
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import or_, select
+
+from vayca_agent.db.models import MonitoringSubscription
+from vayca_agent.db.repositories import Repository
+from vayca_agent.db.session import UnitOfWork
+from vayca_agent.domain.providers import FlightObservation
+from vayca_agent.providers.registry import ProviderRegistry
+
+MonitorCallback = Callable[["MonitorChange"], Awaitable[None] | None]
+
+
+@dataclass(frozen=True, slots=True)
+class MonitorChange:
+    """One persisted observation and whether it changed the prior state."""
+
+    tenant_id: UUID
+    subscription_id: UUID
+    provider: str
+    subject: str
+    changed: bool
+    fingerprint: str
+    observation: FlightObservation | None
+    status: str
+    observed_at: datetime
+
+    @property
+    def is_changed(self) -> bool:
+        return self.changed
+
+
+class MonitorWorker:
+    """Poll due subscriptions in bounded intervals outside the API process."""
+
+    def __init__(
+        self,
+        session_factory: Callable[[], Any],
+        provider_registry: ProviderRegistry,
+        *,
+        on_change: MonitorCallback | None = None,
+        min_interval_seconds: int = 1,
+        max_interval_seconds: int = 86_400,
+        poll_interval_seconds: int = 30,
+    ) -> None:
+        if min_interval_seconds <= 0:
+            raise ValueError("min_interval_seconds must be positive")
+        if max_interval_seconds < min_interval_seconds:
+            raise ValueError("max_interval_seconds must be at least the minimum")
+        if poll_interval_seconds <= 0:
+            raise ValueError("poll_interval_seconds must be positive")
+        self.session_factory = session_factory
+        self.provider_registry = provider_registry
+        self.on_change = on_change
+        self.min_interval_seconds = min_interval_seconds
+        self.max_interval_seconds = max_interval_seconds
+        self.poll_interval_seconds = min(
+            max(poll_interval_seconds, min_interval_seconds), max_interval_seconds
+        )
+
+    async def poll_once(
+        self,
+        tenant_id: UUID,
+        *,
+        at: datetime | None = None,
+        limit: int = 100,
+    ) -> list[MonitorChange]:
+        """Poll all due subscriptions for one tenant and invoke changes."""
+
+        now = _aware(at) or datetime.now(UTC)
+        if limit <= 0:
+            return []
+        subscriptions: list[tuple[UUID, str, str, int, UUID | None]] = []
+        async with UnitOfWork(self.session_factory) as uow:
+            session = _session(uow)
+            result = await session.execute(
+                select(MonitoringSubscription)
+                .where(
+                    MonitoringSubscription.tenant_id == tenant_id,
+                    MonitoringSubscription.status == "active",
+                    or_(
+                        MonitoringSubscription.next_check_at.is_(None),
+                        MonitoringSubscription.next_check_at <= now,
+                    ),
+                )
+                .order_by(MonitoringSubscription.next_check_at, MonitoringSubscription.created_at)
+                .limit(limit)
+            )
+            for subscription in result.scalars():
+                subscriptions.append(
+                    (
+                        subscription.id,
+                        subscription.provider,
+                        subscription.subject,
+                        subscription.interval_seconds,
+                        subscription.trip_id,
+                    )
+                )
+
+        changes: list[MonitorChange] = []
+        for subscription_id, provider, subject, interval, trip_id in subscriptions:
+            del trip_id
+            change = await self.poll_subscription(
+                tenant_id,
+                subscription_id,
+                provider=provider,
+                subject=subject,
+                interval_seconds=interval,
+                at=now,
+            )
+            changes.append(change)
+            if change.changed and self.on_change is not None:
+                callback_result = self.on_change(change)
+                if inspect.isawaitable(callback_result):
+                    await callback_result
+        return changes
+
+    async def poll_subscription(
+        self,
+        tenant_id: UUID,
+        subscription_id: UUID,
+        *,
+        provider: str | None = None,
+        subject: str | None = None,
+        interval_seconds: int | None = None,
+        at: datetime | None = None,
+    ) -> MonitorChange:
+        """Poll one subscription through the configured flight provider."""
+
+        now = _aware(at) or datetime.now(UTC)
+        if provider is None or subject is None or interval_seconds is None:
+            async with UnitOfWork(self.session_factory) as uow:
+                session = _session(uow)
+                result = await session.execute(
+                    select(MonitoringSubscription).where(
+                        MonitoringSubscription.tenant_id == tenant_id,
+                        MonitoringSubscription.id == subscription_id,
+                    )
+                )
+                subscription = result.scalar_one_or_none()
+                if subscription is None:
+                    raise ValueError(f"monitoring subscription {subscription_id} is not in scope")
+                provider = subscription.provider
+                subject = subscription.subject
+                interval_seconds = subscription.interval_seconds
+        assert provider is not None
+        assert subject is not None
+        assert interval_seconds is not None
+        bounded_interval = min(
+            max(int(interval_seconds), self.min_interval_seconds), self.max_interval_seconds
+        )
+
+        observation: FlightObservation | None = None
+        status = "unavailable"
+        payload: Mapping[str, Any] = {"subject": subject}
+        fingerprint = fingerprint_for_observation(None, subject=subject)
+        try:
+            flight = self.provider_registry.get("flight", provider)
+            if flight is None:
+                status = "provider_unavailable"
+            else:
+                flight_number, separator, date_text = subject.partition("#")
+                departure_date = date.fromisoformat(date_text) if separator else None
+                raw = await flight.observe(
+                    flight_number,
+                    departure_date=departure_date,
+                )
+                observation = _observation(raw)
+                if observation is not None:
+                    status = observation.status
+                    payload = observation.model_dump(mode="json")
+                    fingerprint = fingerprint_for_observation(observation, subject=subject)
+        except Exception as exc:
+            status = "poll_failed"
+            payload = {"subject": subject, "error": str(exc)[:1_000]}
+            fingerprint = fingerprint_for_observation(
+                {"status": status, "subject": subject, "error": str(exc)[:1_000]},
+                subject=subject,
+            )
+
+        async with UnitOfWork(self.session_factory) as uow:
+            repo = _repo(uow)
+            recorded, inserted = await repo.record_monitoring_observation(
+                tenant_id,
+                subscription_id=subscription_id,
+                status=status,
+                source=provider,
+                payload=payload,
+                fingerprint=fingerprint,
+                observed_at=now,
+            )
+            session = _session(uow)
+            result = await session.execute(
+                select(MonitoringSubscription).where(
+                    MonitoringSubscription.tenant_id == tenant_id,
+                    MonitoringSubscription.id == subscription_id,
+                )
+            )
+            subscription = result.scalar_one_or_none()
+            if subscription is None:
+                raise ValueError(f"monitoring subscription {subscription_id} is not in scope")
+            subscription.last_checked_at = now
+            subscription.next_check_at = now + timedelta(seconds=bounded_interval)
+            del recorded
+        return MonitorChange(
+            tenant_id=tenant_id,
+            subscription_id=subscription_id,
+            provider=provider,
+            subject=subject,
+            changed=inserted,
+            fingerprint=fingerprint,
+            observation=observation,
+            status=status,
+            observed_at=now,
+        )
+
+    async def handle_provider_event(
+        self,
+        tenant_id: UUID,
+        subscription_id: UUID,
+        observation: FlightObservation | Mapping[str, Any],
+        *,
+        at: datetime | None = None,
+    ) -> MonitorChange:
+        """Persist a provider push using the same change callback boundary."""
+
+        now = _aware(at) or datetime.now(UTC)
+        value = _observation(observation)
+        if value is None:
+            raise ValueError("provider event must contain a flight observation")
+        async with UnitOfWork(self.session_factory) as uow:
+            session = _session(uow)
+            result = await session.execute(
+                select(MonitoringSubscription).where(
+                    MonitoringSubscription.tenant_id == tenant_id,
+                    MonitoringSubscription.id == subscription_id,
+                )
+            )
+            subscription = result.scalar_one_or_none()
+            if subscription is None:
+                raise ValueError(f"monitoring subscription {subscription_id} is not in scope")
+            subject = subscription.subject
+            provider = subscription.provider
+            bounded_interval = min(
+                max(subscription.interval_seconds, self.min_interval_seconds),
+                self.max_interval_seconds,
+            )
+            fingerprint = fingerprint_for_observation(value, subject=subject)
+            _, inserted = await _repo(uow).record_monitoring_observation(
+                tenant_id,
+                subscription_id=subscription_id,
+                status=value.status,
+                source=provider,
+                payload=value.model_dump(mode="json"),
+                fingerprint=fingerprint,
+                observed_at=now,
+            )
+            subscription.last_checked_at = now
+            subscription.next_check_at = now + timedelta(seconds=bounded_interval)
+        change = MonitorChange(
+            tenant_id=tenant_id,
+            subscription_id=subscription_id,
+            provider=provider,
+            subject=subject,
+            changed=inserted,
+            fingerprint=fingerprint,
+            observation=value,
+            status=value.status,
+            observed_at=now,
+        )
+        if inserted and self.on_change is not None:
+            callback_result = self.on_change(change)
+            if inspect.isawaitable(callback_result):
+                await callback_result
+        return change
+
+    async def run(
+        self,
+        tenant_id: UUID,
+        *,
+        stop_event: asyncio.Event | None = None,
+    ) -> None:
+        """Run the monitor loop; this entrypoint is intentionally not FastAPI."""
+
+        event = stop_event or asyncio.Event()
+        while not event.is_set():
+            await self.poll_once(tenant_id)
+            try:
+                await asyncio.wait_for(event.wait(), timeout=self.poll_interval_seconds)
+            except TimeoutError:
+                continue
+
+
+async def run_monitor_worker(
+    worker: MonitorWorker,
+    tenant_id: UUID,
+    *,
+    stop_event: asyncio.Event | None = None,
+) -> None:
+    """Explicit worker-process entrypoint used by deployment wrappers."""
+
+    await worker.run(tenant_id, stop_event=stop_event)
+
+
+def fingerprint_for_observation(
+    observation: FlightObservation | Mapping[str, Any] | None,
+    *,
+    subject: str = "",
+) -> str:
+    """Hash material state while excluding poll time for stable retries."""
+
+    if observation is None:
+        value: Mapping[str, Any] = {"subject": subject, "status": "unavailable"}
+    elif isinstance(observation, FlightObservation):
+        value = observation.model_dump(mode="json")
+    else:
+        value = observation
+    material = {
+        "subject": subject,
+        "flight_number": value.get("flight_number"),
+        "status": value.get("status"),
+        "departure_at": value.get("departure_at"),
+        "arrival_at": value.get("arrival_at"),
+        "delay_minutes": value.get("delay_minutes"),
+        "source": value.get("source"),
+    }
+    encoded = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def observation_changed(
+    previous_fingerprint: str | None,
+    observation: FlightObservation | Mapping[str, Any] | None,
+    *,
+    subject: str = "",
+) -> bool:
+    """Return whether an observation differs from the last material state."""
+
+    return previous_fingerprint != fingerprint_for_observation(observation, subject=subject)
+
+
+def _observation(value: Any) -> FlightObservation | None:
+    if value is None:
+        return None
+    if isinstance(value, FlightObservation):
+        return value
+    if isinstance(value, Mapping):
+        return FlightObservation.model_validate(value)
+    raise TypeError("flight provider returned an unsupported observation")
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is None or value.utcoffset() is None:
+        raise ValueError("monitor timestamps must include a timezone")
+    return value.astimezone(UTC)
+
+
+def _repo(uow: UnitOfWork) -> Repository:
+    if uow.repository is None:
+        raise RuntimeError("unit of work has not been entered")
+    return uow.repository
+
+
+def _session(uow: UnitOfWork) -> Any:
+    if uow.session is None:
+        raise RuntimeError("unit of work has not been entered")
+    return uow.session
+
+
+__all__ = [
+    "MonitorChange",
+    "MonitorWorker",
+    "fingerprint_for_observation",
+    "observation_changed",
+    "run_monitor_worker",
+]

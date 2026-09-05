@@ -1,0 +1,5 @@
+{
+  "schemaVersion": "3.1.0",
+  "generatedFrom": "openapi.yaml",
+  "routes": ["/health/live", "/v1/public/trips/{slug}", "/v1/trips/{id}/publish"]
+}

@@ -1,0 +1,126 @@
+"""Environment-backed service settings."""
+
+from functools import lru_cache
+from typing import Any, Literal
+from uuid import UUID
+
+from pydantic import AliasChoices, Field, SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+Environment = Literal["development", "test", "staging", "production"]
+ModelRole = Literal["planner", "fast", "extractor", "research"]
+FlightProviderName = Literal["fake", "flightaware", "airlabs", "aerodatabox"]
+WeatherProviderName = Literal["fake", "open-meteo", "weatherapi"]
+SearchProviderName = Literal["fake"]
+
+
+class Settings(BaseSettings):
+    """Settings with safe local defaults and no required external credentials."""
+
+    model_config = SettingsConfigDict(
+        env_file=(".env", ".env.local"),
+        env_file_encoding="utf-8",
+        env_ignore_empty=True,
+        extra="ignore",
+        populate_by_name=True,
+    )
+
+    app_name: str = Field(
+        default="vayca-agent",
+        validation_alias=AliasChoices("APP_NAME", "VAYCA_AGENT_NAME"),
+    )
+    app_env: Environment = Field(
+        default="development",
+        validation_alias=AliasChoices("APP_ENV", "VAYCA_AGENT_ENV", "ENVIRONMENT"),
+    )
+    database_url: str = "postgresql+psycopg://vayca:vayca@localhost:54329/vayca"
+    log_level: str = "INFO"
+    internal_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("INTERNAL_API_KEY", "VAYCA_INTERNAL_API_KEY"),
+    )
+    loopmessage_webhook_token: SecretStr | None = Field(default=None)
+    loopmessage_api_key: SecretStr | None = Field(default=None)
+    loopmessage_sender_id: str | None = None
+    whatsapp_access_token: SecretStr | None = None
+    whatsapp_phone_number_id: str | None = None
+    whatsapp_app_secret: SecretStr | None = None
+    whatsapp_verify_token: SecretStr | None = None
+    whatsapp_api_version: str = "v21.0"
+    whatsapp_tenant_id: UUID | None = None
+    whatsapp_user_id: UUID | None = None
+    whatsapp_onboarding_flow_id: str | None = None
+    resend_webhook_secret: SecretStr | None = Field(default=None)
+    resend_api_key: SecretStr | None = Field(default=None)
+    resend_from_email: str | None = None
+    openai_api_key: SecretStr | None = Field(default=None)
+    openai_extraction_fallback: bool = Field(
+        default=True,
+        validation_alias="VAYCA_OPENAI_EXTRACTION_FALLBACK",
+    )
+    langsmith_api_key: SecretStr | None = Field(default=None)
+    langsmith_tracing: bool = False
+    langgraph_aes_key: SecretStr | None = None
+
+    planner_model: str = Field(default="openai:gpt-4o-mini", validation_alias="VAYCA_PLANNER_MODEL")
+    fast_model: str = Field(default="openai:gpt-4o-mini", validation_alias="VAYCA_FAST_MODEL")
+    extractor_model: str = Field(
+        default="openai:gpt-4o-mini", validation_alias="VAYCA_EXTRACTION_MODEL"
+    )
+    research_model: str = Field(
+        default="openai:gpt-4o-mini", validation_alias="VAYCA_RESEARCH_MODEL"
+    )
+
+    flight_provider: FlightProviderName = "fake"
+    flightaware_api_key: SecretStr | None = Field(default=None)
+    airlabs_api_key: SecretStr | None = Field(default=None)
+    aerodatabox_api_key: SecretStr | None = Field(default=None)
+    aerodatabox_api_host: str = "aerodatabox.p.rapidapi.com"
+    aerodatabox_api_base_url: str = "https://aerodatabox.p.rapidapi.com"
+    weatherapi_api_key: SecretStr | None = Field(default=None)
+    weather_provider: WeatherProviderName = "open-meteo"
+    search_provider: SearchProviderName = "fake"
+    storage_provider: Literal["local"] = "local"
+    local_storage_path: str = "./var/storage"
+
+    host: str = "0.0.0.0"
+    port: int = Field(default=8000, ge=1, le=65535)
+
+    def model_for(self, role: ModelRole) -> str:
+        """Return the provider-prefixed model configured for a graph role."""
+
+        return getattr(self, f"{role}_model")
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the process settings singleton."""
+
+    return Settings()
+
+
+class ModelFactory:
+    """Create role-configured LangChain models without coupling graph logic."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+
+    def create(self, role: ModelRole, **model_options: Any) -> Any:
+        """Initialize the configured model for one reasoning role."""
+
+        from langchain.chat_models import init_chat_model
+
+        configured = self.settings.model_for(role)
+        provider, separator, model = configured.partition(":")
+        if not separator:
+            provider, model = "openai", configured
+        kwargs: dict[str, Any] = {}
+        if provider == "openai" and self.settings.openai_api_key:
+            kwargs["api_key"] = self.settings.openai_api_key.get_secret_value()
+        return init_chat_model(model, model_provider=provider, **kwargs, **model_options)
+
+
+def init_chat_model_for_role(settings: Settings, role: ModelRole) -> Any:
+    """Compatibility helper for callers that do not retain a factory."""
+
+    return ModelFactory(settings).create(role)

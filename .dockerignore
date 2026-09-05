@@ -1,0 +1,17 @@
+.git
+.gitignore
+.env
+.env.*
+node_modules
+**/node_modules
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.terraform
+**/.terraform.lock.hcl
+**/dist
+**/var
+apps/mobile/.expo
+coverage

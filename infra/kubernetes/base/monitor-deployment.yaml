@@ -1,0 +1,54 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: vk-monitor
+  namespace: vk-sandbox
+  labels:
+    app.kubernetes.io/name: vk-monitor
+    app.kubernetes.io/part-of: vayca
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: vk-monitor
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vk-monitor
+        app.kubernetes.io/part-of: vayca
+    spec:
+      serviceAccountName: vk-worker
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: monitor
+          image: ${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/vayca-agent:${IMAGE_TAG}
+          command: ["python", "scripts/run_monitor_worker.py"]
+          envFrom:
+            - configMapRef:
+                name: vk-agent-config
+          env:
+            - name: VAYCA_SECRET_DIR
+              value: /var/secrets
+          volumeMounts:
+            - name: secrets
+              mountPath: /var/secrets
+              readOnly: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: vk-worker-secrets

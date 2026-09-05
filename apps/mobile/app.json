@@ -1,0 +1,69 @@
+{
+  "expo": {
+    "name": "VAYCA",
+    "slug": "vayca",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "scheme": "vayca",
+    "userInterfaceStyle": "light",
+    "newArchEnabled": true,
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.vayca.app",
+      "infoPlist": {
+        "NSPhotoLibraryUsageDescription": "VAYCA uses selected photo timestamps and location metadata to find trips you actually took.",
+        "NSPhotoLibraryAddUsageDescription": "VAYCA saves a shared trip image only when you ask it to.",
+        "NSLocalNetworkUsageDescription": "VAYCA connects to your local development server to save your private trip draft.",
+        "NSAppTransportSecurity": {
+          "NSAllowsLocalNetworking": true
+        },
+        "ITSAppUsesNonExemptEncryption": false
+      }
+    },
+    "android": {
+      "package": "com.vayca.app",
+      "permissions": [
+        "READ_MEDIA_IMAGES",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "READ_MEDIA_IMAGES",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO"
+      ]
+    },
+    "plugins": [
+      "expo-router",
+      [
+        "expo-media-library",
+        {
+          "photosPermission": "VAYCA uses selected photos to reconstruct trips you actually took."
+        }
+      ],
+      "expo-secure-store",
+      "expo-sqlite",
+      "@react-native-community/datetimepicker"
+    ],
+    "extra": {
+      "apiUrl": "http://localhost:4000",
+      "router": {},
+      "eas": {
+        "projectId": "feec8e06-0daa-4414-9f19-4ec8ec849659"
+      }
+    },
+    "owner": "vayca",
+    "runtimeVersion": {
+      "policy": "appVersion"
+    },
+    "updates": {
+      "url": "https://u.expo.dev/feec8e06-0daa-4414-9f19-4ec8ec849659"
+    }
+  }
+}

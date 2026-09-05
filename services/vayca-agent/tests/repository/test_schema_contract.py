@@ -1,0 +1,103 @@
+from sqlalchemy.dialects.postgresql import dialect
+from sqlalchemy.schema import CreateTable
+
+from vayca_agent.db.checkpoints import checkpoint_dsn
+from vayca_agent.db.models import Base
+from vayca_agent.db.session import normalize_database_url
+
+
+def test_application_metadata_contains_required_tables_and_no_checkpoints() -> None:
+    required = {
+        "tenants",
+        "users",
+        "channel_identities",
+        "conversations",
+        "conversation_participants",
+        "messages",
+        "trips",
+        "trip_members",
+        "trip_travelers",
+        "trip_items",
+        "trip_item_travelers",
+        "trip_dependencies",
+        "preferences",
+        "travel_policies",
+        "webhook_events",
+        "external_events",
+        "proposed_actions",
+        "approvals",
+        "execution_records",
+        "audit_logs",
+        "monitoring_subscriptions",
+        "monitoring_observations",
+    }
+    assert required <= set(Base.metadata.tables)
+    assert not any(name.startswith("checkpoint") for name in Base.metadata.tables)
+
+
+def test_idempotency_constraints_are_tenant_scoped() -> None:
+    assert {
+        "tenant_id",
+        "source_provider",
+        "external_event_id",
+    } <= {
+        column.name
+        for constraint in Base.metadata.tables["external_events"].constraints
+        if constraint.name == "uq_external_events_provider_id"
+        for column in constraint.columns
+    }
+    assert {
+        "tenant_id",
+        "provider",
+        "webhook_id",
+    } <= {
+        column.name
+        for constraint in Base.metadata.tables["webhook_events"].constraints
+        if constraint.name == "uq_webhook_events_delivery"
+        for column in constraint.columns
+    }
+    assert {
+        "tenant_id",
+        "idempotency_key",
+    } <= {
+        column.name
+        for constraint in Base.metadata.tables["execution_records"].constraints
+        if constraint.name == "uq_execution_records_idempotency"
+        for column in constraint.columns
+    }
+
+
+def test_resume_and_action_fields_are_persisted_with_safe_defaults() -> None:
+    approval = Base.metadata.tables["approvals"]
+    action = Base.metadata.tables["proposed_actions"]
+    trip = Base.metadata.tables["trips"]
+    assert approval.c.graph_thread_id.nullable is False
+    assert approval.c.graph_thread_id.type.length == 300
+    assert action.c.triggering_event_id.nullable is True
+    assert action.c.estimated_cost.nullable is True
+    assert action.c.estimated_cost.type.precision == 12
+    assert action.c.estimated_cost.type.scale == 2
+    assert action.c.currency.nullable is True
+    assert action.c.currency.type.length == 3
+    assert action.c.reversible.nullable is False
+    assert action.c.status.nullable is False
+    assert trip.c.destination.nullable is True
+    assert any(
+        constraint.name == "fk_proposed_actions_event_tenant"
+        for constraint in action.foreign_key_constraints
+    )
+
+
+def test_postgres_schema_uses_jsonb_and_checkpoint_dsn_is_plain_postgres() -> None:
+    sql = str(CreateTable(Base.metadata.tables["external_events"]).compile(dialect=dialect()))
+    assert "JSONB" in sql
+    assert (
+        checkpoint_dsn("postgresql+psycopg://u:p@localhost/db") == "postgresql://u:p@localhost/db"
+    )
+
+
+def test_database_url_normalization_accepts_standard_urls() -> None:
+    assert normalize_database_url("postgres://u:p@localhost/db").startswith("postgresql+psycopg://")
+    assert normalize_database_url("postgresql://u:p@localhost/db").startswith(
+        "postgresql+psycopg://"
+    )

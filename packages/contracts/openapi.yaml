@@ -1,0 +1,39 @@
+openapi: 3.1.0
+info:
+  title: VAYCA API
+  version: 0.1.0
+  description: API contract for the VAYCA reconstruction and sharing loop.
+servers:
+  - url: http://localhost:4000
+paths:
+  /health/live:
+    get:
+      responses:
+        '200':
+          description: Process is alive
+  /v1/public/trips/{slug}:
+    get:
+      parameters:
+        - name: slug
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Public trip
+        '404':
+          description: Not found
+  /v1/trips/{id}/publish:
+    post:
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+        - name: Idempotency-Key
+          in: header
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Published trip

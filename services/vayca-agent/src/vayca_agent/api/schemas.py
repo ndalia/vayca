@@ -1,0 +1,108 @@
+"""HTTP request models kept separate from the domain contracts."""
+
+from __future__ import annotations
+
+from datetime import UTC, datetime
+from typing import Any, Literal
+from uuid import UUID, uuid4
+
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.messages import MessageAttachment
+
+
+class APIRequestModel(BaseModel):
+    """Shared permissive input policy for context fields supplied by headers.
+
+    Unknown identity/owner fields are ignored intentionally; the API never
+    trusts those values from a request body.
+    """
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+
+class MessageRequest(APIRequestModel):
+    """Message input normalized into an ``IncomingEnvelope``."""
+
+    text: str = Field(default="", max_length=100_000)
+    channel: Channel = Channel.APP
+    provider: str = Field(default="internal", min_length=1, max_length=100)
+    external_message_id: str = Field(
+        default_factory=lambda: str(uuid4()),
+        min_length=1,
+        max_length=300,
+        validation_alias=AliasChoices("external_message_id", "message_id"),
+    )
+    external_thread_id: str | None = Field(default=None, max_length=300)
+    thread_id: str | None = Field(default=None, max_length=300)
+    conversation_id: UUID | None = None
+    trip_id: UUID | None = None
+    sender: str = Field(default="api", min_length=1, max_length=500)
+    recipients: list[str] = Field(default_factory=list, max_length=100)
+    attachments: list[MessageAttachment] = Field(default_factory=list, max_length=100)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("timestamp")
+    @classmethod
+    def require_aware_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timestamp must include a timezone")
+        return value.astimezone(UTC)
+
+
+class EventRequest(APIRequestModel):
+    """External event input normalized into an ``ExternalEvent``."""
+
+    event_type: str = Field(min_length=1, max_length=200)
+    source_provider: str = Field(default="internal", min_length=1, max_length=100)
+    external_event_id: str = Field(
+        default_factory=lambda: str(uuid4()),
+        min_length=1,
+        max_length=300,
+        validation_alias=AliasChoices("external_event_id", "event_id"),
+    )
+    thread_id: str | None = Field(default=None, max_length=300)
+    trip_id: UUID | None = None
+    occurred_at: datetime = Field(default_factory=lambda: datetime.now(UTC))
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("occurred_at")
+    @classmethod
+    def require_aware_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("occurred_at must include a timezone")
+        return value.astimezone(UTC)
+
+
+class ApprovalResponse(APIRequestModel):
+    """Human approval response accepted by the resumable graph."""
+
+    approved: bool | None = None
+    decision: Literal["approve", "approved", "reject", "rejected"] | None = None
+    status: Literal["approve", "approved", "reject", "rejected"] | None = None
+    response: str | None = Field(default=None, max_length=10_000)
+    reason: str | None = Field(default=None, max_length=10_000)
+
+    @model_validator(mode="after")
+    def require_decision(self) -> ApprovalResponse:
+        value = self.decision or self.status
+        if self.approved is None and value is None:
+            raise ValueError("approved or a decision is required")
+        if self.approved is None:
+            assert value is not None
+            self.approved = value in {"approve", "approved"}
+        return self
+
+    def resume_value(self) -> dict[str, object]:
+        """Return the bounded value consumed by ``Command(resume=...)``."""
+
+        return {
+            "approved": bool(self.approved),
+            "response": (self.response or self.reason or "")[:10_000],
+        }
+
+
+__all__ = ["ApprovalResponse", "EventRequest", "MessageRequest"]

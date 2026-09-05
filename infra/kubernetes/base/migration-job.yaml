@@ -1,0 +1,46 @@
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: vk-agent-migrate
+  namespace: vk-sandbox
+  labels:
+    app.kubernetes.io/name: vk-agent-migrate
+    app.kubernetes.io/part-of: vayca
+spec:
+  backoffLimit: 3
+  ttlSecondsAfterFinished: 86400
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: vk-agent-migrate
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: vk-agent
+      containers:
+        - name: migrate
+          image: ${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/vayca-agent:${IMAGE_TAG}
+          command: ["alembic", "upgrade", "head"]
+          envFrom:
+            - configMapRef:
+                name: vk-agent-config
+          env:
+            - name: VAYCA_SECRET_DIR
+              value: /var/secrets
+          volumeMounts:
+            - name: secrets
+              mountPath: /var/secrets
+              readOnly: true
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+      volumes:
+        - name: secrets
+          csi:
+            driver: secrets-store-gke.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: vk-agent-secrets

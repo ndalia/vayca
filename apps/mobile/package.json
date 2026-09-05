@@ -1,0 +1,52 @@
+{
+  "name": "@vayca/mobile",
+  "version": "0.1.0",
+  "private": true,
+  "main": "expo-router/entry",
+  "scripts": {
+    "dev": "expo start",
+    "web": "expo start --web --port 8081",
+    "android": "expo run:android",
+    "ios": "expo run:ios",
+    "build": "expo export --platform web",
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@expo/metro-runtime": "6.1.2",
+    "@react-native-community/datetimepicker": "8.4.4",
+    "@react-navigation/bottom-tabs": "^7.4.0",
+    "@tanstack/react-query": "5.85.5",
+    "@vayca/design-tokens": "workspace:*",
+    "@vayca/domain": "workspace:*",
+    "@vayca/fixtures": "workspace:*",
+    "expo": "~54.0.37",
+    "expo-file-system": "~19.0.17",
+    "expo-image": "~3.0.11",
+    "expo-image-manipulator": "~14.0.7",
+    "expo-image-picker": "~17.0.8",
+    "expo-location": "~19.0.8",
+    "expo-media-library": "~18.2.0",
+    "expo-router": "~6.0.10",
+    "expo-secure-store": "~15.0.7",
+    "expo-sharing": "~14.0.7",
+    "expo-sqlite": "~16.0.7",
+    "expo-status-bar": "~3.0.8",
+    "expo-updates": "~29.0.20",
+    "react": "19.1.0",
+    "react-dom": "19.1.0",
+    "react-native": "0.81.5",
+    "react-native-gesture-handler": "~2.28.0",
+    "react-native-reanimated": "~4.1.0",
+    "react-native-safe-area-context": "~5.6.0",
+    "react-native-screens": "~4.16.0",
+    "react-native-web": "0.21.2",
+    "zustand": "5.0.8"
+  },
+  "devDependencies": {
+    "@types/react": "~19.1.10",
+    "babel-preset-expo": "~54.0.12",
+    "typescript": "5.9.2"
+  }
+}

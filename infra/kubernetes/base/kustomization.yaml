@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - namespace.yaml
+  - configmap.yaml
+  - serviceaccounts.yaml
+  - secret-provider-class.yaml
+  - worker-secret-provider-class.yaml
+  - migration-job.yaml
+  - agent-deployment.yaml
+  - agent-service.yaml
+  - monitor-deployment.yaml

@@ -1,0 +1,35 @@
+#!/bin/sh
+set -eu
+
+: "${PROJECT_ID:?PROJECT_ID is required}"
+: "${REGION:=us-west1}"
+: "${ARTIFACT_REPOSITORY:=vayca}"
+: "${IMAGE_TAG:=dev}"
+: "${NAMESPACE:=vk-sandbox}"
+: "${MONITOR_TENANT_ID:=}"
+: "${WHATSAPP_TENANT_ID:=}"
+: "${WHATSAPP_USER_ID:=}"
+: "${FLIGHT_PROVIDER:=fake}"
+: "${WEATHER_PROVIDER:=open-meteo}"
+: "${WHATSAPP_API_VERSION:=v21.0}"
+
+root_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+render_dir=$(mktemp -d "${TMPDIR:-/tmp}/vayca-k8s.XXXXXX")
+trap 'rm -rf "$render_dir"' EXIT INT TERM
+
+mkdir -p "$render_dir/base" "$render_dir/overlays/sandbox"
+cp "$root_dir"/base/*.yaml "$render_dir/base/"
+cp "$root_dir"/overlays/sandbox/*.yaml "$render_dir/overlays/sandbox/"
+
+find "$render_dir" -type f -name '*.yaml' -exec sh -c '
+  for file do
+    envsubst < "$file" > "$file.rendered"
+    mv "$file.rendered" "$file"
+  done
+' sh {} +
+
+if kubectl get namespace "$NAMESPACE" >/dev/null 2>&1; then
+  kubectl -n "$NAMESPACE" delete job vk-agent-migrate --ignore-not-found
+fi
+kubectl apply -k "$render_dir/overlays/sandbox"
+kubectl -n "$NAMESPACE" wait --for=condition=complete job/vk-agent-migrate --timeout=180s

@@ -1,0 +1,17 @@
+{
+  "name": "@vayca/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@vayca/domain": "workspace:*",
+    "zod": "4.1.5"
+  },
+  "scripts": {
+    "lint": "tsc --noEmit",
+    "typecheck": "tsc --noEmit"
+  }
+}

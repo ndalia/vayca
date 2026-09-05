@@ -1,0 +1,62 @@
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[project]
+name = "vayca-agent"
+version = "0.1.0"
+description = "The VAYCA asynchronous travel agent service"
+requires-python = ">=3.12"
+dependencies = [
+    "alembic>=1.14,<2",
+    "airportsdata>=20250909",
+    "fastapi>=0.115,<1",
+    "firecrawl-anydoc>=0.2.4,<1",
+    "httpx>=0.28,<1",
+    "langchain>=0.3,<2",
+    "langchain-openai>=0.3,<2",
+    "langgraph>=0.2,<2",
+    "langgraph-checkpoint-postgres>=2,<4",
+    "onnxruntime>=1.29,<2",
+    "psycopg[binary]>=3.2,<4",
+    "pydantic>=2.8,<3",
+    "pydantic-settings>=2.6,<3",
+    "rapidocr>=3.9,<4",
+    "resend[async]>=2.0,<3",
+    "sqlalchemy[asyncio]>=2.0.30,<3",
+    "uvicorn[standard]>=0.30,<1",
+]
+
+[dependency-groups]
+dev = [
+    "mypy>=1.14,<2",
+    "pytest>=8.3,<9",
+    "pytest-asyncio>=0.24,<2",
+    "ruff>=0.9,<1",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/vayca_agent"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+pythonpath = [".", "src"]
+testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+
+[tool.mypy]
+python_version = "3.12"
+packages = ["vayca_agent"]
+check_untyped_defs = true
+disallow_untyped_defs = true
+no_implicit_optional = true
+warn_redundant_casts = true
+warn_unused_ignores = true
+plugins = ["pydantic.mypy"]

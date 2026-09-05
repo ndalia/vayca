@@ -1,0 +1,27 @@
+{
+  "name": "vayca",
+  "private": true,
+  "version": "0.1.0",
+  "packageManager": "pnpm@12.0.0",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev --parallel",
+    "dev:demo": "concurrently -k -n api,worker,mobile -c blue,magenta,cyan \"pnpm --filter @vayca/api dev\" \"pnpm --filter @vayca/worker dev\" \"pnpm --filter @vayca/mobile dev\"",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "lint": "turbo run lint",
+    "test": "turbo run test",
+    "typecheck": "turbo run typecheck",
+    "verify": "pnpm format:check && pnpm lint && pnpm typecheck && pnpm test && pnpm build"
+  },
+  "devDependencies": {
+    "@types/node": "24.3.0",
+    "concurrently": "9.2.1",
+    "prettier": "3.6.2",
+    "turbo": "2.5.6",
+    "typescript": "5.9.2"
+  }
+}

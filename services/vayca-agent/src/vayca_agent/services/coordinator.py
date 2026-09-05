@@ -1,0 +1,2649 @@
+"""Persistence-backed callbacks for the explicit LangGraph workflow."""
+
+from __future__ import annotations
+
+import logging
+import re
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import UTC, date, datetime, timedelta
+from time import monotonic
+from typing import Any
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+
+from sqlalchemy import select
+
+from vayca_agent.channels.registry import ChannelRegistry, build_channel_registry
+from vayca_agent.db.models import (
+    Approval,
+    AuditLog,
+    ExecutionRecord,
+    Message,
+    ProposedAction,
+    TripItemTraveler,
+    TripTraveler,
+)
+from vayca_agent.db.repositories import (
+    ApprovalAlreadyResolvedError,
+    NotFoundError,
+    Repository,
+    TenantScopeError,
+)
+from vayca_agent.db.session import UnitOfWork
+from vayca_agent.domain.actions import ProposedAction as ProposedActionContract
+from vayca_agent.domain.enums import (
+    ActionType,
+    ApprovalStatus,
+    Channel,
+    EventProcessingStatus,
+    ExecutionStatus,
+    PolicyDecisionType,
+    TripItemKind,
+    TripStatus,
+)
+from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment, OutboundMessage
+from vayca_agent.domain.providers import FlightObservation
+from vayca_agent.graph.dependencies import GraphDependencies
+from vayca_agent.graph.types import (
+    ActionView,
+    ContextSnapshot,
+    DisruptionAnalysis,
+    ExecutionOutcome,
+    GraphRequest,
+    PolicyOutcome,
+    VerificationOutcome,
+)
+from vayca_agent.providers.registry import ProviderRegistry, build_provider_registry
+
+from .flight import FlightService
+from .impact_analysis import ImpactAnalysis, ImpactAnalysisService
+from .messaging import MessagingFormatter
+from .policy_engine import PolicyEngine
+from .reservation_extractor import (
+    ReservationExtraction,
+    local_airport_date,
+    local_airport_datetime_for_clock,
+)
+from .trip_intake import connected, home_airport, trip_list, trip_number, trip_query_clues
+from .user_memory import memory_reply, save_memory
+
+SessionFactory = Callable[[], Any]
+_TELEMETRY_FIELDS = {
+    "memory_key",
+    "status",
+    "duration_ms",
+    "input_tokens",
+    "output_tokens",
+    "total_tokens",
+    "http_status",
+    "intent",
+    "source_message_id",
+    "trip_id",
+    "evidence_count",
+    "source_ids",
+}
+
+
+@dataclass(slots=True)
+class ApplicationCoordinator:
+    """Bind domain services and external registries to tenant-scoped storage."""
+
+    session_factory: SessionFactory
+    provider_registry: ProviderRegistry | None = None
+    channel_registry: ChannelRegistry | None = None
+    unit_of_work_factory: Callable[[], UnitOfWork] | None = None
+    impact_service: ImpactAnalysisService = field(default_factory=ImpactAnalysisService)
+    policy_engine: PolicyEngine = field(default_factory=PolicyEngine)
+    formatter: MessagingFormatter = field(default_factory=MessagingFormatter)
+    weather_service: Any | None = None
+    flight_service: FlightService | None = None
+    onboarding_flow_id: str | None = None
+    learning_model: Any | None = None
+    _sent_response_keys: set[str] = field(default_factory=set, init=False, repr=False)
+    _approval_threads: dict[tuple[UUID, UUID], str] = field(
+        default_factory=dict, init=False, repr=False
+    )
+
+    def __post_init__(self) -> None:
+        self.provider_registry = self.provider_registry or build_provider_registry()
+        self.channel_registry = self.channel_registry or build_channel_registry()
+        if self.weather_service is None:
+            from .weather import WeatherService
+
+            self.weather_service = WeatherService(self.provider_registry.weather)
+        if self.flight_service is None:
+            self.flight_service = FlightService(self.provider_registry.flight)
+
+    async def aclose(self) -> None:
+        """Close provider clients owned by the coordinator."""
+
+        registry = self.provider_registry
+        providers = getattr(registry, "_providers", {}) if registry is not None else {}
+        closed: set[int] = set()
+        for provider in providers.values():
+            if id(provider) in closed:
+                continue
+            close = getattr(provider, "aclose", None)
+            if close is not None:
+                result = close()
+                if hasattr(result, "__await__"):
+                    await result
+                closed.add(id(provider))
+
+    def graph_dependencies(self) -> GraphDependencies:
+        """Return callback seams with canonical persistence behind each write."""
+
+        return GraphDependencies(
+            load_context=self.load_context,
+            analyze_disruption=self.analyze_disruption,
+            propose_actions=self.propose_actions,
+            get_action=self.get_action,
+            evaluate_policy=self.evaluate_policy,
+            ensure_approval=self.ensure_approval,
+            record_approval_response=self.record_approval_response,
+            execute=self.execute,
+            verify=self.verify,
+            persist=self.persist,
+            respond=self.respond,
+        )
+
+    as_graph_dependencies = graph_dependencies
+    dependencies = graph_dependencies
+
+    async def load_context(self, request: GraphRequest) -> ContextSnapshot:
+        trip_id = _request_trip_id(request, required=False)
+        payload_ids = _payload_ids(request.payload, "relevant_item_ids")
+        if trip_id is None:
+            changed = _payload_id(request.payload, "changed_item_id", "item_id", "trip_item_id")
+            affected = _payload_ids(request.payload, "affected_item_ids")
+            return ContextSnapshot(
+                relevant_item_ids=tuple(payload_ids),
+                affected_item_ids=tuple(affected or ([changed] if changed else [])),
+                context_found=bool(payload_ids or changed or affected),
+            )
+
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            trip = await repo.get_trip(tenant_id, trip_id)
+            if trip is None:
+                raise NotFoundError(f"trip {trip_id} is not in tenant scope")
+            await self._assert_user_access(repo, request, trip)
+            items = await repo.list_trip_items(tenant_id, trip_id)
+            changed_id = _resolve_changed_item(request.payload, items)
+            return ContextSnapshot(
+                relevant_item_ids=tuple(str(item.id) for item in items),
+                affected_item_ids=(str(changed_id),) if changed_id else (),
+                context_found=True,
+            )
+
+    async def analyze_disruption(
+        self,
+        request: GraphRequest,
+        context: ContextSnapshot,
+    ) -> DisruptionAnalysis:
+        trip_id = _request_trip_id(request, required=False)
+        if trip_id is None:
+            from vayca_agent.agents.disruption import find_disruption
+
+            return find_disruption(request, context)
+        impact = await self._impact(request)
+        if not _is_delay_signal(request.payload, impact):
+            return DisruptionAnalysis(
+                actionable=False,
+                summary="No disruption signal was found.",
+                affected_item_ids=(),
+                severity="none",
+            )
+        changed_label = str(
+            request.payload.get("flight_number")
+            or request.payload.get("changed_item_id")
+            or impact.changed_item_id
+        )
+        details = [f"{item.title}: {item.status.label}" for item in impact.impacts if item.affected]
+        summary = f"Changed: {changed_label} arrival timing." + (
+            f" Affected: {', '.join(details)}." if details else " No dependent item is unreachable."
+        )
+        return DisruptionAnalysis(
+            actionable=impact.actionable,
+            summary=summary,
+            affected_item_ids=tuple(str(item_id) for item_id in impact.affected_item_ids),
+            severity=impact.severity,
+        )
+
+    async def propose_actions(
+        self,
+        request: GraphRequest,
+        analysis: DisruptionAnalysis,
+    ) -> Sequence[str]:
+        if not analysis.actionable or _request_trip_id(request, required=False) is None:
+            return ()
+        impact = await self._impact(request)
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        trip_id = _request_trip_id(request, required=True)
+        assert trip_id is not None
+        result: list[str] = []
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            await self._assert_trip_access(repo, request, trip_id)
+            for item_impact in impact.impacts:
+                if not item_impact.affected:
+                    continue
+                target_id = _uuid(item_impact.item_id, "target_item_id")
+                kind = item_impact.kind
+                is_dining = kind in {"dining", "restaurant"}
+                action_type = (
+                    ActionType.UPDATE_TRIP_ITEM if is_dining else ActionType.CONTACT_PROVIDER
+                )
+                key = f"action:{request.request_id}:{target_id}:{item_impact.status.value}"
+                action = await repo.get_proposed_action_by_idempotency(tenant_id, key)
+                if action is None:
+                    parameters: dict[str, Any] = {
+                        "impact_status": item_impact.status.value,
+                        "slack_minutes": item_impact.slack_minutes,
+                        "simulated": True,
+                    }
+                    if is_dining:
+                        parameters.update({"change_kind": "restaurant_move", "no_charge": True})
+                    action = await repo.create_proposed_action(
+                        tenant_id,
+                        trip_id=trip_id,
+                        action_type=action_type,
+                        target_item_id=target_id,
+                        title=(
+                            f"Move {item_impact.title}"
+                            if is_dining
+                            else f"Confirm {item_impact.title}"
+                        ),
+                        description=item_impact.reason,
+                        rationale=analysis.summary,
+                        parameters=parameters,
+                        requires_approval=True,
+                        idempotency_key=key,
+                        action_id=uuid5(NAMESPACE_URL, f"vayca:{tenant_id}:{key}"),
+                    )
+                    await repo.create_audit_log(
+                        tenant_id,
+                        event_type="action_proposed",
+                        entity_type="proposed_action",
+                        entity_id=action.id,
+                        actor_user_id=_request_user_id(request),
+                        details={"impact_status": item_impact.status.value},
+                    )
+                result.append(str(action.id))
+        return result
+
+    async def get_action(self, tenant_id: str, action_id: str) -> ActionView | None:
+        tenant = _uuid(tenant_id, "tenant_id")
+        action_uuid = _uuid(action_id, "action_id")
+        async with self._unit_of_work() as uow:
+            row = await _repo(uow).get_proposed_action(tenant, action_uuid)
+            return _action_view(row) if row is not None else None
+
+    async def evaluate_policy(
+        self,
+        request: GraphRequest,
+        action_ids: Sequence[str],
+    ) -> PolicyOutcome:
+        if not action_ids:
+            return PolicyOutcome(
+                decision=PolicyDecisionType.ALLOW.value,
+                reason="No action is required.",
+            )
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            policies = await repo.list_travel_policies(
+                tenant_id,
+                user_id=_request_user_id(request),
+                enabled_only=True,
+            )
+            policy = next(
+                (item for item in policies if item.user_id == _request_user_id(request)), None
+            )
+            policy = policy or next((item for item in policies if item.user_id is None), None)
+            results = []
+            for action_id in action_ids:
+                action = await repo.get_proposed_action(tenant_id, _uuid(action_id, "action_id"))
+                if action is None:
+                    return PolicyOutcome(
+                        decision=PolicyDecisionType.DENY.value,
+                        reason="An action could not be loaded in the tenant scope.",
+                    )
+                result = self.policy_engine.evaluate(
+                    _action_contract(action),
+                    policy=policy,
+                )
+                results.append(result)
+
+        denied = [item for item in results if item.decision.decision is PolicyDecisionType.DENY]
+        if denied:
+            return PolicyOutcome(
+                decision=PolicyDecisionType.DENY.value,
+                reason=denied[0].decision.reason,
+            )
+        requiring = tuple(
+            str(action_id)
+            for action_id, result in zip(action_ids, results, strict=False)
+            if result.decision.decision is PolicyDecisionType.REQUIRE_APPROVAL
+        )
+        if requiring:
+            return PolicyOutcome(
+                decision=PolicyDecisionType.REQUIRE_APPROVAL.value,
+                reason=" ".join(
+                    item.decision.reason for item in results if item.decision.requires_approval
+                ),
+                approval_action_ids=requiring,
+            )
+        return PolicyOutcome(
+            decision=PolicyDecisionType.ALLOW.value,
+            reason="All proposed actions are within the active policy.",
+        )
+
+    async def ensure_approval(
+        self,
+        request: GraphRequest,
+        action_id: str,
+        idempotency_key: str,
+    ) -> str:
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        action_uuid = _uuid(action_id, "action_id")
+        approval_uuid = uuid5(NAMESPACE_URL, f"vayca:{tenant_id}:{idempotency_key}")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            action = await repo.get_proposed_action(tenant_id, action_uuid)
+            if action is None:
+                raise NotFoundError(f"action {action_uuid} is not in tenant scope")
+            graph_thread_id = _request_thread_id(request)
+            existing = await repo.get_approval(tenant_id, approval_uuid)
+            approval = await repo.ensure_approval(
+                tenant_id,
+                trip_id=action.trip_id,
+                proposed_action_id=action.id,
+                requested_by_user_id=_request_user_id(request),
+                graph_thread_id=graph_thread_id,
+                approval_id=approval_uuid,
+            )
+            self._approval_threads[(tenant_id, approval.id)] = graph_thread_id
+            if existing is None:
+                await repo.create_audit_log(
+                    tenant_id,
+                    event_type="approval_requested",
+                    entity_type="approval",
+                    entity_id=approval.id,
+                    actor_user_id=_request_user_id(request),
+                    details={
+                        "proposed_action_id": str(action.id),
+                        "graph_thread_id": graph_thread_id,
+                    },
+                )
+            return str(approval.id)
+
+    async def record_approval_response(
+        self,
+        request: GraphRequest,
+        approval_id: str,
+        approved: bool,
+        response: str,
+    ) -> None:
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        approval_uuid = _uuid(approval_id, "approval_id")
+        status = ApprovalStatus.APPROVED if approved else ApprovalStatus.REJECTED
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            existing = await repo.get_approval(tenant_id, approval_uuid)
+            if existing is None:
+                raise NotFoundError(f"approval {approval_uuid} is not in tenant scope")
+            if existing.status is not ApprovalStatus.PENDING:
+                if existing.status is status:
+                    return
+                raise ApprovalAlreadyResolvedError(
+                    f"approval {approval_uuid} is already {existing.status.value}"
+                )
+            resolved = await repo.resolve_approval(
+                tenant_id,
+                approval_uuid,
+                status=status,
+                response=response,
+                responded_by_user_id=_request_user_id(request),
+            )
+            await repo.create_audit_log(
+                tenant_id,
+                event_type="approval_responded",
+                entity_type="approval",
+                entity_id=resolved.id,
+                actor_user_id=_request_user_id(request),
+                details={"status": status.value},
+            )
+
+    async def execute(
+        self,
+        request: GraphRequest,
+        action_id: str,
+        idempotency_key: str,
+    ) -> ExecutionOutcome:
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        action_uuid = _uuid(action_id, "action_id")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            action = await repo.get_proposed_action(tenant_id, action_uuid)
+            if action is None:
+                raise NotFoundError(f"action {action_uuid} is not in tenant scope")
+            execution, inserted = await repo.get_or_create_execution(
+                tenant_id,
+                proposed_action_id=action.id,
+                idempotency_key=idempotency_key,
+            )
+            if not inserted and execution.status is ExecutionStatus.SUCCEEDED:
+                return ExecutionOutcome(
+                    status="succeeded",
+                    execution_id=str(execution.id),
+                    detail="Idempotent execution already succeeded.",
+                )
+            await repo.update_execution(
+                tenant_id,
+                execution.id,
+                status=ExecutionStatus.RUNNING,
+                started_at=datetime.now(UTC),
+            )
+            action_contract = _action_contract(action)
+
+        try:
+            assert self.provider_registry is not None
+            provider_result = await self.provider_registry.executor.execute(
+                action_contract,
+                idempotency_key=idempotency_key,
+            )
+            succeeded = bool(provider_result.accepted)
+            detail = "Simulated execution completed." if succeeded else provider_result.status
+        except Exception as exc:
+            succeeded = False
+            provider_result = None
+            detail = str(exc)
+
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            existing_execution = await repo.get_execution_by_idempotency(tenant_id, idempotency_key)
+            if existing_execution is None:
+                raise NotFoundError(f"execution {idempotency_key} is not in tenant scope")
+            execution = existing_execution
+            if succeeded:
+                result = provider_result.result if provider_result is not None else {}
+                await repo.update_execution(
+                    tenant_id,
+                    execution.id,
+                    status=ExecutionStatus.SUCCEEDED,
+                    completed_at=datetime.now(UTC),
+                    external_reference=(
+                        provider_result.external_reference if provider_result is not None else None
+                    ),
+                    result=result,
+                )
+                action = await repo.get_proposed_action(tenant_id, action_uuid)
+                if action is not None:
+                    await self._apply_simulated_update(repo, action, execution.id)
+                await repo.create_audit_log(
+                    tenant_id,
+                    event_type="action_executed",
+                    entity_type="execution",
+                    entity_id=execution.id,
+                    actor_user_id=_request_user_id(request),
+                    details={"proposed_action_id": str(action_uuid), "status": "succeeded"},
+                )
+                return ExecutionOutcome(
+                    status="succeeded",
+                    execution_id=str(execution.id),
+                    detail=detail,
+                )
+            await repo.update_execution(
+                tenant_id,
+                execution.id,
+                status=ExecutionStatus.FAILED,
+                completed_at=datetime.now(UTC),
+                error=detail,
+            )
+            await repo.create_audit_log(
+                tenant_id,
+                event_type="action_execution_failed",
+                entity_type="execution",
+                entity_id=execution.id,
+                actor_user_id=_request_user_id(request),
+                details={"proposed_action_id": str(action_uuid)},
+            )
+            return ExecutionOutcome(status="failed", execution_id=str(execution.id), detail=detail)
+
+    async def verify(
+        self,
+        request: GraphRequest,
+        action_ids: Sequence[str],
+    ) -> VerificationOutcome:
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            for action_id in action_ids:
+                key = f"execution:{request.request_id}:{action_id}"
+                execution = await repo.get_execution_by_idempotency(tenant_id, key)
+                if execution is None or execution.status is not ExecutionStatus.SUCCEEDED:
+                    return VerificationOutcome(False, f"Execution for {action_id} is not complete.")
+                action = await repo.get_proposed_action(tenant_id, _uuid(action_id, "action_id"))
+                if action is None:
+                    return VerificationOutcome(False, f"Action {action_id} is not in tenant scope.")
+                if action.target_item_id is not None:
+                    item = await repo.get_trip_item(tenant_id, action.target_item_id)
+                    if item is None:
+                        return VerificationOutcome(
+                            False, f"Target item {action.target_item_id} is missing."
+                        )
+                    metadata = item.metadata_json if isinstance(item.metadata_json, Mapping) else {}
+                    marker = metadata.get("last_simulated_action")
+                    if marker != str(action.id):
+                        return VerificationOutcome(
+                            False, f"Target item {action.target_item_id} was not updated."
+                        )
+        return VerificationOutcome(True, "Canonical trip item updates verified.")
+
+    async def persist(self, state: Mapping[str, object]) -> None:
+        tenant_id = _uuid(state.get("tenant_id"), "tenant_id")
+        request_id = str(state.get("request_id") or "request")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            event_id = _maybe_uuid(state.get("event_id"))
+            if event_id is not None:
+                await repo.mark_external_event(
+                    tenant_id,
+                    event_id,
+                    status=EventProcessingStatus.PROCESSED,
+                    graph_thread_id=str(state.get("thread_id") or "") or None,
+                )
+            audit_id = uuid5(NAMESPACE_URL, f"vayca:audit:{tenant_id}:{request_id}")
+            session = uow.session
+            if session is None:
+                raise RuntimeError("unit of work has not been entered")
+            existing = await session.execute(select(AuditLog).where(AuditLog.id == audit_id))
+            if existing.scalar_one_or_none() is None:
+                await repo.create_audit_log(
+                    tenant_id,
+                    event_type="graph_persisted",
+                    entity_type="request",
+                    entity_id=_maybe_uuid(request_id),
+                    actor_user_id=_maybe_uuid(state.get("user_id")),
+                    details={
+                        "status": str(state.get("status") or "completed"),
+                        "proposed_action_ids": _state_ids(state.get("proposed_action_ids")),
+                    },
+                    audit_id=audit_id,
+                )
+
+    async def respond(self, state: Mapping[str, object]) -> str:
+        error = state.get("error_code")
+        if error:
+            text = f"I couldn't complete this request ({error})."
+            await self._send_response(state, text)
+            return text
+        if state.get("approval_response") == "rejected":
+            text = "No changes were made; approval was rejected."
+            await self._send_response(state, text)
+            return text
+        affected_ids = state.get("affected_item_ids")
+        if not isinstance(affected_ids, (list, tuple)) or not affected_ids:
+            text = (
+                "I haven't matched this message to an affected flight yet. "
+                "Tell me the flight number and what changed, or ask “show my trip”."
+            )
+        else:
+            changed = (
+                state.get("disruption_summary") or state.get("request_text") or "the itinerary"
+            )
+            affected = [str(value) for value in affected_ids]
+            recommendations = ["Review the proposed itinerary actions"]
+            if state.get("execution_status") == "succeeded":
+                recommendations = ["Simulated updates were applied to the itinerary"]
+            text = self.formatter.format(
+                changed=changed,
+                affected=affected,
+                recommendations=recommendations,
+                approval_required=state.get("approval_response") != "approved"
+                and state.get("policy_decision") == PolicyDecisionType.REQUIRE_APPROVAL.value,
+                approval_reason=str(state.get("policy_reason") or "") or None,
+            )
+        await self._send_response(state, text)
+        return text
+
+    async def persist_message(
+        self,
+        envelope: Any,
+        *,
+        thread_id: str,
+    ) -> tuple[Any, bool]:
+        """Persist one normalized message and return ``(row, inserted)``."""
+
+        tenant_id = _uuid(envelope.tenant_id, "tenant_id")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            if (
+                envelope.user_id is not None
+                and await repo.get_user(tenant_id, envelope.user_id) is None
+            ):
+                raise TenantScopeError(f"user {envelope.user_id} is not in tenant scope")
+            session = _session(uow)
+            existing_result = await session.execute(
+                select(Message).where(
+                    Message.tenant_id == tenant_id,
+                    Message.provider == envelope.provider,
+                    Message.external_message_id == envelope.external_message_id,
+                )
+            )
+            existing = existing_result.scalar_one_or_none()
+            if existing is not None:
+                return existing, False
+            metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
+            conversation_id = _maybe_uuid(metadata.get("conversation_id"))
+            conversation = (
+                await repo.get_conversation(tenant_id, conversation_id)
+                if conversation_id is not None
+                else None
+            )
+            external_thread_id = envelope.external_thread_id or thread_id
+            if conversation is None and external_thread_id:
+                conversation = await repo.find_conversation_by_thread(
+                    tenant_id,
+                    provider=envelope.provider,
+                    channel=envelope.channel,
+                    external_thread_id=external_thread_id,
+                )
+            channel_identity_id = _maybe_uuid(metadata.get("channel_identity_id"))
+            if channel_identity_id is not None:
+                identity = await repo.get_channel_identity(tenant_id, channel_identity_id)
+                if identity is None or identity.user_id != envelope.user_id:
+                    raise TenantScopeError("channel identity is not in user scope")
+            if conversation is None:
+                conversation = await repo.create_conversation(
+                    tenant_id,
+                    owner_user_id=envelope.user_id,
+                    channel_identity_id=channel_identity_id,
+                    provider=envelope.provider,
+                    channel=envelope.channel,
+                    external_thread_id=external_thread_id,
+                    metadata={"graph_thread_id": thread_id},
+                )
+            elif conversation.owner_user_id is None and envelope.user_id is not None:
+                conversation.owner_user_id = envelope.user_id
+            if conversation.channel_identity_id is None:
+                if channel_identity_id is not None:
+                    conversation.channel_identity_id = channel_identity_id
+                    conversation.updated_at = datetime.now(UTC)
+            row = await repo.append_message(
+                tenant_id,
+                conversation_id=conversation.id,
+                sender=envelope.sender,
+                direction="inbound",
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_message_id=envelope.external_message_id,
+                external_thread_id=envelope.external_thread_id,
+                sender_user_id=envelope.user_id,
+                recipients=envelope.recipients,
+                text=envelope.text,
+                attachments=[
+                    attachment.model_dump(mode="json") for attachment in envelope.attachments
+                ],
+                metadata=dict(metadata),
+                occurred_at=envelope.timestamp,
+                message_id=envelope.envelope_id,
+            )
+            return row, True
+
+    async def record_attachment_extraction(
+        self,
+        envelope: Any,
+        message_id: UUID,
+        attachment_index: int,
+        attachment: MessageAttachment,
+        extraction: ReservationExtraction,
+        *,
+        segment_index: int = 0,
+        document_passenger_names: Sequence[str] = (),
+        journey_origin_airport: str | None = None,
+        journey_destination_airport: str | None = None,
+        journey_starts_on: date | None = None,
+        journey_ends_on: date | None = None,
+        provider_observation: FlightObservation | None = None,
+        enrichment_status: str = "not_attempted",
+        selected_trip_id: UUID | None = None,
+        separate_trip: bool = False,
+    ) -> Mapping[str, object]:
+        """Store private attachment metadata and a reviewable flight draft."""
+
+        tenant_id = _uuid(envelope.tenant_id, "tenant_id")
+        user_id = _uuid(envelope.user_id, "user_id")
+        extraction_json = extraction.model_dump(mode="json")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            message = (
+                await _session(uow).execute(
+                    select(Message).where(
+                        Message.tenant_id == tenant_id,
+                        Message.id == message_id,
+                    )
+                )
+            ).scalar_one()
+            attachments = list(message.attachments or [])
+            while len(attachments) <= attachment_index:
+                attachments.append({})
+            attachments[attachment_index] = attachment.model_dump(mode="json")
+            message.attachments = attachments
+            metadata = dict(message.metadata_json or {})
+            previous_context = metadata.get("pending_trip_assignment", {}).get("context", {})
+            journey_origin_airport = journey_origin_airport or previous_context.get(
+                "journey_origin_airport"
+            )
+            journey_destination_airport = journey_destination_airport or previous_context.get(
+                "journey_destination_airport"
+            )
+            journey_starts_on = journey_starts_on or (
+                date.fromisoformat(previous_context["journey_starts_on"])
+                if previous_context.get("journey_starts_on")
+                else None
+            )
+            journey_ends_on = journey_ends_on or (
+                date.fromisoformat(previous_context["journey_ends_on"])
+                if previous_context.get("journey_ends_on")
+                else None
+            )
+            assignment_context = {
+                "journey_origin_airport": journey_origin_airport,
+                "journey_destination_airport": journey_destination_airport,
+                "journey_starts_on": journey_starts_on.isoformat() if journey_starts_on else None,
+                "journey_ends_on": journey_ends_on.isoformat() if journey_ends_on else None,
+            }
+            extractions = list(metadata.get("reservation_extractions") or [])
+            extractions.append(extraction_json)
+            metadata["reservation_extractions"] = extractions
+            message.metadata_json = metadata
+
+            if extraction.kind is not TripItemKind.FLIGHT:
+                return {"stored": True, "trip_id": None, "trip_item_id": None}
+
+            travel_date = (
+                journey_starts_on
+                or extraction.departure_date
+                or (
+                    local_airport_date(extraction.starts_at, extraction.departure_airport)
+                    if extraction.starts_at is not None
+                    else None
+                )
+            )
+            destination = journey_destination_airport or extraction.arrival_airport
+            trips = await repo.list_trips(tenant_id, owner_user_id=user_id)
+            trip = next(
+                (candidate for candidate in trips if candidate.id == selected_trip_id), None
+            )
+            if selected_trip_id is not None and trip is None:
+                raise TenantScopeError("selected trip is not owned by this sender")
+            if trip is None and not separate_trip:
+                matches = []
+                for candidate in trips:
+                    items = await repo.list_trip_items(tenant_id, candidate.id)
+                    inferred, reason = _infer_continuation_flight(extraction, items)
+                    if any(
+                        _same_flight_item(item, extraction, travel_date) for item in items
+                    ) or any(connected(inferred if reason else extraction, item) for item in items):
+                        matches.append(candidate)
+                if len(matches) == 1:
+                    trip = matches[0]
+                elif trips:
+                    metadata["pending_trip_assignment"] = {
+                        "context": assignment_context,
+                        "extraction": extraction_json,
+                        "attachment_index": attachment_index,
+                        "segment_index": segment_index,
+                        "candidate_ids": [str(candidate.id) for candidate in trips],
+                    }
+                    message.metadata_json = metadata
+                    return {
+                        "stored": True,
+                        "trip_id": None,
+                        "trip_item_id": None,
+                        "needs_confirmation": True,
+                    }
+            inference_reason: str | None = None
+            if (
+                trip is not None
+                and extraction.departure_date is None
+                and extraction.starts_at is None
+            ):
+                existing_items = await repo.list_trip_items(tenant_id, trip.id)
+                extraction, inference_reason = _infer_continuation_flight(
+                    extraction, existing_items
+                )
+                if extraction.departure_date is not None:
+                    travel_date = extraction.departure_date
+                if inference_reason:
+                    extractions[-1] = extraction.model_dump(mode="json")
+                    message.metadata_json = metadata
+            if trip is None:
+                if travel_date is None:
+                    metadata["pending_trip_assignment"] = {
+                        "context": assignment_context,
+                        "extraction": extraction_json,
+                        "attachment_index": attachment_index,
+                        "segment_index": segment_index,
+                        "candidate_ids": [],
+                    }
+                    message.metadata_json = metadata
+                    return {"stored": True, "trip_id": None, "trip_item_id": None}
+                end_date = journey_ends_on or (
+                    local_airport_date(extraction.ends_at, extraction.arrival_airport)
+                    if extraction.ends_at is not None
+                    else travel_date
+                )
+                route = " → ".join(
+                    value
+                    for value in (
+                        journey_origin_airport or extraction.departure_airport,
+                        destination,
+                    )
+                    if value
+                )
+                trip_id = uuid5(
+                    NAMESPACE_URL,
+                    f"vayca:attachment-trip:{tenant_id}:{message_id}:{segment_index}",
+                )
+                trip = await repo.create_trip(
+                    tenant_id,
+                    owner_user_id=user_id,
+                    name=f"{route or extraction.title or 'Imported flight'} trip",
+                    destination=destination,
+                    starts_on=travel_date,
+                    ends_on=max(travel_date, end_date),
+                    status=(
+                        TripStatus.ACTIVE
+                        if travel_date <= datetime.now(UTC).date() <= end_date
+                        else TripStatus.PLANNED
+                    ),
+                    trip_id=trip_id,
+                )
+            else:
+                if travel_date is not None:
+                    trip.starts_on = min(trip.starts_on, travel_date)
+                    trip.ends_on = max(trip.ends_on, travel_date)
+                if journey_ends_on is not None:
+                    trip.ends_on = max(trip.ends_on, journey_ends_on)
+                elif extraction.ends_at is not None:
+                    trip.ends_on = max(
+                        trip.ends_on,
+                        local_airport_date(extraction.ends_at, extraction.arrival_airport),
+                    )
+                trip.updated_at = datetime.now(UTC)
+
+            item_id = uuid5(
+                NAMESPACE_URL,
+                "vayca:attachment-item:"
+                f"{tenant_id}:{message_id}:{attachment_index}:{segment_index}",
+            )
+            item = await repo.get_trip_item(tenant_id, item_id)
+            if item is None and extraction.external_id:
+                existing_items = await repo.list_trip_items(tenant_id, trip.id)
+                item = next(
+                    (
+                        candidate
+                        for candidate in existing_items
+                        if _same_flight_item(candidate, extraction, travel_date)
+                    ),
+                    None,
+                )
+            item_metadata = {
+                "arrival_airport": extraction.arrival_airport,
+                "departure_airport": extraction.departure_airport,
+                "departure_date": (
+                    extraction.departure_date.isoformat()
+                    if extraction.departure_date is not None
+                    else None
+                ),
+                "departure_time_local": extraction.departure_time_local,
+                "arrival_time_local": extraction.arrival_time_local,
+                "passenger_names": extraction.passenger_names,
+                "document_passenger_names": list(document_passenger_names),
+                "journey_origin_airport": journey_origin_airport,
+                "journey_destination_airport": journey_destination_airport,
+                "journey_starts_on": (journey_starts_on.isoformat() if journey_starts_on else None),
+                "journey_ends_on": (journey_ends_on.isoformat() if journey_ends_on else None),
+                "review_status": "pending",
+                "source_message_id": str(message_id),
+                "source_attachment_index": attachment_index,
+                "source_segment_index": segment_index,
+                "extraction_confidence": extraction.confidence,
+                "extraction_method": extraction.extraction_method,
+                "enrichment_status": enrichment_status,
+                "provider_observation": (
+                    provider_observation.model_dump(mode="json")
+                    if provider_observation is not None
+                    else None
+                ),
+            }
+            if inference_reason:
+                item_metadata.update(
+                    {
+                        "date_inferred": True,
+                        "date_inference_reason": inference_reason,
+                    }
+                )
+            item_metadata = {
+                key: value for key, value in item_metadata.items() if value is not None
+            }
+            if item is None:
+                item = await repo.create_trip_item(
+                    tenant_id,
+                    trip_id=trip.id,
+                    kind=TripItemKind.FLIGHT,
+                    title=extraction.title or extraction.external_id or "Imported flight",
+                    starts_at=extraction.starts_at,
+                    ends_at=extraction.ends_at,
+                    location=extraction.departure_airport,
+                    provider=extraction.provider,
+                    external_id=extraction.external_id,
+                    confirmation_code=extraction.confirmation_code,
+                    metadata=item_metadata,
+                    item_id=item_id,
+                )
+                passenger_names = extraction.passenger_names or list(document_passenger_names)
+                for passenger_name in passenger_names:
+                    traveler, _ = await repo.get_or_create_trip_traveler(
+                        tenant_id,
+                        trip_id=trip.id,
+                        display_name=passenger_name,
+                        metadata={
+                            "review_status": "pending",
+                            "source_message_id": str(message_id),
+                        },
+                    )
+                    await repo.link_trip_item_traveler(
+                        tenant_id,
+                        trip_id=trip.id,
+                        trip_item_id=item.id,
+                        traveler_id=traveler.id,
+                        metadata={"source_message_id": str(message_id)},
+                    )
+                provider_name = getattr(
+                    getattr(self.provider_registry, "flight", None), "name", "fake"
+                )
+                now = datetime.now(UTC)
+                if (
+                    provider_name != "fake"
+                    and extraction.external_id
+                    and extraction.starts_at
+                    and now - timedelta(hours=6)
+                    <= extraction.starts_at
+                    <= now + timedelta(days=365)
+                ):
+                    local_date = extraction.departure_date or local_airport_date(
+                        extraction.starts_at, extraction.departure_airport
+                    )
+                    await repo.create_monitoring_subscription(
+                        tenant_id,
+                        provider=provider_name,
+                        subject=f"{extraction.external_id}#{local_date.isoformat()}",
+                        trip_id=trip.id,
+                        user_id=user_id,
+                        next_check_at=now,
+                        metadata={
+                            "trip_item_id": str(item.id),
+                            "flight_number": extraction.external_id,
+                            "departure_date": local_date.isoformat(),
+                        },
+                    )
+                await repo.create_audit_log(
+                    tenant_id,
+                    event_type="flight_draft_extracted",
+                    entity_type="trip_item",
+                    entity_id=item.id,
+                    actor_user_id=user_id,
+                    details={"source_message_id": str(message_id)},
+                )
+            else:
+                metadata = dict(item.metadata_json or {})
+                metadata.update(
+                    {
+                        key: value
+                        for key, value in {
+                            "arrival_airport": extraction.arrival_airport,
+                            "departure_airport": extraction.departure_airport,
+                            "departure_time_local": extraction.departure_time_local,
+                            "arrival_time_local": extraction.arrival_time_local,
+                            "departure_date": (
+                                extraction.departure_date.isoformat()
+                                if extraction.departure_date is not None
+                                else None
+                            ),
+                            "extraction_confidence": extraction.confidence,
+                            "extraction_method": extraction.extraction_method,
+                            "enrichment_status": enrichment_status,
+                            "provider_observation": (
+                                provider_observation.model_dump(mode="json")
+                                if provider_observation is not None
+                                else None
+                            ),
+                            "source_message_id": str(message_id),
+                            "source_attachment_index": attachment_index,
+                            "source_segment_index": segment_index,
+                        }.items()
+                        if value is not None
+                    }
+                )
+                if inference_reason:
+                    metadata.update(
+                        {
+                            "date_inferred": True,
+                            "date_inference_reason": inference_reason,
+                        }
+                    )
+                item.title = extraction.title or item.title
+                item.starts_at = extraction.starts_at or item.starts_at
+                item.ends_at = extraction.ends_at or item.ends_at
+                item.location = extraction.departure_airport or item.location
+                item.provider = extraction.provider or item.provider
+                item.external_id = extraction.external_id or item.external_id
+                item.confirmation_code = extraction.confirmation_code or item.confirmation_code
+                item.metadata_json = metadata
+                item.updated_at = datetime.now(UTC)
+                await repo.create_audit_log(
+                    tenant_id,
+                    event_type="flight_draft_refreshed",
+                    entity_type="trip_item",
+                    entity_id=item.id,
+                    actor_user_id=user_id,
+                    details={"source_message_id": str(message_id)},
+                )
+            metadata = dict(message.metadata_json or {})
+            metadata.pop("pending_trip_assignment", None)
+            message.metadata_json = metadata
+            await _reconcile_trip_connections(repo, tenant_id, trip)
+            return {"stored": True, "trip_id": str(trip.id), "trip_item_id": str(item.id)}
+
+    async def record_telemetry(self, envelope, event, **details):
+        # Operational telemetry must not turn a successful user reply into a retry.
+        try:
+            async with self._unit_of_work() as uow:
+                await _repo(uow).create_audit_log(
+                    envelope.tenant_id,
+                    actor_user_id=envelope.user_id,
+                    event_type="agent." + event,
+                    entity_type="message",
+                    entity_id=envelope.envelope_id,
+                    details={k: v for k, v in details.items() if k in _TELEMETRY_FIELDS},
+                )
+        except Exception:
+            logging.getLogger(__name__).warning("agent telemetry write failed")
+
+    async def get_telemetry(self, tenant_id, user_id, limit=50):
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            if await repo.get_user(tenant_id, user_id) is None:
+                raise TenantScopeError("user is not in tenant scope")
+            rows = (
+                (
+                    await repo.session.execute(
+                        select(AuditLog)
+                        .where(
+                            AuditLog.tenant_id == tenant_id,
+                            AuditLog.actor_user_id == user_id,
+                            AuditLog.event_type.startswith("agent."),
+                        )
+                        .order_by(AuditLog.created_at.desc(), AuditLog.id.desc())
+                        .limit(limit)
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            # No raw conversation, extracted document text, model output, or recipient data.
+            return {
+                "events": [
+                    {
+                        "id": str(row.id),
+                        "at": row.created_at.isoformat(),
+                        "event": row.event_type,
+                        "message_id": str(row.entity_id),
+                        "details": {k: v for k, v in row.details.items() if k in _TELEMETRY_FIELDS},
+                    }
+                    for row in rows
+                ]
+            }
+
+    async def learn_from_message(self, envelope):
+        from .conversation_learning import learning_candidate, memory_question, suggest_memory
+
+        if self.learning_model is None or not learning_candidate(envelope.text):
+            return None
+        async with self._unit_of_work() as uow:
+            conversation = await _repo(uow).find_conversation_by_thread(
+                envelope.tenant_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            revision = conversation.updated_at
+        started = monotonic()
+        try:
+            suggestion, tokens = await suggest_memory(self.learning_model, envelope.text)
+        except Exception:
+            await self.record_telemetry(
+                envelope,
+                "learning",
+                status="failed",
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+            return "I couldn't check that preference right now. You can say “remember that …”."
+        await self.record_telemetry(
+            envelope,
+            "learning",
+            status="proposed" if suggestion else "no_suggestion",
+            duration_ms=int((monotonic() - started) * 1000),
+            **tokens,
+        )
+        if not suggestion:
+            return None
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            conversation = await repo.find_conversation_by_thread(
+                envelope.tenant_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            await repo.session.refresh(conversation, with_for_update=True)
+            if conversation.updated_at != revision:
+                return None  # A newer message/correction takes priority over this suggestion.
+            suggestion.update(
+                id=str(uuid4()),
+                source_message_id=str(envelope.envelope_id),
+                expires_at=(datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            )
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "pending_memory": suggestion,
+            }
+        return memory_question(suggestion)
+
+    async def send_message_text(self, envelope: Any, text: str) -> None:
+        started = monotonic()
+        try:
+            delivery_status = await self._send_message_text(envelope, text)
+        except Exception as exc:
+            code = getattr(getattr(exc, "response", None), "status_code", None)
+            await self.record_telemetry(
+                envelope,
+                "delivery",
+                status="failed",
+                http_status=code if type(code) is int else None,
+                duration_ms=int((monotonic() - started) * 1000),
+            )
+            raise
+        await self.record_telemetry(
+            envelope,
+            "delivery",
+            status=delivery_status or "not_sent",
+            duration_ms=int((monotonic() - started) * 1000),
+        )
+
+    async def _send_message_text(self, envelope: Any, text: str) -> str:
+        """Send a provider-neutral direct reply for attachment intake."""
+
+        if (
+            self.onboarding_flow_id
+            and envelope.channel is Channel.WHATSAPP
+            and text.startswith("Hi, I'm Vayca")
+        ):
+            token = str(uuid4())
+            async with self._unit_of_work() as uow:
+                conversation = await _repo(uow).find_conversation_by_thread(
+                    envelope.tenant_id,
+                    provider=envelope.provider,
+                    channel=envelope.channel,
+                    external_thread_id=envelope.external_thread_id,
+                )
+                if conversation is None or conversation.owner_user_id != envelope.user_id:
+                    raise TenantScopeError("conversation is not owned by sender")
+                conversation.metadata_json = {
+                    **conversation.metadata_json,
+                    "onboarding_flow_token": token,
+                    "onboarding_flow_expires_at": (
+                        datetime.now(UTC) + timedelta(hours=24)
+                    ).isoformat(),
+                }
+            result = await self.channel_registry.send(
+                "whatsapp",
+                OutboundMessage(
+                    tenant_id=envelope.tenant_id,
+                    channel=envelope.channel,
+                    recipient=envelope.sender,
+                    text=(
+                        "Hi, I'm Vayca, your travel assistant. Set your home airport "
+                        "and reminder preference, then send your booking photos."
+                    ),
+                    metadata={"whatsapp_flow": {"id": self.onboarding_flow_id, "token": token}},
+                ),
+            )
+            return "provider_accepted" if result.accepted else "provider_rejected"
+        payload = dict(envelope.metadata or {})
+        payload.setdefault("sender", envelope.sender)
+        payload.setdefault("channel", envelope.channel.value)
+        payload.setdefault("thread_id", envelope.external_thread_id)
+        choices = await self._whatsapp_choices(envelope, text)
+        if choices:
+            text = text.replace(
+                "Reply “new trip” or “trip 1” (using the list above).", "Tap an option below."
+            ).replace("Reply “trip 1”, for example.", "Tap a trip below.")
+        return await self._send_response(
+            {
+                "request_id": str(payload.get("request_id") or envelope.external_message_id),
+                "tenant_id": str(envelope.tenant_id),
+                "payload": payload,
+            },
+            text,
+            choices=choices,
+        )
+
+    async def _whatsapp_choices(self, envelope: Any, text: str) -> list[dict[str, str]]:
+        if envelope.channel is not Channel.WHATSAPP or len(text) > 1024:
+            return []
+        if text.startswith("Should I remember your "):
+            from .conversation_learning import memory_question
+
+            async with self._unit_of_work() as uow:
+                conversation = await _repo(uow).find_conversation_by_thread(
+                    envelope.tenant_id,
+                    provider=envelope.provider,
+                    channel=envelope.channel,
+                    external_thread_id=envelope.external_thread_id,
+                )
+                if conversation is None or conversation.owner_user_id != envelope.user_id:
+                    return []
+                pending = conversation.metadata_json.get("pending_memory")
+                if pending and text == memory_question(pending):
+                    return [
+                        {"id": f"vayca:memory:{pending['id']}:yes", "title": "Save"},
+                        {"id": f"vayca:memory:{pending['id']}:no", "title": "Don't save"},
+                    ]
+            return []
+        assigning = "Is this a separate trip, or part of an existing one?" in text
+        listing = "Your trips (by travel date):" in text or "Which trip" in text
+        if not assigning and not listing:
+            return []
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
+            choices = []
+            prefix = "vayca:trip:"
+            if assigning:
+                pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+                if pending is None:
+                    return []
+                candidates = pending.metadata_json["pending_trip_assignment"]["candidate_ids"]
+                trips = sorted(
+                    (trip for trip in trips if str(trip.id) in candidates),
+                    key=lambda trip: candidates.index(str(trip.id)),
+                )
+                prefix = f"vayca:join:{pending.id}:"
+                choices.append({"id": f"vayca:new:{pending.id}", "title": "New trip"})
+            for index, trip in enumerate(trips, 1):
+                choices.append({"id": prefix + str(trip.id), "title": f"{index}. {trip.name}"[:20]})
+            # ponytail: large/long lists retain text; paginate if users exceed ten choices.
+            return choices if len(choices) <= 10 else []
+
+    async def persist_event(
+        self,
+        event: Any,
+        *,
+        thread_id: str,
+    ) -> tuple[Any, bool]:
+        """Persist one external event using the repository's idempotent key."""
+
+        tenant_id = _uuid(event.tenant_id, "tenant_id")
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            if event.user_id is not None and await repo.get_user(tenant_id, event.user_id) is None:
+                raise TenantScopeError(f"user {event.user_id} is not in tenant scope")
+            return await repo.record_external_event(
+                tenant_id,
+                event_type=event.event_type,
+                source_provider=event.source_provider,
+                external_event_id=event.external_event_id,
+                payload=event.payload,
+                trip_id=event.trip_id,
+                user_id=event.user_id,
+                graph_thread_id=thread_id,
+                received_at=event.received_at,
+                occurred_at=event.occurred_at,
+            )
+
+    async def persist_webhook(
+        self,
+        *,
+        tenant_id: UUID,
+        provider: str,
+        webhook_id: str,
+        payload: Mapping[str, object],
+    ) -> tuple[Any, bool]:
+        """Persist one verified delivery before any graph work."""
+
+        async with self._unit_of_work() as uow:
+            return await _repo(uow).record_webhook_event(
+                tenant_id,
+                provider=provider,
+                webhook_id=webhook_id,
+                event_type=str(payload.get("event") or payload.get("type") or "") or None,
+                payload=payload,
+            )
+
+    async def resolve_whatsapp_sender(self, envelope: Any) -> Any:
+        """Bind a WhatsApp phone number to one stable user inside the tenant."""
+
+        if envelope.channel is not Channel.WHATSAPP and envelope.provider.casefold() != "whatsapp":
+            return envelope
+        tenant_id = _uuid(envelope.tenant_id, "tenant_id")
+        external_identity = _normalize_phone(envelope.sender)
+        if not external_identity:
+            raise ValueError("WhatsApp sender phone number is required")
+        raw_metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
+        sender_name = str(raw_metadata.get("sender_name") or "").strip() or external_identity
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            identity = await repo.find_channel_identity(
+                tenant_id,
+                provider="whatsapp",
+                channel=Channel.WHATSAPP,
+                external_identity=external_identity,
+            )
+            user_id = identity.user_id if identity is not None else None
+            if user_id is None:
+                candidate = envelope.user_id
+                if candidate is not None and await repo.get_user(tenant_id, candidate) is None:
+                    await repo.get_or_create_user(
+                        tenant_id,
+                        user_id=candidate,
+                        display_name=sender_name,
+                    )
+                if candidate is not None:
+                    bound = await repo.find_channel_identity_for_user(
+                        tenant_id,
+                        provider="whatsapp",
+                        channel=Channel.WHATSAPP,
+                        user_id=candidate,
+                    )
+                    if bound is None:
+                        user_id = candidate
+                if user_id is None:
+                    user_id = uuid5(
+                        NAMESPACE_URL,
+                        f"vayca:whatsapp-user:{tenant_id}:{external_identity}",
+                    )
+                    await repo.get_or_create_user(
+                        tenant_id,
+                        user_id=user_id,
+                        display_name=sender_name,
+                    )
+            if identity is None:
+                identity, _ = await repo.get_or_create_channel_identity(
+                    tenant_id,
+                    provider="whatsapp",
+                    channel=Channel.WHATSAPP,
+                    external_identity=external_identity,
+                    user_id=user_id,
+                    display_name=sender_name,
+                    metadata={
+                        "phone_number": external_identity,
+                        "sender_name": sender_name,
+                        "phone_number_id": raw_metadata.get("phone_number_id"),
+                    },
+                    identity_id=uuid5(
+                        NAMESPACE_URL,
+                        f"vayca:whatsapp-identity:{tenant_id}:{external_identity}",
+                    ),
+                )
+            else:
+                if identity.user_id is None:
+                    identity.user_id = user_id
+                if sender_name and not identity.display_name:
+                    identity.display_name = sender_name
+                identity_metadata = dict(identity.metadata_json or {})
+                identity_metadata.update(
+                    {
+                        "phone_number": external_identity,
+                        "sender_name": sender_name,
+                        "phone_number_id": raw_metadata.get("phone_number_id"),
+                    }
+                )
+                identity.metadata_json = identity_metadata
+            resolved_metadata = dict(raw_metadata)
+            resolved_metadata.update(
+                {
+                    "channel_identity_id": str(identity.id),
+                    "phone_number": external_identity,
+                    "sender_name": sender_name,
+                }
+            )
+            resolved_user_id = identity.user_id or user_id
+            user = await repo.get_user(tenant_id, resolved_user_id)
+            if (
+                user is not None
+                and sender_name != external_identity
+                and user.display_name == external_identity
+            ):
+                user.display_name = sender_name
+        return envelope.model_copy(
+            update={"user_id": resolved_user_id, "metadata": resolved_metadata}
+        )
+
+    async def get_trip(
+        self,
+        tenant_id: UUID,
+        user_id: UUID,
+        trip_id: UUID,
+    ) -> dict[str, object] | None:
+        """Return a tenant- and membership-scoped trip projection."""
+
+        request = GraphRequest(
+            request_id=f"trip:{trip_id}",
+            tenant_id=str(tenant_id),
+            user_id=str(user_id),
+            trip_id=str(trip_id),
+        )
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            trip = await repo.get_trip(tenant_id, trip_id)
+            if trip is None:
+                return None
+            await self._assert_user_access(repo, request, trip)
+            items = await repo.list_trip_items(tenant_id, trip_id)
+            dependencies = await repo.list_trip_dependencies(tenant_id, trip_id)
+            travelers = await repo.list_trip_travelers(tenant_id, trip_id)
+            traveler_assignments = await repo.list_trip_item_travelers(tenant_id, trip_id)
+            session = _session(uow)
+            action_result = await session.execute(
+                select(ProposedAction)
+                .where(
+                    ProposedAction.tenant_id == tenant_id,
+                    ProposedAction.trip_id == trip_id,
+                )
+                .order_by(ProposedAction.created_at)
+            )
+            actions = list(action_result.scalars())
+            approval_result = await session.execute(
+                select(Approval)
+                .where(
+                    Approval.tenant_id == tenant_id,
+                    Approval.trip_id == trip_id,
+                )
+                .order_by(Approval.requested_at)
+            )
+            approvals = list(approval_result.scalars())
+            action_ids = [action.id for action in actions]
+            executions: list[Any] = []
+            if action_ids:
+                execution_result = await session.execute(
+                    select(ExecutionRecord)
+                    .where(
+                        ExecutionRecord.tenant_id == tenant_id,
+                        ExecutionRecord.proposed_action_id.in_(action_ids),
+                    )
+                    .order_by(ExecutionRecord.created_at)
+                )
+                executions = list(execution_result.scalars())
+            return {
+                "tenant_id": str(tenant_id),
+                "user_id": str(user_id),
+                "trip": _trip_projection(trip),
+                "items": [_item_projection(item) for item in items],
+                "travelers": [_traveler_projection(item) for item in travelers],
+                "traveler_assignments": [
+                    _traveler_assignment_projection(item) for item in traveler_assignments
+                ],
+                "dependencies": [_dependency_projection(item) for item in dependencies],
+                "actions": [_action_projection(action) for action in actions],
+                "approvals": [_approval_projection(approval) for approval in approvals],
+                "executions": [_execution_projection(execution) for execution in executions],
+            }
+
+    async def get_latest_trip(
+        self,
+        tenant_id: UUID,
+        user_id: UUID,
+    ) -> dict[str, object] | None:
+        """Return only the caller's most recently updated trip."""
+
+        async with self._unit_of_work() as uow:
+            trips = await _repo(uow).list_trips(tenant_id, owner_user_id=user_id)
+            latest = max(
+                trips,
+                key=lambda trip: getattr(
+                    trip, "updated_at", getattr(trip, "created_at", datetime.min)
+                ),
+                default=None,
+            )
+            trip_id = latest.id if latest is not None else None
+        return await self.get_trip(tenant_id, user_id, trip_id) if trip_id else None
+
+    async def pending_trip_question(self, envelope: Any) -> str | None:
+        async with self._unit_of_work() as uow:
+            pending = await _repo(uow).get_pending_trip_message(
+                envelope.tenant_id, envelope.user_id
+            )
+            if pending is None:
+                return None
+            draft = pending.metadata_json["pending_trip_assignment"]
+            extraction = ReservationExtraction.model_validate(draft["extraction"])
+            label = (
+                f"{extraction.external_id or 'Flight'} · "
+                f"{extraction.departure_airport or '?'} → {extraction.arrival_airport or '?'}"
+            )
+            if extraction.departure_date is None and extraction.starts_at is None:
+                return f"I read {label}. What date does this flight depart? Reply YYYY-MM-DD."
+            trips = await _repo(uow).list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
+            candidates = {str(trip.id): trip for trip in trips}
+            ordered = [candidates[value] for value in draft["candidate_ids"] if value in candidates]
+            user = await _repo(uow).get_user(envelope.tenant_id, envelope.user_id)
+            conversation = await _repo(uow).find_conversation_by_thread(
+                envelope.tenant_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            home = (
+                user.home_airport
+                if user and conversation and conversation.metadata_json.get("home_base_confirmed")
+                else None
+            )
+            home_context = (
+                f"This returns to your home airport, {home}. "
+                if home and extraction.arrival_airport == home
+                else ""
+            )
+            return (
+                f"I read {label} on {extraction.departure_date or extraction.starts_at.date()}. "
+                + home_context
+                + "Is this a separate trip, or part of an existing one?\n"
+                + trip_list(ordered)
+                + "\nReply “new trip” or “trip 1” (using the list above)."
+            )
+
+    async def home_base_prompt(self, envelope: Any) -> str | None:
+        async with self._unit_of_work() as uow:
+            conversation = await _repo(uow).find_conversation_by_thread(
+                envelope.tenant_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            metadata = dict(conversation.metadata_json or {})
+            if metadata.get("home_base_asked"):
+                return None
+            metadata.update(home_base_asked=True, awaiting_home_base=True)
+            conversation.metadata_json = metadata
+            return (
+                "What's your home airport? Reply with its code, for example “home SFO”. "
+                "I'll remember it for your trips."
+            )
+
+    async def intake_reply(self, envelope: Any) -> str | None:
+        text = envelope.text.strip()
+        if re.fullmatch(r"(?:hi|hello|hey|start)(?:[ ,]+vayca)?[!. ]*", text, re.I):
+            prompt = await self.home_base_prompt(envelope)
+            return (
+                "Hi, I'm Vayca, your travel assistant. Send your booking photos "
+                "and I'll help organize your trips."
+                + (
+                    "\n\n" + prompt
+                    if prompt
+                    else " Ask me about a flight, your trips, or the weather."
+                )
+            )
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            conversation = await repo.find_conversation_by_thread(
+                envelope.tenant_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            metadata = dict(conversation.metadata_json or {})
+            clicked = envelope.metadata.get("interactive_reply_id")
+            await repo.session.refresh(conversation, with_for_update=True)
+            metadata = dict(conversation.metadata_json or {})
+            remembered = await memory_reply(repo, envelope, conversation)
+            if remembered is not None:
+                return remembered
+            if text.strip().casefold().rstrip(".!?") in {"helpful", "not helpful", "wrong"}:
+                previous = (
+                    await repo.session.execute(
+                        select(AuditLog)
+                        .where(
+                            AuditLog.tenant_id == envelope.tenant_id,
+                            AuditLog.actor_user_id == envelope.user_id,
+                            AuditLog.event_type == "agent.delivery",
+                        )
+                        .order_by(AuditLog.created_at.desc())
+                        .limit(1)
+                    )
+                ).scalar_one_or_none()
+                helpful = text.strip().casefold().rstrip(".!?") == "helpful"
+                await repo.create_audit_log(
+                    envelope.tenant_id,
+                    actor_user_id=envelope.user_id,
+                    event_type="agent.feedback",
+                    entity_type="message",
+                    entity_id=envelope.envelope_id,
+                    details={
+                        "status": "helpful" if helpful else "not_helpful",
+                        "source_message_id": str(previous.entity_id) if previous else None,
+                    },
+                )
+                return "Thanks, I've recorded your feedback." + (
+                    "" if helpful else " What should I correct?"
+                )
+            if isinstance(clicked, str) and clicked.startswith("vayca:trip:"):
+                try:
+                    trip_id = UUID(clicked.removeprefix("vayca:trip:"))
+                except ValueError:
+                    return "That trip option is invalid. Ask “show my trips” for fresh options."
+                trip = await repo.get_trip(envelope.tenant_id, trip_id)
+                if trip is None or trip.owner_user_id != envelope.user_id:
+                    return (
+                        "That trip isn't available to you. Ask “show my trips” for fresh options."
+                    )
+                metadata["active_trip_id"] = str(trip_id)
+                conversation.metadata_json = metadata
+                return None
+            if text.casefold() in {"stop", "stop reminders", "unsubscribe"}:
+                metadata.update(reminders_opt_in=False, reminder_delivery_enabled=False)
+                conversation.metadata_json = metadata
+                return "Trip reminders are off. You can still ask me about your trips."
+            if "flow_response" in envelope.metadata:
+                response = envelope.metadata["flow_response"]
+                if (
+                    not isinstance(response, Mapping)
+                    or response.get("form") != "vayca_onboarding_v1"
+                    or not metadata.get("onboarding_flow_token")
+                    or response.get("flow_token") != metadata["onboarding_flow_token"]
+                    or (
+                        _parse_datetime(metadata.get("onboarding_flow_expires_at"))
+                        or datetime.min.replace(tzinfo=UTC)
+                    )
+                    < datetime.now(UTC)
+                ):
+                    return "That form expired or isn't yours. Send “Hi Vayca” to start again."
+                raw_airport = response.get("home_airport", "")
+                airport = (
+                    home_airport(raw_airport.strip().upper())
+                    if isinstance(raw_airport, str) and raw_airport.strip()
+                    else None
+                )
+                if (raw_airport and airport is None) or response.get("reminders") not in (
+                    "yes",
+                    "no",
+                ):
+                    return (
+                        "Reopen setup, use a valid airport code, and choose a reminder preference."
+                    )
+                if airport:
+                    user = await repo.get_user(envelope.tenant_id, envelope.user_id)
+                    user.home_airport = airport
+                    await save_memory(repo, envelope, "home_airport", airport)
+                    metadata.update(
+                        home_base_confirmed=True, home_base_asked=True, awaiting_home_base=False
+                    )
+                metadata.update(
+                    reminders_opt_in=response["reminders"] == "yes",
+                    reminder_delivery_enabled=False,
+                    reminder_consent_message_id=str(envelope.external_message_id),
+                    reminder_consent_at=envelope.timestamp.isoformat(),
+                )
+                metadata.pop("onboarding_flow_token", None)
+                metadata.pop("onboarding_flow_expires_at", None)
+                conversation.metadata_json = metadata
+                return (
+                    "Preferences saved."
+                    + (f" Your home airport is {airport}." if airport else "")
+                    + (
+                        " Reminder preference saved; automated delivery isn't enabled yet."
+                        if metadata["reminders_opt_in"]
+                        else " Reminders are off."
+                    )
+                )
+            if re.search(r"\bhome(?: base| airport)?\b", text, re.I) or (
+                metadata.get("awaiting_home_base") and re.fullmatch(r"[A-Za-z]{3}", text)
+            ):
+                airport = home_airport(text)
+                if airport is None:
+                    return "Which airport do you use as home? Please send its three-letter code."
+                user = await repo.get_user(envelope.tenant_id, envelope.user_id)
+                user.home_airport = airport
+                metadata.update(
+                    home_base_asked=True, awaiting_home_base=False, home_base_confirmed=True
+                )
+                conversation.metadata_json = metadata
+                return (
+                    f"Saved {airport} as your home airport. "
+                    "I'll use it as context and ask before grouping an uncertain flight."
+                )
+            if not clicked and not (
+                re.search(r"\b(new|separate)\s+trip\b", text, re.I)
+                or re.fullmatch(r"trip\s*#?\s*\d+|\d{4}-\d{2}-\d{2}", text, re.I)
+            ):
+                return None
+            pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+            if pending is None:
+                if clicked:
+                    return "That photo choice has already been handled. Ask “show my trips”."
+                return None
+            draft = pending.metadata_json["pending_trip_assignment"]
+            separate = bool(re.search(r"\b(new|separate)\s+trip\b", text, re.I))
+            number = trip_number(text) if re.fullmatch(r"trip\s*#?\s*\d+", text, re.I) else None
+            extraction = ReservationExtraction.model_validate(draft["extraction"])
+            selected = None
+            if clicked:
+                if clicked == f"vayca:new:{pending.id}":
+                    separate = True
+                elif isinstance(clicked, str) and clicked.startswith(f"vayca:join:{pending.id}:"):
+                    target = clicked.rsplit(":", 1)[-1]
+                    if target not in draft["candidate_ids"]:
+                        return "That trip option is no longer available. Ask “show my trips”."
+                    selected = UUID(target)
+                else:
+                    return "That option belongs to an older photo. Please use the latest choices."
+            elif number is not None:
+                ids = draft["candidate_ids"]
+                if not 1 <= number <= len(ids):
+                    return (
+                        "Please choose one of the trip numbers in my question, or say “new trip”."
+                    )
+                selected = UUID(ids[number - 1])
+            elif re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+                try:
+                    day = date.fromisoformat(text)
+                except ValueError:
+                    return "That date isn't valid. Please use YYYY-MM-DD."
+                extraction = extraction.model_copy(
+                    update={
+                        "departure_date": day,
+                        "starts_at": local_airport_datetime_for_clock(
+                            day, extraction.departure_time_local, extraction.departure_airport
+                        )
+                        if extraction.departure_time_local
+                        else None,
+                    }
+                )
+            elif not separate:
+                return None
+            source = IncomingEnvelope(
+                tenant_id=pending.tenant_id,
+                user_id=pending.sender_user_id,
+                channel=pending.channel,
+                provider=pending.provider,
+                external_message_id=pending.external_message_id,
+                external_thread_id=pending.external_thread_id,
+                sender=pending.sender,
+                text=pending.text,
+                timestamp=pending.occurred_at,
+                metadata=pending.metadata_json,
+            )
+            message_id = pending.id
+            attachment = MessageAttachment.model_validate(
+                pending.attachments[draft["attachment_index"]]
+            )
+        result = await self.record_attachment_extraction(
+            source,
+            message_id,
+            draft["attachment_index"],
+            attachment,
+            extraction,
+            segment_index=draft["segment_index"],
+            selected_trip_id=selected,
+            separate_trip=separate,
+        )
+        question = await self.pending_trip_question(envelope)
+        if result.get("trip_id"):
+            prompt = await self.home_base_prompt(envelope)
+            return (
+                "Saved that flight to "
+                + ("a separate trip." if separate else "the selected trip.")
+                + (
+                    "\n\n" + (question or prompt)
+                    if question or prompt
+                    else " Ask “show my trips” to see the list."
+                )
+            )
+        return question
+
+    async def get_query_trip(self, envelope: Any) -> dict[str, object] | str | None:
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            if re.search(r"\b(?:my trips|list trips|show trips)\b", envelope.text, re.I):
+                trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
+                if not trips:
+                    return None
+                pending = await self.pending_trip_question(envelope)
+                return (
+                    "Your trips (by travel date):\n"
+                    + trip_list(trips)
+                    + (
+                        "\n\nOne saved photo still needs your decision:\n" + pending
+                        if pending
+                        else ""
+                    )
+                )
+            number = trip_number(envelope.text)
+            conversation = await repo.find_conversation_by_thread(
+                envelope.tenant_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                raise TenantScopeError("conversation is not owned by sender")
+            metadata = dict(conversation.metadata_json or {})
+            if number is not None:
+                trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
+                if not 1 <= number <= len(trips):
+                    return "Which trip did you mean?\n" + trip_list(trips)
+                chosen = trips[number - 1]
+                metadata["active_trip_id"] = str(chosen.id)
+                conversation.metadata_json = metadata
+            else:
+                clues = trip_query_clues(envelope.text)
+                if clues:
+                    matches = await repo.find_trips_by_clues(
+                        envelope.tenant_id, envelope.user_id, clues
+                    )
+                    if len(matches) != 1:
+                        trips = await repo.list_trips(
+                            envelope.tenant_id, owner_user_id=envelope.user_id
+                        )
+                        if not trips:
+                            return None
+                        return (
+                            "I couldn't identify just one trip from those details. Which trip?\n"
+                            + trip_list(trips)
+                        )
+                    chosen = matches[0]
+                    metadata["active_trip_id"] = str(chosen.id)
+                    conversation.metadata_json = metadata
+                else:
+                    active = metadata.get("active_trip_id")
+                    chosen = (
+                        await repo.get_trip(envelope.tenant_id, UUID(active)) if active else None
+                    )
+                    if chosen and chosen.owner_user_id != envelope.user_id:
+                        chosen = None
+                if chosen is None:
+                    trips = await repo.list_trips(
+                        envelope.tenant_id, owner_user_id=envelope.user_id, limit=2
+                    )
+                    if not trips:
+                        return None
+                    if len(trips) > 1:
+                        trips = await repo.list_trips(
+                            envelope.tenant_id, owner_user_id=envelope.user_id
+                        )
+                        return (
+                            "Which trip do you mean?\n"
+                            + trip_list(trips)
+                            + "\nReply “trip 1”, for example."
+                        )
+                    chosen = trips[0]
+            items = await repo.list_trip_items(envelope.tenant_id, chosen.id)
+            travelers = await repo.list_trip_travelers(envelope.tenant_id, chosen.id)
+            return {
+                "trip": _trip_projection(chosen),
+                "items": [_item_projection(row) for row in items],
+                "travelers": [_traveler_projection(row) for row in travelers],
+            }
+
+    async def get_weather(
+        self,
+        location: str,
+        *,
+        date: date | str | None = None,
+        days: int = 1,
+    ) -> Any:
+        """Stable agent-tool seam for current or forecast weather."""
+
+        assert self.weather_service is not None
+        return await self.weather_service.get_weather(location, date=date, days=days)
+
+    async def booking_evidence_reply(self, envelope, trip_id, query):
+        async with self._unit_of_work() as uow:
+            rows = await _repo(uow).search_booking_evidence(
+                envelope.tenant_id,
+                envelope.user_id,
+                UUID(str(trip_id)),
+                query,
+            )
+        await self.record_telemetry(
+            envelope,
+            "retrieval",
+            trip_id=str(trip_id),
+            evidence_count=len(rows),
+            source_ids=[str(row["message_id"]) for row in rows],
+        )
+        if not rows:
+            return (
+                "I couldn't find evidence for that in this trip's saved booking photos. "
+                "I can't confirm it from the documents I have. Send the relevant booking terms."
+            )
+        return (
+            "Your saved booking evidence:\n\n"
+            + "\n\n".join(
+                f"Photo {str(row['message_id'])[:8]} · received {row['occurred_at']:%b %d, %Y}\n"
+                + str(row["excerpt"])[:600]
+                for row in rows
+            )
+            + "\n\nThese are document excerpts, not a live airline-policy check."
+        )
+
+    async def get_flight_status(
+        self,
+        airline_code: str,
+        flight_number: str,
+        departure_date: date | str,
+    ) -> FlightObservation | None:
+        """Stable agent-tool seam for one dated flight lookup."""
+
+        assert self.flight_service is not None
+        return await self.flight_service.get_flight_status(
+            airline_code, flight_number, departure_date
+        )
+
+    async def get_flight_status_by_identifier(
+        self,
+        flight: str,
+        *,
+        departure_date: date | str,
+    ) -> FlightObservation | None:
+        """Convenience tool seam for identifiers such as ``DL435``."""
+
+        assert self.flight_service is not None
+        return await self.flight_service.get_flight_status_by_identifier(
+            flight, departure_date=departure_date
+        )
+
+    async def approval_thread(
+        self,
+        tenant_id: UUID,
+        user_id: UUID,
+        approval_id: UUID,
+    ) -> str:
+        """Validate a pending approval and return its persisted graph thread."""
+
+        request = GraphRequest(
+            request_id=f"approval:{approval_id}",
+            tenant_id=str(tenant_id),
+            user_id=str(user_id),
+        )
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            approval = await repo.get_approval(tenant_id, approval_id)
+            if approval is None:
+                raise NotFoundError(f"approval {approval_id} is not in tenant scope")
+            trip = await repo.get_trip(tenant_id, approval.trip_id)
+            if trip is None:
+                raise NotFoundError(f"trip {approval.trip_id} is not in tenant scope")
+            request = GraphRequest(
+                request_id=request.request_id,
+                tenant_id=request.tenant_id,
+                user_id=request.user_id,
+                trip_id=str(trip.id),
+            )
+            await self._assert_user_access(repo, request, trip)
+            status = getattr(approval.status, "value", approval.status)
+            if str(status) != ApprovalStatus.PENDING.value:
+                raise ApprovalAlreadyResolvedError(f"approval {approval_id} is already {status}")
+            thread_id = str(getattr(approval, "graph_thread_id", "") or "").strip()
+            thread_id = thread_id or self._approval_threads.get((tenant_id, approval_id), "")
+            if not thread_id:
+                result = await _session(uow).execute(
+                    select(AuditLog)
+                    .where(
+                        AuditLog.tenant_id == tenant_id,
+                        AuditLog.entity_type == "approval",
+                        AuditLog.entity_id == approval_id,
+                    )
+                    .order_by(AuditLog.created_at.desc())
+                )
+                for audit in result.scalars():
+                    details = audit.details if isinstance(audit.details, Mapping) else {}
+                    candidate = str(details.get("graph_thread_id") or "").strip()
+                    if candidate:
+                        thread_id = candidate
+                        break
+            if not thread_id:
+                raise NotFoundError(f"approval {approval_id} has no graph thread")
+            self._approval_threads[(tenant_id, approval_id)] = thread_id
+            return thread_id
+
+    async def _impact(self, request: GraphRequest) -> ImpactAnalysis:
+        tenant_id = _uuid(request.tenant_id, "tenant_id")
+        trip_id = _request_trip_id(request, required=True)
+        assert trip_id is not None
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            trip = await repo.get_trip(tenant_id, trip_id)
+            if trip is None:
+                raise NotFoundError(f"trip {trip_id} is not in tenant scope")
+            await self._assert_user_access(repo, request, trip)
+            items = await repo.list_trip_items(tenant_id, trip_id)
+            dependencies = await repo.list_trip_dependencies(tenant_id, trip_id)
+            changed_id = _resolve_changed_item(request.payload, items)
+            if changed_id is None:
+                raise ValueError("changed_item_id or flight_number is required for impact analysis")
+            changed = next(item for item in items if item.id == changed_id)
+            return self.impact_service.analyze(
+                changed,
+                items,
+                dependencies,
+                _payload_delay(request.payload),
+                observed_arrival_at=_payload_datetime(
+                    request.payload, "actual_arrival_at", "observed_arrival_at", "arrival_at"
+                ),
+            )
+
+    async def _assert_trip_access(
+        self, repo: Repository, request: GraphRequest, trip_id: UUID
+    ) -> None:
+        trip = await repo.get_trip(_uuid(request.tenant_id, "tenant_id"), trip_id)
+        if trip is None:
+            raise NotFoundError(f"trip {trip_id} is not in tenant scope")
+        await self._assert_user_access(repo, request, trip)
+
+    async def _assert_user_access(self, repo: Repository, request: GraphRequest, trip: Any) -> None:
+        user_id = _request_user_id(request)
+        if user_id is None:
+            return
+        if await repo.get_user(_uuid(request.tenant_id, "tenant_id"), user_id) is None:
+            raise TenantScopeError(f"user {user_id} is not in tenant scope")
+        if trip.owner_user_id == user_id:
+            return
+        members = await repo.list_trip_members(_uuid(request.tenant_id, "tenant_id"), trip.id)
+        if not any(member.user_id == user_id for member in members):
+            raise TenantScopeError(f"user {user_id} is not a member of trip {trip.id}")
+
+    async def _apply_simulated_update(
+        self, repo: Repository, action: Any, execution_id: UUID
+    ) -> None:
+        if action.target_item_id is None:
+            return
+        item = await repo.get_trip_item(action.tenant_id, action.target_item_id)
+        if item is None:
+            raise NotFoundError(f"target item {action.target_item_id} is not in tenant scope")
+        params = action.parameters if isinstance(action.parameters, Mapping) else {}
+        metadata = dict(item.metadata_json or {})
+        extra_metadata = params.get("metadata")
+        if isinstance(extra_metadata, Mapping):
+            metadata.update(_json_safe(extra_metadata))
+        metadata.update(
+            {
+                "last_simulated_action": str(action.id),
+                "last_simulated_execution": str(execution_id),
+                "impact_status": "resolved",
+            }
+        )
+        item.metadata_json = metadata
+        for field_name, parameter_name in (
+            ("title", "new_title"),
+            ("location", "new_location"),
+            ("confirmation_code", "new_confirmation_code"),
+        ):
+            value = params.get(parameter_name)
+            if isinstance(value, str) and value.strip():
+                setattr(item, field_name, value)
+        for field_name, parameter_name in (
+            ("starts_at", "new_starts_at"),
+            ("ends_at", "new_ends_at"),
+        ):
+            value = _parse_datetime(params.get(parameter_name))
+            if value is not None:
+                setattr(item, field_name, value)
+        item.updated_at = datetime.now(UTC)
+
+    async def _send_response(
+        self, state: Mapping[str, object], text: str, *, choices: list[dict[str, str]] | None = None
+    ) -> str:
+        request_key = str(state.get("request_id") or "")
+        if not request_key or request_key in self._sent_response_keys:
+            return "duplicate"
+        payload = state.get("payload")
+        values = payload if isinstance(payload, Mapping) else {}
+        recipient = values.get("recipient") or values.get("sender")
+        if not recipient:
+            return "not_sent"
+        adapter_name = str(values.get("channel_adapter") or values.get("provider") or "console")
+        assert self.channel_registry is not None
+        if self.channel_registry.get(adapter_name) is None:
+            adapter_name = (
+                "console" if self.channel_registry.get("console") is not None else adapter_name
+            )
+        if self.channel_registry.get(adapter_name) is None:
+            return "not_sent"
+        raw_channel = str(values.get("channel") or "test")
+        try:
+            channel = Channel(raw_channel)
+        except ValueError:
+            channel = Channel.TEST
+        message = OutboundMessage(
+            tenant_id=_uuid(state.get("tenant_id"), "tenant_id"),
+            channel=channel,
+            recipient=str(recipient),
+            text=text,
+            thread_id=str(values.get("thread_id")) if values.get("thread_id") else None,
+            reply_to_id=str(values.get("reply_to_id")) if values.get("reply_to_id") else None,
+            metadata={
+                "idempotency_key": f"response:{request_key}",
+                **({"whatsapp_choices": choices} if choices else {}),
+            },
+        )
+        result = await self.channel_registry.send(adapter_name, message)
+        if not result.accepted:
+            return "provider_rejected"
+        self._sent_response_keys.add(request_key)
+        return "console_accepted" if adapter_name == "console" else "provider_accepted"
+
+    def _unit_of_work(self) -> UnitOfWork:
+        """Use the API-provided UoW factory when one is available."""
+
+        if self.unit_of_work_factory:
+            return self.unit_of_work_factory()
+        return UnitOfWork(self.session_factory)
+
+
+def _repo(uow: UnitOfWork) -> Repository:
+    if uow.repository is None:
+        raise RuntimeError("unit of work has not been entered")
+    return uow.repository
+
+
+def _session(uow: UnitOfWork) -> Any:
+    if uow.session is None:
+        raise RuntimeError("unit of work has not been entered")
+    return uow.session
+
+
+def _action_contract(row: Any) -> ProposedActionContract:
+    return ProposedActionContract(
+        id=row.id,
+        tenant_id=row.tenant_id,
+        trip_id=row.trip_id,
+        action_type=row.action_type,
+        target_item_id=row.target_item_id,
+        title=row.title,
+        description=row.description,
+        rationale=row.rationale,
+        parameters=dict(row.parameters or {}),
+        requires_approval=row.requires_approval,
+        idempotency_key=row.idempotency_key,
+    )
+
+
+def _action_view(row: Any) -> ActionView:
+    return ActionView(
+        action_id=str(row.id),
+        action_type=str(getattr(row.action_type, "value", row.action_type)),
+        target_item_id=str(row.target_item_id) if row.target_item_id else None,
+        title=row.title,
+        description=row.description,
+        requires_approval=bool(row.requires_approval),
+        idempotency_key=row.idempotency_key,
+    )
+
+
+def _trip_projection(row: Any) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "owner_user_id": str(row.owner_user_id),
+        "name": row.name,
+        "destination": row.destination,
+        "starts_on": _projection_value(row.starts_on),
+        "ends_on": _projection_value(row.ends_on),
+        "timezone": row.timezone,
+        "status": _projection_value(row.status),
+    }
+
+
+def _item_projection(row: Any) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "trip_id": str(row.trip_id),
+        "kind": _projection_value(row.kind),
+        "title": row.title,
+        "starts_at": _projection_value(row.starts_at),
+        "ends_at": _projection_value(row.ends_at),
+        "timezone": row.timezone,
+        "location": row.location,
+        "provider": row.provider,
+        "external_id": row.external_id,
+        "confirmation_code": row.confirmation_code,
+        "metadata": _projection_value(row.metadata_json),
+    }
+
+
+def _traveler_projection(row: TripTraveler) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "trip_id": str(row.trip_id),
+        "display_name": row.display_name,
+        "metadata": _projection_value(row.metadata_json),
+    }
+
+
+def _traveler_assignment_projection(row: TripItemTraveler) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "trip_id": str(row.trip_id),
+        "trip_item_id": str(row.trip_item_id),
+        "traveler_id": str(row.traveler_id),
+        "role": row.role,
+        "metadata": _projection_value(row.metadata_json),
+    }
+
+
+def _dependency_projection(row: Any) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "trip_id": str(row.trip_id),
+        "source_item_id": str(row.source_item_id),
+        "target_item_id": str(row.target_item_id),
+        "relationship": _projection_value(row.relationship),
+        "buffer_minutes": row.buffer_minutes,
+    }
+
+
+def _action_projection(row: Any) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "trip_id": str(row.trip_id),
+        "action_type": _projection_value(row.action_type),
+        "target_item_id": str(row.target_item_id) if row.target_item_id else None,
+        "triggering_event_id": (
+            str(row.triggering_event_id) if getattr(row, "triggering_event_id", None) else None
+        ),
+        "title": row.title,
+        "description": row.description,
+        "rationale": row.rationale,
+        "parameters": _projection_value(row.parameters),
+        "requires_approval": bool(row.requires_approval),
+        "idempotency_key": row.idempotency_key,
+        "estimated_cost": _projection_value(getattr(row, "estimated_cost", None)),
+        "currency": getattr(row, "currency", None),
+        "reversible": bool(getattr(row, "reversible", False)),
+        "status": _projection_value(getattr(row, "status", "proposed")),
+    }
+
+
+def _approval_projection(row: Any) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "trip_id": str(row.trip_id),
+        "proposed_action_id": str(row.proposed_action_id),
+        "graph_thread_id": getattr(row, "graph_thread_id", ""),
+        "requested_by_user_id": (
+            str(row.requested_by_user_id) if row.requested_by_user_id else None
+        ),
+        "status": _projection_value(row.status),
+        "response": row.response,
+        "responded_by_user_id": (
+            str(row.responded_by_user_id) if row.responded_by_user_id else None
+        ),
+        "requested_at": _projection_value(row.requested_at),
+        "responded_at": _projection_value(row.responded_at),
+    }
+
+
+def _execution_projection(row: Any) -> dict[str, object]:
+    return {
+        "id": str(row.id),
+        "tenant_id": str(row.tenant_id),
+        "proposed_action_id": str(row.proposed_action_id),
+        "idempotency_key": row.idempotency_key,
+        "status": _projection_value(row.status),
+        "started_at": _projection_value(row.started_at),
+        "completed_at": _projection_value(row.completed_at),
+        "external_reference": row.external_reference,
+        "result": _projection_value(row.result),
+        "error": row.error,
+    }
+
+
+def _projection_value(value: Any) -> object:
+    if value is None or isinstance(value, (str, int, float, bool)):
+        return value
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _projection_value(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_projection_value(item) for item in value]
+    enum_value = getattr(value, "value", None)
+    if isinstance(enum_value, (str, int, float, bool)):
+        return enum_value
+    isoformat = getattr(value, "isoformat", None)
+    if callable(isoformat):
+        return isoformat()
+    return str(value)
+
+
+def _same_flight_item(
+    candidate: Any, extraction: ReservationExtraction, travel_date: date | None
+) -> bool:
+    identifier = (extraction.external_id or "").casefold()
+    if not identifier or getattr(candidate, "kind", None) is not TripItemKind.FLIGHT:
+        return False
+    values = {
+        str(value).casefold()
+        for value in (getattr(candidate, "external_id", None), getattr(candidate, "title", None))
+        if value
+    }
+    if identifier not in values:
+        return False
+    if travel_date is None or getattr(candidate, "starts_at", None) is None:
+        return True
+    metadata = getattr(candidate, "metadata_json", {}) or {}
+    departure = metadata.get("departure_airport") if isinstance(metadata, Mapping) else None
+    return local_airport_date(candidate.starts_at, departure) == travel_date
+
+
+def _infer_continuation_flight(
+    extraction: ReservationExtraction, items: Sequence[Any]
+) -> tuple[ReservationExtraction, str | None]:
+    """Infer a date only when a neighboring flight proves the connection."""
+
+    if extraction.departure_date is not None or extraction.starts_at is not None:
+        return extraction, None
+    departure = extraction.departure_airport
+    if not departure or not (extraction.departure_time_local or extraction.arrival_time_local):
+        return extraction, None
+
+    def route(item: Any) -> tuple[str | None, str | None]:
+        metadata = getattr(item, "metadata_json", {}) or {}
+        if not isinstance(metadata, Mapping):
+            return None, None
+        return (
+            str(metadata.get("departure_airport") or "").upper() or None,
+            str(metadata.get("arrival_airport") or "").upper() or None,
+        )
+
+    def build(day: date) -> tuple[datetime | None, datetime | None]:
+        arrival_clock = extraction.arrival_time_local
+        arrival_airport = extraction.arrival_airport
+        starts_at = (
+            local_airport_datetime_for_clock(day, extraction.departure_time_local, departure)
+            if extraction.departure_time_local
+            else None
+        )
+        ends_at = (
+            local_airport_datetime_for_clock(day, arrival_clock, arrival_airport)
+            if arrival_clock and arrival_airport
+            else None
+        )
+        if starts_at is not None and ends_at is not None and ends_at <= starts_at:
+            assert arrival_clock is not None and arrival_airport is not None
+            ends_at = local_airport_datetime_for_clock(
+                day + timedelta(days=1), arrival_clock, arrival_airport
+            )
+        return starts_at, ends_at
+
+    previous = [
+        item
+        for item in items
+        if getattr(item, "kind", None) is TripItemKind.FLIGHT
+        and getattr(item, "ends_at", None) is not None
+        and route(item)[1] == departure
+    ]
+    if previous:
+        previous_item = max(previous, key=lambda item: item.ends_at)
+        previous_arrival = route(previous_item)[1]
+        anchor = local_airport_date(previous_item.ends_at, previous_arrival)
+        starts_at, ends_at = build(anchor)
+        if starts_at is not None and starts_at < previous_item.ends_at:
+            anchor += timedelta(days=1)
+            starts_at, ends_at = build(anchor)
+        updates: dict[str, Any] = {"departure_date": anchor}
+        if starts_at is not None:
+            updates["starts_at"] = starts_at
+        if ends_at is not None:
+            updates["ends_at"] = ends_at
+        return extraction.model_copy(update=updates), f"after {_flight_label(previous_item)}"
+
+    return extraction, None
+
+
+def _flight_label(item: Any) -> str:
+    return str(getattr(item, "external_id", None) or getattr(item, "title", None) or "neighbor")
+
+
+async def _reconcile_trip_connections(repo: Repository, tenant_id: UUID, trip: Any) -> None:
+    """Fill date-less items after a later leg supplies the connecting arrival."""
+
+    items = await repo.list_trip_items(tenant_id, trip.id)
+    for item in items:
+        if getattr(item, "kind", None) is not TripItemKind.FLIGHT:
+            continue
+        raw_metadata = getattr(item, "metadata_json", {}) or {}
+        if not isinstance(raw_metadata, Mapping):
+            continue
+        metadata = dict(raw_metadata)
+        try:
+            candidate = ReservationExtraction(
+                kind=TripItemKind.FLIGHT,
+                title=item.title,
+                provider=item.provider,
+                external_id=item.external_id,
+                departure_airport=metadata.get("departure_airport"),
+                arrival_airport=metadata.get("arrival_airport"),
+                departure_date=(
+                    date.fromisoformat(str(metadata["departure_date"]))
+                    if metadata.get("departure_date")
+                    else None
+                ),
+                departure_time_local=metadata.get("departure_time_local"),
+                arrival_time_local=metadata.get("arrival_time_local"),
+                starts_at=item.starts_at,
+                ends_at=item.ends_at,
+            )
+        except (TypeError, ValueError):
+            continue
+        inferred, reason = _infer_continuation_flight(candidate, items)
+        if not reason:
+            continue
+        if inferred.starts_at is not None:
+            item.starts_at = inferred.starts_at
+        if inferred.ends_at is not None:
+            item.ends_at = inferred.ends_at
+        metadata.update(
+            {
+                "departure_date": (
+                    inferred.departure_date.isoformat()
+                    if inferred.departure_date is not None
+                    else None
+                ),
+                "date_inferred": True,
+                "date_inference_reason": reason,
+            }
+        )
+        item.metadata_json = metadata
+        item.updated_at = datetime.now(UTC)
+        if inferred.departure_date is not None:
+            trip.starts_on = min(trip.starts_on, inferred.departure_date)
+        if inferred.ends_at is not None:
+            trip.ends_on = max(
+                trip.ends_on,
+                local_airport_date(inferred.ends_at, inferred.arrival_airport),
+            )
+
+
+def _request_thread_id(request: GraphRequest) -> str:
+    candidate = request.payload.get("thread_id")
+    text = str(candidate).strip() if candidate is not None else ""
+    return text[:300] or request.request_id[:300]
+
+
+def _uuid(value: Any, field_name: str) -> UUID:
+    if isinstance(value, UUID):
+        return value
+    if value is None:
+        raise ValueError(f"{field_name} is required")
+    try:
+        return UUID(str(value))
+    except (ValueError, AttributeError) as exc:
+        raise ValueError(f"{field_name} must be a UUID") from exc
+
+
+def _maybe_uuid(value: Any) -> UUID | None:
+    try:
+        return _uuid(value, "id")
+    except ValueError:
+        return None
+
+
+def _request_trip_id(request: GraphRequest, *, required: bool) -> UUID | None:
+    value = request.trip_id or request.payload.get("trip_id")
+    if value is None:
+        if required:
+            raise ValueError("trip_id is required")
+        return None
+    return _uuid(value, "trip_id")
+
+
+def _request_user_id(request: GraphRequest) -> UUID | None:
+    return _maybe_uuid(request.user_id)
+
+
+def _payload_id(payload: Mapping[str, object], *keys: str) -> str | None:
+    for key in keys:
+        value = payload.get(key)
+        if value is not None and str(value).strip():
+            return str(value)
+    return None
+
+
+def _payload_ids(payload: Mapping[str, object], key: str) -> list[str]:
+    value = payload.get(key)
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item) for item in value if item is not None][:100]
+
+
+def _state_ids(value: object) -> list[str]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    return [str(item) for item in value if item is not None][:100]
+
+
+def _resolve_changed_item(payload: Mapping[str, object], items: Sequence[Any]) -> UUID | None:
+    candidate = _payload_id(payload, "changed_item_id", "item_id", "trip_item_id")
+    if candidate:
+        try:
+            candidate_uuid = UUID(candidate)
+        except ValueError as exc:
+            raise ValueError("changed_item_id must be a UUID") from exc
+        if any(item.id == candidate_uuid for item in items):
+            return candidate_uuid
+        raise NotFoundError(f"changed item {candidate_uuid} is not in trip scope")
+    flight_number = (
+        str(payload.get("flight_number") or payload.get("subject") or "").strip().casefold()
+    )
+    if not flight_number:
+        return None
+    for item in items:
+        metadata = item.metadata_json if isinstance(item.metadata_json, Mapping) else {}
+        values = {str(item.external_id or ""), str(metadata.get("flight_number") or ""), item.title}
+        if any(flight_number == value.casefold() for value in values if value):
+            return item.id
+    return None
+
+
+def _payload_delay(payload: Mapping[str, object]) -> int | float | str | None:
+    value = payload.get("delay_minutes")
+    if value is not None:
+        return value if isinstance(value, (int, float, str)) else None
+    observation = payload.get("observation")
+    if isinstance(observation, Mapping):
+        value = observation.get("delay_minutes")
+        return value if isinstance(value, (int, float, str)) else None
+    return None
+
+
+def _payload_datetime(payload: Mapping[str, object], *keys: str) -> datetime | None:
+    for key in keys:
+        value = payload.get(key)
+        parsed = _parse_datetime(value)
+        if parsed is not None:
+            return parsed
+    observation = payload.get("observation")
+    if isinstance(observation, Mapping):
+        for key in keys:
+            parsed = _parse_datetime(observation.get(key))
+            if parsed is not None:
+                return parsed
+    return None
+
+
+def _parse_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        parsed = value
+    elif isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    else:
+        return None
+    if parsed.tzinfo is None or parsed.utcoffset() is None:
+        return None
+    return parsed.astimezone(UTC)
+
+
+def _is_delay_signal(payload: Mapping[str, object], impact: ImpactAnalysis) -> bool:
+    delay = _payload_delay(payload)
+    if delay is not None:
+        try:
+            return float(delay) > 0
+        except (TypeError, ValueError):
+            return False
+    observed = _payload_datetime(payload, "actual_arrival_at", "observed_arrival_at", "arrival_at")
+    return observed is not None and impact.projected_arrival_at is not None
+
+
+def _json_safe(value: Any) -> Any:
+    if isinstance(value, UUID):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
+def _normalize_phone(value: object) -> str:
+    text = str(value or "").strip()
+    if text.startswith("+"):
+        digits = "+" + "".join(character for character in text[1:] if character.isdigit())
+    else:
+        digits = "".join(character for character in text if character.isdigit())
+    return digits if len(digits.lstrip("+")) >= 7 else ""
+
+
+__all__ = ["ApplicationCoordinator", "SessionFactory"]

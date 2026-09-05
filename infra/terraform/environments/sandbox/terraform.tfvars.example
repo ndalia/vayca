@@ -1,0 +1,5 @@
+project_id = "replace-with-your-gcp-project-id"
+region     = "us-west1"
+
+# The default creates an Autopilot regional sandbox and Secret Manager containers.
+# Add secret versions after apply; values never belong in this file.
