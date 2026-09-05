@@ -52,6 +52,7 @@ def trip_query_clues(text):
         "you",
         "how",
         "may",
+        "day",
     }
     clues = [
         ("airport", [word.upper()])
@@ -64,6 +65,7 @@ def trip_query_clues(text):
                 and (
                     query == word.casefold()
                     or re.search(rf"\b(?:from|to|via|for) {word.casefold()}\b", query)
+                    or re.search(rf"\b{word.casefold()} (?:itinerary|trip|flight)\b", query)
                 )
             )
         )

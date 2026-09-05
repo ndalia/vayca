@@ -206,7 +206,7 @@ async def plan_reply(coordinator, envelope):
             async with coordinator._unit_of_work() as uow:
                 token = await issue_grant(uow.repository, envelope, trip_id)
             return (
-                f"Your private itinerary editor (expires in 2 hours):\n"
+                f"Your private itinerary editor for {view['trip']['name']} (expires in 2 hours):\n"
                 f"{coordinator.itinerary_base_url.rstrip('/')}/itinerary#{token}\n"
                 "Anyone with this link can edit this trip. Don't forward it."
             )

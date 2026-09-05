@@ -49,6 +49,64 @@ async def engine() -> AsyncEngine:
 
 
 @pytest.mark.asyncio
+async def test_named_itinerary_overrides_active_trip(engine):
+    from vayca_agent.services.plan_conversation import plan_reply
+    from vayca_agent.services.plans import grant_scope
+
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("route-test", "Route test")
+        user = await repo.create_user(tenant.id, display_name="Owner")
+        trips = []
+        for origin, destination in (("SEA", "SFO"), ("SFO", "STL")):
+            trip = await repo.create_trip(
+                tenant.id,
+                owner_user_id=user.id,
+                name=f"{origin} to {destination}",
+                starts_on=date(2026, 9, 10),
+                ends_on=date(2026, 9, 12),
+            )
+            await repo.create_trip_item(
+                tenant.id,
+                trip_id=trip.id,
+                kind=TripItemKind.FLIGHT,
+                title="Flight",
+                metadata={"departure_airport": origin, "arrival_airport": destination},
+            )
+            trips.append(trip)
+        await session.commit()
+    envelope = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        sender="15550009999",
+        external_message_id="route-message",
+        external_thread_id="route-thread",
+        text="open my Seattle itinerary",
+        timestamp=datetime(2026, 9, 9, tzinfo=UTC),
+    )
+    coordinator = ApplicationCoordinator(factory, itinerary_base_url="https://example.com")
+    await coordinator.persist_message(envelope, thread_id="route-thread")
+    for query, expected in (
+        ("open my Seattle itinerary", trips[0]),
+        ("Open my stl itinerary", trips[1]),
+        ("open my Seattle to sfo itinerary", trips[0]),
+    ):
+        reply = await plan_reply(coordinator, envelope.model_copy(update={"text": query}))
+        assert expected.name in reply
+        token = reply.split("#", 1)[1].splitlines()[0]
+        async with coordinator._unit_of_work() as uow:
+            scope = await grant_scope(uow.repository, token)
+            assert scope[2] == expected.id
+    mismatch = await coordinator.get_query_trip(
+        envelope.model_copy(update={"text": "open Seattle to St. Louis itinerary"})
+    )
+    assert isinstance(mismatch, str) and "Which trip?" in mismatch
+
+
+@pytest.mark.asyncio
 async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
     from types import SimpleNamespace as NS
 
