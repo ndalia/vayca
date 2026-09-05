@@ -30,10 +30,18 @@ idempotency UUID so retrying an uncertain save does not duplicate it. Imported-f
 out-of-trip start dates, invalid timezones and ambiguous/nonexistent DST clock times are rejected.
 “Cancelled” is a recoverable local status, not deletion or a cancellation sent to a provider.
 
-`ITINERARY_BASE_URL` controls WhatsApp links and is intentionally unset until a phone-reachable
-origin is approved. The existing Cloudflare proxy remains webhook-only. To enable later, allow
-only the exact editor path, its two static assets and protected editor API routes, preserving the
-block on all other private/admin APIs. Do not expose the whole agent port through a tunnel.
+`ITINERARY_BASE_URL` controls WhatsApp links. On September 5, the user approved extending the
+temporary Cloudflare tunnel to the editor. The local agent now runs with this variable set to the
+existing tunnel origin. It is a process environment setting, not a permanent deployment.
+`services/vayca-agent/scripts/phone_test_proxy.py` binds to localhost:8081 and permits only the
+WhatsApp webhook, exact editor/assets paths and the protected editor API methods. The agent itself
+binds to localhost:8000. All other private/admin paths remain blocked.
+
+Start the proxy with `services/vayca-agent/.venv/bin/python services/vayca-agent/scripts/phone_test_proxy.py`;
+run the same command with `--check` to test its route allowlist. Keep Cloudflare pointed at
+`http://127.0.0.1:8081`, never the whole agent port. Set `ITINERARY_BASE_URL` to the current HTTPS
+tunnel origin when starting the agent. If a new tunnel gets a different hostname, update this
+setting and Meta's callback before testing. The laptop, agent, proxy and tunnel must stay running.
 
 ## Web recommendations
 
@@ -59,7 +67,11 @@ are not guaranteed by this MVP and should be checked before committing to a plan
   verified it remained 20:00. The temporary fixture used the isolated test database, not real trips.
 - Cross-user ownership, wrong/rotated tokens, stale revisions, imported-flight protection,
   duplicate creates, out-of-trip dates and DST validation have regression coverage.
-- Phone-side editor access through Cloudflare has not been enabled or verified.
+- Public Cloudflare checks passed: editor/assets return 200, authenticated itinerary read returns
+  200, unauthenticated reads/writes return 401, and private/admin routes return 404. Privacy headers
+  survive the proxy. The unchanged webhook rejects an invalid verification token with 403.
+- Replaying the real Meta verification secret was blocked by the safety review and not attempted.
+  Actual phone interaction remains user-unverified; text `open itinerary` in WhatsApp to test it.
 
 Local live data remains in the existing `vayca` database. Test data is isolated in
 `vayca_intake_test_0904`. No production deployment, booking action, invitation, reminder send,
