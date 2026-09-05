@@ -50,8 +50,12 @@ async def engine() -> AsyncEngine:
 
 @pytest.mark.asyncio
 async def test_named_itinerary_overrides_active_trip(engine):
+    from types import SimpleNamespace as NS
+
+    from vayca_agent.domain.messages import SendResult
     from vayca_agent.services.plan_conversation import plan_reply
     from vayca_agent.services.plans import grant_scope
+    from vayca_agent.services.recommendations import Option, Options
 
     factory = create_session_factory(engine)
     async with factory() as session:
@@ -89,22 +93,97 @@ async def test_named_itinerary_overrides_active_trip(engine):
     )
     coordinator = ApplicationCoordinator(factory, itinerary_base_url="https://example.com")
     await coordinator.persist_message(envelope, thread_id="route-thread")
+    runtime = Runtime(coordinator, graph=None)
+    pick = await runtime._trip_query_reply(envelope.model_copy(update={"text": "What's my plan?"}))
+    assert "Which trip" in pick
+    choice = envelope.model_copy(
+        update={
+            "text": "show my trip",
+            "metadata": {"interactive_reply_id": f"vayca:trip:{trips[0].id}"},
+        }
+    )
+    assert f"trip={trips[0].id}#" in await runtime._trip_query_reply(choice)
     for query, expected in (
         ("open my Seattle itinerary", trips[0]),
         ("Open my stl itinerary", trips[1]),
         ("open my Seattle to sfo itinerary", trips[0]),
+        ("Fast, what's my plan?", trips[0]),
+        ("Can I see my STL plan?", trips[1]),
     ):
-        reply = await plan_reply(coordinator, envelope.model_copy(update={"text": query}))
+        reply = await runtime._trip_query_reply(envelope.model_copy(update={"text": query}))
         assert expected.name in reply
         assert f"/itinerary?trip={expected.id}#" in reply
         token = reply.split("#", 1)[1].splitlines()[0]
         async with coordinator._unit_of_work() as uow:
             scope = await grant_scope(uow.repository, token)
             assert scope[2] == expected.id
+    sent = []
+
+    async def send(message):
+        sent.append(message)
+        return SendResult(channel=Channel.WHATSAPP, accepted=True)
+
+    coordinator.channel_registry = ChannelRegistry({"whatsapp": NS(send=send)})
+    delivery = envelope.model_copy(update={"metadata": {"channel_adapter": "whatsapp"}})
+    assert await coordinator._send_message_text(delivery, reply) == "provider_accepted"
+    assert "https://" not in sent[0].text
+    assert f"trip={trips[1].id}#" in sent[0].metadata["whatsapp_cta"]["url"]
     mismatch = await coordinator.get_query_trip(
         envelope.model_copy(update={"text": "open Seattle to St. Louis itinerary"})
     )
     assert isinstance(mismatch, str) and "Which trip?" in mismatch
+    # Initial interests are resumed for the original trip, without contaminating another trip.
+    query = envelope.model_copy(update={"text": "What should we do in Seattle?"})
+    assert "what sounds fun" in await runtime._trip_query_reply(query)
+    calls = []
+
+    async def fake_search(**kwargs):
+        import json
+
+        context = json.loads(kwargs["input"][1]["content"])
+        calls.append(context)
+        assert context["trip_interests"] == (
+            "Art" if len(calls) == 3 else "Museums and food, under $40, no hiking"
+        )
+        option = Option(
+            title="Museum",
+            kind="activity",
+            location="Seattle",
+            reason="An indoor option",
+            source_url="https://example.com/museum",
+            source_title="Museum",
+        )
+        return NS(
+            output_parsed=Options(options=[option]),
+            usage=None,
+            output=[NS(type="web_search_call", action=NS(sources=[{"url": option.source_url}]))],
+        )
+
+    coordinator.recommendation_client = NS(responses=NS(parse=fake_search))
+    answer = envelope.model_copy(update={"text": "Museums and food, under $40, no hiking"})
+    assert await plan_reply(coordinator, answer.model_copy(update={"user_id": uuid4()})) is None
+    assert "1. Museum" in await runtime._trip_query_reply(answer)
+    assert len(calls) == 1
+    assert "1. Museum" in await runtime._trip_query_reply(query)
+    assert len(calls) == 2  # Uses the saved trip answer; does not ask again.
+    assert "what sounds fun" in await runtime._trip_query_reply(
+        envelope.model_copy(update={"text": "Recommend things to do for my STL trip"})
+    )
+    async with coordinator._unit_of_work() as uow:
+        conversation = await uow.repository.find_conversation_by_thread(
+            tenant.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_thread_id="route-thread",
+        )
+        assert set(conversation.metadata_json["trip_interests"]) == {str(trips[0].id)}
+        conversation.metadata_json = {**conversation.metadata_json, "awaiting_home_base": True}
+    assert "1. Museum" in await runtime._trip_query_reply(
+        envelope.model_copy(update={"text": "Art"})
+    )
+    async with coordinator._unit_of_work() as uow:
+        saved_user = await uow.repository.get_user(tenant.id, user.id)
+        assert saved_user.home_airport is None  # The interest is not mistaken for airport ART.
 
 
 @pytest.mark.asyncio
@@ -168,13 +247,20 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
             return self
 
         async def ainvoke(self, messages):
+            import json
+
+            context = json.loads(messages[1][1])
+            moving = context["message"] == "Push it back an hour"
+            if moving:
+                assert context["recent_plan_id"] == context["editable_items"][0]["id"]
             return {
                 "parsed": Proposal(
-                    action="add",
+                    action="edit" if moving else "add",
+                    item_id=UUID(context["recent_plan_id"]) if moving else None,
                     plan=DraftPlan(
                         **data.model_dump(exclude={"starts_local"}),
                         local_date="2026-09-11",
-                        local_time="19:00",
+                        local_time="20:00" if moving else "19:00",
                     ),
                 ),
                 "raw": NS(usage_metadata={}),
@@ -197,6 +283,23 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
     runtime = Runtime(coordinator, graph=None)
     assert "Saved" in await runtime._trip_query_reply(click)
     assert "expired" in await runtime._trip_query_reply(click)
+    followup = envelope.model_copy(update={"text": "Push it back an hour"})
+    proposal = await runtime._trip_query_reply(followup)
+    assert "Review this update" in proposal and "20:00" in proposal
+    async with coordinator._unit_of_work() as uow:
+        unchanged = await agenda(uow.repository, tenant.id, user.id, trip.id)
+        assert next(item for item in unchanged["items"] if item["editable"])[
+            "starts_local"
+        ].endswith("19:00")
+    update_choices = await coordinator._whatsapp_choices(followup, proposal)
+    assert "Saved" in await runtime._trip_query_reply(
+        envelope.model_copy(
+            update={
+                "text": "",
+                "metadata": {"interactive_reply_id": update_choices[0]["id"]},
+            }
+        )
+    )
     app = create_app(settings=Settings(app_env="test"), coordinator=coordinator)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"

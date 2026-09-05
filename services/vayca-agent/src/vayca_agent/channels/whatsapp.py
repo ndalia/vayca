@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import PurePath
 from typing import Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
@@ -276,6 +277,7 @@ class WhatsAppChannelAdapter:
         }
         flow = message.metadata.get("whatsapp_flow")
         choices = message.metadata.get("whatsapp_choices")
+        cta = message.metadata.get("whatsapp_cta")
         if isinstance(choices, list) and choices:
             if len(choices) > 10 or len(message.text) > 1024:
                 raise ValueError("Interactive choices exceed WhatsApp limits")
@@ -301,6 +303,32 @@ class WhatsAppChannelAdapter:
                     "button": "Choose a trip",
                     "sections": [{"rows": [dict(c) for c in choices]}],
                 },
+            }
+        elif isinstance(cta, Mapping):
+            url = cta.get("url")
+            label = cta.get("display_text")
+            if (
+                not isinstance(url, str)
+                or len(url) > 2000
+                or not isinstance(label, str)
+                or not 1 <= len(label) <= 20
+                or len(message.text) > 1024
+            ):
+                raise ValueError("Invalid WhatsApp URL button")
+            parsed = urlparse(url)
+            if (
+                parsed.scheme != "https"
+                or not parsed.hostname
+                or parsed.username
+                or parsed.password
+            ):
+                raise ValueError("WhatsApp URL buttons require HTTPS without credentials")
+            payload.pop("text")
+            payload["type"] = "interactive"
+            payload["interactive"] = {
+                "type": "cta_url",
+                "body": {"text": message.text},
+                "action": {"name": "cta_url", "parameters": dict(cta)},
             }
         elif isinstance(flow, Mapping):
             # Draft-only MVP: publishing and paid reminders require separate activation.

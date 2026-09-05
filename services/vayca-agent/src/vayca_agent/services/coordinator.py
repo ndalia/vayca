@@ -1240,6 +1240,11 @@ class ApplicationCoordinator:
         payload.setdefault("channel", envelope.channel.value)
         payload.setdefault("thread_id", envelope.external_thread_id)
         choices = await self._whatsapp_choices(envelope, text)
+        cta = None
+        if envelope.channel is Channel.WHATSAPP and not choices:
+            from .plan_conversation import itinerary_button
+
+            text, cta = itinerary_button(text, self.itinerary_base_url)
         if choices:
             text = text.replace(
                 "Reply “new trip” or “trip 1” (using the list above).", "Tap an option below."
@@ -1252,6 +1257,7 @@ class ApplicationCoordinator:
             },
             text,
             choices=choices,
+            cta=cta,
         )
 
     async def _whatsapp_choices(self, envelope: Any, text: str) -> list[dict[str, str]]:
@@ -1743,7 +1749,9 @@ class ApplicationCoordinator:
                     )
                 )
             if re.search(r"\bhome(?: base| airport)?\b", text, re.I) or (
-                metadata.get("awaiting_home_base") and re.fullmatch(r"[A-Za-z]{3}", text)
+                metadata.get("awaiting_home_base")
+                and not metadata.get("recommendation_question")
+                and re.fullmatch(r"[A-Za-z]{3}", text)
             ):
                 airport = home_airport(text)
                 if airport is None:
@@ -2141,7 +2149,12 @@ class ApplicationCoordinator:
         item.updated_at = datetime.now(UTC)
 
     async def _send_response(
-        self, state: Mapping[str, object], text: str, *, choices: list[dict[str, str]] | None = None
+        self,
+        state: Mapping[str, object],
+        text: str,
+        *,
+        choices: list[dict[str, str]] | None = None,
+        cta: dict[str, str] | None = None,
     ) -> str:
         request_key = str(state.get("request_id") or "")
         if not request_key or request_key in self._sent_response_keys:
@@ -2174,6 +2187,7 @@ class ApplicationCoordinator:
             metadata={
                 "idempotency_key": f"response:{request_key}",
                 **({"whatsapp_choices": choices} if choices else {}),
+                **({"whatsapp_cta": cta} if cta else {}),
             },
         )
         result = await self.channel_registry.send(adapter_name, message)

@@ -85,7 +85,7 @@ def verified_options(response):
     ]
 
 
-async def recommend(coordinator, scope, query):
+async def recommend(coordinator, scope, query, *, interests=""):
     if coordinator.recommendation_client is None:
         raise ValueError("Web recommendations are not configured.")
     tenant_id, user_id, trip_id = scope
@@ -140,6 +140,7 @@ async def recommend(coordinator, scope, query):
                     "content": json.dumps(
                         {
                             "query": query,
+                            "trip_interests": interests[:300],
                             "destination": view["trip"]["destination"],
                             "dates": [view["trip"]["starts_on"], view["trip"]["ends_on"]],
                             "busy_windows": [

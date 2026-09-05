@@ -7,6 +7,40 @@ from vayca_agent.services.plans import PlanInput
 from vayca_agent.services.recommendations import Option, Options, verified_options
 
 
+def test_conversational_plan_routes_and_private_button():
+    from uuid import uuid4
+
+    from vayca_agent.services.plan_conversation import itinerary_button, plan_intent, plan_request
+
+    for query in (
+        "Fast, what's my plan?",
+        "Can I see my itinerary?",
+        "Send me my Seattle plan",
+        "What are our plans?",
+        "What's next?",
+        "What am I doing tomorrow?",
+    ):
+        assert plan_intent(query) == "view", query
+    for query in ("What should we do there?", "Recommend things to do", "Any ideas for Seattle?"):
+        assert plan_intent(query) == "recommend", query
+    for query in ("Move it back an hour", "Cancel lunch", "Add the second option"):
+        assert plan_intent(query) == "edit" and plan_request(query)
+    for query in (
+        "What's the weather?",
+        "What time is my flight?",
+        "What do you remember about me?",
+    ):
+        assert not plan_request(query)
+    url = f"https://example.com/itinerary?trip={uuid4()}#{uuid4()}." + "x" * 43
+    body, cta = itinerary_button(f"Your plan\n{url}\nPrivate", "https://example.com")
+    assert "https" not in body and cta == {"url": url, "display_text": "View my plan"}
+    assert itinerary_button(url, "https://other.example")[1] is None
+    assert (
+        itinerary_button("https://example.com/itinerary?trip=unsafe", "https://example.com")[1]
+        is None
+    )
+
+
 def test_itinerary_timezone_labels_follow_the_event_date():
     from datetime import UTC, datetime
     from uuid import uuid4

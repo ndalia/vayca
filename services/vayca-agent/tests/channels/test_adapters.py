@@ -311,6 +311,41 @@ async def test_whatsapp_choices_render_and_normalize_clicks():
         assert incoming.metadata["interactive_reply_id"] == choices[0]["id"]
 
 
+@pytest.mark.asyncio
+async def test_whatsapp_private_url_button():
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"messages": [{"id": "url-message"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = WhatsAppChannelAdapter(
+            access_token="token",
+            phone_number_id="123",
+            app_secret="secret",
+            verify_token="verify",
+            client=client,
+        )
+        cta = {
+            "url": "https://example.com/itinerary?trip=example#private",
+            "display_text": "View my plan",
+        }
+        await adapter.send(message(Channel.WHATSAPP, whatsapp_cta=cta))
+        for invalid in (
+            "javascript:alert(1)",
+            "http://example.com",
+            "https://user:secret@example.com",
+        ):
+            with pytest.raises(ValueError):
+                await adapter.send(message(Channel.WHATSAPP, whatsapp_cta={**cta, "url": invalid}))
+    assert len(sent) == 1
+    interactive = sent[0]["interactive"]
+    assert interactive["type"] == "cta_url"
+    assert interactive["action"] == {"name": "cta_url", "parameters": cta}
+    assert "#private" not in interactive["body"]["text"]
+
+
 class FakeResendSDK:
     class Emails:
         sent: list[tuple[dict[str, object], dict[str, object]]] = []
