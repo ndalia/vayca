@@ -146,6 +146,13 @@ def itinerary_button(text, base_url):
     return body, {"display_text": "View my plan", "url": match[0]}
 
 
+def plan_time_text(plan):
+    if not plan["starts_local"]:
+        return "Unscheduled"
+    local = datetime.fromisoformat(plan["starts_local"]).replace(tzinfo=ZoneInfo(plan["timezone"]))
+    return f"{plan['starts_local']} · {local.tzname()}"
+
+
 def proposal_text(pending):
     plan = pending["plan"]
     duration = f" · {plan['duration_minutes']} minutes" if plan.get("duration_minutes") else ""
@@ -153,7 +160,7 @@ def proposal_text(pending):
     return (
         f"Review this {'update' if pending['item_id'] else 'plan'}:\n"
         f"{plan['title']} · {plan['status']}\n"
-        f"{plan['starts_local'] or 'Unscheduled'} · {plan['timezone']}{duration}\n"
+        f"{plan_time_text(plan)}{duration}\n"
         f"{plan['location'] or 'Place not specified'}\n"
         f"{note}"
         "Save this to your itinerary? This does not make a reservation."
@@ -165,10 +172,7 @@ def agenda_text(view):
     for item in view["items"][:25]:
         if item["status"] == "cancelled":
             continue
-        lines.append(
-            f"• {item['starts_local'] or 'Unscheduled'} · {item['timezone']}\n"
-            f"  {item['title']} — {item['status']}"
-        )
+        lines.append(f"• {plan_time_text(item)}\n  {item['title']} — {item['status']}")
     if not view["items"]:
         lines.append("No plans yet. Tell me where you're going or what you'd like to do.")
     lines.extend(view["warnings"])

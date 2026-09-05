@@ -71,6 +71,28 @@ def test_itinerary_timezone_labels_follow_the_event_date():
     assert item_view(row, "UTC")["timezone_label"] == "PDT"
 
 
+def test_plan_confirmation_and_agenda_use_short_date_aware_timezones():
+    from vayca_agent.services.plan_conversation import agenda_text, proposal_text
+
+    for zone, clock, label in (
+        ("America/Los_Angeles", "2026-09-11T13:00", "PDT"),
+        ("America/Los_Angeles", "2026-01-11T13:00", "PST"),
+        ("America/Chicago", "2026-09-11T13:00", "CDT"),
+        ("America/Chicago", "2026-01-11T13:00", "CST"),
+        ("America/Denver", "2026-09-11T13:00", "MDT"),
+        ("Asia/Kolkata", "2026-09-11T13:00", "IST"),
+        ("America/Los_Angeles", None, "Unscheduled"),
+    ):
+        plan = PlanInput(title="Lunch", timezone=zone, starts_local=clock).model_dump(mode="json")
+        for reply in (
+            proposal_text({"item_id": None, "plan": plan}),
+            agenda_text({"trip": {"name": "Trip"}, "items": [plan], "warnings": []}),
+        ):
+            assert label in reply
+            assert zone not in reply
+        assert plan["timezone"] == zone  # Display formatting never changes canonical timezone.
+
+
 def test_plan_clocks_and_verified_sources():
     from vayca_agent.services.plan_conversation import proposal_text
     from vayca_agent.services.trip_intake import trip_query_clues
