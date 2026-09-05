@@ -1,0 +1,286 @@
+"""Owned trip plans and short-lived editor grants on existing canonical records."""
+
+import hashlib
+import json
+import secrets
+from datetime import UTC, datetime, timedelta
+from typing import Literal
+from uuid import NAMESPACE_URL, UUID, uuid5
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from sqlalchemy import select
+
+from vayca_agent.db.models import Conversation, TripItem
+from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.domain.enums import TripItemKind
+
+
+class PlanInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    title: str = Field(min_length=1, max_length=200)
+    kind: Literal["dining", "activity", "hotel", "transit", "other"] = "activity"
+    status: Literal["idea", "planned", "booked", "cancelled"] = "planned"
+    location: str = Field(default="", max_length=300)
+    starts_local: datetime | None = None
+    duration_minutes: int | None = Field(default=None, ge=1, le=10080)
+    timezone: str = Field(min_length=1, max_length=100)
+    note: str = Field(default="", max_length=1000)
+
+    @field_validator("timezone")
+    @classmethod
+    def valid_zone(cls, value):
+        try:
+            ZoneInfo(value)
+        except (ZoneInfoNotFoundError, ValueError) as exc:
+            raise ValueError("Use an IANA timezone such as America/Los_Angeles") from exc
+        return value
+
+    @model_validator(mode="after")
+    def valid_clock(self):
+        if self.starts_local is not None:
+            if self.starts_local.tzinfo is not None:
+                raise ValueError("Use a local clock time without an offset; timezone is separate")
+            zone = ZoneInfo(self.timezone)
+            a = self.starts_local.replace(tzinfo=zone, fold=0)
+            b = self.starts_local.replace(tzinfo=zone, fold=1)
+            if a.utcoffset() != b.utcoffset():
+                raise ValueError("This clock time is ambiguous or missing during daylight saving")
+            if a.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != self.starts_local:
+                raise ValueError("This local time does not exist")
+        return self
+
+
+class PlanEdit(PlanInput):
+    expected_revision: datetime
+
+
+class PlanCreate(PlanInput):
+    request_id: UUID
+
+
+class PlanConflict(ValueError):
+    pass
+
+
+async def owned_trip(repo, tenant_id, user_id, trip_id):
+    trip = await repo.get_trip(tenant_id, trip_id)
+    if trip is None or trip.owner_user_id != user_id:
+        raise TenantScopeError("trip not available")
+    return trip
+
+
+def item_view(row, default_timezone):
+    from .trip_intake import _airports
+
+    metadata = row.metadata_json or {}
+    zone = (
+        row.timezone
+        or _airports().get(metadata.get("departure_airport"), {}).get("tz")
+        or default_timezone
+    )
+    local = row.starts_at.astimezone(ZoneInfo(zone)) if row.starts_at else None
+    arrival_zone = _airports().get(metadata.get("arrival_airport"), {}).get("tz") or zone
+    end_local = row.ends_at.astimezone(ZoneInfo(arrival_zone)) if row.ends_at else None
+    location = row.location or ""
+    if row.kind == TripItemKind.FLIGHT and metadata.get("arrival_airport"):
+        location = (
+            f"{metadata.get('departure_airport') or location} → {metadata['arrival_airport']}"
+        )
+    duration = (
+        int((row.ends_at - row.starts_at).total_seconds() / 60)
+        if row.starts_at and row.ends_at
+        else None
+    )
+    return {
+        "id": str(row.id),
+        "title": row.title,
+        "kind": row.kind.value,
+        "status": metadata.get("plan_status", "imported"),
+        "starts_local": local.replace(tzinfo=None).isoformat(timespec="minutes") if local else None,
+        "starts_at": row.starts_at.isoformat() if row.starts_at else None,
+        "ends_at": row.ends_at.isoformat() if row.ends_at else None,
+        "ends_local": end_local.replace(tzinfo=None).isoformat(timespec="minutes")
+        if end_local
+        else None,
+        "arrival_timezone": arrival_zone,
+        "timezone": zone,
+        "duration_minutes": duration,
+        "location": location,
+        "note": metadata.get("plan_note", ""),
+        "revision": row.updated_at.isoformat(),
+        "editable": metadata.get("plan_managed") is True,
+    }
+
+
+async def agenda(repo, tenant_id, user_id, trip_id):
+    trip = await owned_trip(repo, tenant_id, user_id, trip_id)
+    rows = await repo.list_trip_items(tenant_id, trip_id)
+    items = [item_view(row, trip.timezone) for row in rows]
+    items.sort(key=lambda item: (item["starts_at"] or "9999", item["id"]))
+    warnings = []
+    scheduled = [item for item in items if item["starts_at"] and item["status"] != "cancelled"]
+    for index, left in enumerate(scheduled):
+        if not left["ends_at"]:
+            continue
+        for right in scheduled[index + 1 :]:
+            if datetime.fromisoformat(right["starts_at"]) >= datetime.fromisoformat(
+                left["ends_at"]
+            ):
+                break
+            warnings.append(f"Overlap: {left['title']} and {right['title']}")
+    return {
+        "trip": {
+            "id": str(trip.id),
+            "name": trip.name,
+            "destination": trip.destination,
+            "starts_on": trip.starts_on.isoformat(),
+            "ends_on": trip.ends_on.isoformat(),
+            "timezone": trip.timezone,
+        },
+        "items": items,
+        "warnings": warnings[:10],
+    }
+
+
+async def save_plan(
+    repo,
+    tenant_id,
+    user_id,
+    trip_id,
+    data,
+    *,
+    item_id=None,
+    expected_revision=None,
+    source_message_id=None,
+    request_id=None,
+):
+    trip = await owned_trip(repo, tenant_id, user_id, trip_id)
+    creation_hash = hashlib.sha256(
+        json.dumps(data.model_dump(mode="json"), sort_keys=True).encode()
+    ).hexdigest()
+    creation_id = (
+        uuid5(NAMESPACE_URL, f"plan:{tenant_id}:{user_id}:{trip_id}:{request_id}")
+        if request_id
+        else None
+    )
+    if creation_id:
+        await repo.session.refresh(trip, with_for_update=True)
+        existing = await repo.get_trip_item(tenant_id, creation_id)
+        if existing:
+            if (
+                existing.trip_id != trip_id
+                or existing.metadata_json.get("creation_hash") != creation_hash
+            ):
+                raise PlanConflict("This request was already used for a different plan.")
+            return item_view(existing, trip.timezone)
+    if data.starts_local and not trip.starts_on <= data.starts_local.date() <= trip.ends_on:
+        raise ValueError("That date is outside this trip. Select the right trip first.")
+    start = (
+        data.starts_local.replace(tzinfo=ZoneInfo(data.timezone)).astimezone(UTC)
+        if data.starts_local
+        else None
+    )
+    end = (
+        start + timedelta(minutes=data.duration_minutes)
+        if start and data.duration_minutes
+        else None
+    )
+    if item_id:
+        row = (
+            await repo.session.execute(
+                select(TripItem)
+                .where(
+                    TripItem.tenant_id == tenant_id,
+                    TripItem.trip_id == trip_id,
+                    TripItem.id == item_id,
+                )
+                .with_for_update()
+            )
+        ).scalar_one_or_none()
+        if row is None or not row.metadata_json.get("plan_managed"):
+            raise TenantScopeError("editable plan not available")
+        if expected_revision is None or row.updated_at != expected_revision:
+            raise PlanConflict("This plan changed. Refresh it before saving your edit.")
+    else:
+        row = await repo.create_trip_item(
+            tenant_id,
+            trip_id=trip_id,
+            kind=TripItemKind(data.kind),
+            title=data.title,
+            item_id=creation_id,
+        )
+    row.kind, row.title, row.location = TripItemKind(data.kind), data.title, data.location
+    row.starts_at, row.ends_at, row.timezone = start, end, data.timezone
+    row.metadata_json = {
+        **row.metadata_json,
+        "plan_managed": True,
+        "plan_status": data.status,
+        "plan_note": data.note,
+        **({"creation_hash": creation_hash} if creation_id else {}),
+        "source_message_id": str(source_message_id)
+        if source_message_id
+        else row.metadata_json.get("source_message_id"),
+    }
+    row.updated_at = datetime.now(UTC)
+    await repo.create_audit_log(
+        tenant_id,
+        actor_user_id=user_id,
+        event_type="agent.plan_updated" if item_id else "agent.plan_added",
+        entity_type="trip_item",
+        entity_id=row.id,
+        details={
+            "trip_id": str(trip_id),
+            "status": data.status,
+            "source_message_id": str(source_message_id) if source_message_id else None,
+        },
+    )
+    await repo.session.flush()
+    return item_view(row, trip.timezone)
+
+
+async def issue_grant(repo, envelope, trip_id):
+    await owned_trip(repo, envelope.tenant_id, envelope.user_id, trip_id)
+    conversation = await repo.find_conversation_by_thread(
+        envelope.tenant_id,
+        provider=envelope.provider,
+        channel=envelope.channel,
+        external_thread_id=envelope.external_thread_id,
+    )
+    if conversation is None or conversation.owner_user_id != envelope.user_id:
+        raise TenantScopeError("conversation not available")
+    await repo.session.refresh(conversation, with_for_update=True)
+    secret = secrets.token_urlsafe(32)
+    conversation.metadata_json = {
+        **conversation.metadata_json,
+        "itinerary_grant": {
+            "hash": hashlib.sha256(secret.encode()).hexdigest(),
+            "trip_id": str(trip_id),
+            "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+        },
+    }
+    return f"{conversation.id}.{secret}"
+
+
+async def grant_scope(repo, token):
+    try:
+        conversation_id, secret = token.split(".")
+        if len(secret) != 43:
+            raise ValueError()
+        row = await repo.session.get(Conversation, UUID(conversation_id), with_for_update=True)
+        grant = row.metadata_json.get("itinerary_grant") if row else None
+        if (
+            not grant
+            or not secrets.compare_digest(
+                grant["hash"], hashlib.sha256(secret.encode()).hexdigest()
+            )
+            or datetime.fromisoformat(grant["expires_at"]) <= datetime.now(UTC)
+        ):
+            raise ValueError()
+        trip_id = UUID(grant["trip_id"])
+        await owned_trip(repo, row.tenant_id, row.owner_user_id, trip_id)
+        return row.tenant_id, row.owner_user_id, trip_id
+    except (ValueError, TypeError, KeyError) as exc:
+        raise TenantScopeError(
+            "link expired or not available; request a new one in WhatsApp"
+        ) from exc

@@ -99,6 +99,10 @@ class ApplicationCoordinator:
     flight_service: FlightService | None = None
     onboarding_flow_id: str | None = None
     learning_model: Any | None = None
+    planning_model: Any | None = None
+    itinerary_base_url: str | None = None
+    recommendation_client: Any | None = None
+    recommendation_model: str = "gpt-4.1-mini"
     _sent_response_keys: set[str] = field(default_factory=set, init=False, repr=False)
     _approval_threads: dict[tuple[UUID, UUID], str] = field(
         default_factory=dict, init=False, repr=False
@@ -117,6 +121,8 @@ class ApplicationCoordinator:
     async def aclose(self) -> None:
         """Close provider clients owned by the coordinator."""
 
+        if self.recommendation_client is not None:
+            await self.recommendation_client.close()
         registry = self.provider_registry
         providers = getattr(registry, "_providers", {}) if registry is not None else {}
         closed: set[int] = set()
@@ -1250,6 +1256,24 @@ class ApplicationCoordinator:
 
     async def _whatsapp_choices(self, envelope: Any, text: str) -> list[dict[str, str]]:
         if envelope.channel is not Channel.WHATSAPP or len(text) > 1024:
+            return []
+        if text.startswith("Review this "):
+            from .plan_conversation import proposal_text
+
+            async with self._unit_of_work() as uow:
+                conversation = await _repo(uow).find_conversation_by_thread(
+                    envelope.tenant_id,
+                    provider=envelope.provider,
+                    channel=envelope.channel,
+                    external_thread_id=envelope.external_thread_id,
+                )
+                if conversation and conversation.owner_user_id == envelope.user_id:
+                    pending = conversation.metadata_json.get("pending_plan")
+                    if pending and proposal_text(pending) == text:
+                        return [
+                            {"id": f"vayca:plan:{pending['id']}:save", "title": "Save plan"},
+                            {"id": f"vayca:plan:{pending['id']}:discard", "title": "Discard"},
+                        ]
             return []
         if text.startswith("Should I remember your "):
             from .conversation_learning import memory_question

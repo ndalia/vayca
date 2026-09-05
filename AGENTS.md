@@ -24,3 +24,7 @@ Use `pnpm install`, `pnpm dev:demo`, `pnpm typecheck`, `pnpm test`, `pnpm build`
 ## Done means
 
 Run the smallest relevant checks, name passed and blocked checks, and inspect the mobile UI with Expo screenshots before calling a visual task complete. The web product is a later phase.
+
+## Git workflow
+
+Create a focused local commit for each completed, verified change requested by the user. Stage only that change; never include credentials, raw trip media, local data, or unrelated edits. Report the commit hash and any unverified checks. Push only when requested.

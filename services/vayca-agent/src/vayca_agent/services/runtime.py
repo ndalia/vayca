@@ -268,6 +268,12 @@ class Runtime:
             reply = await intake(envelope)
             if reply is not None:
                 return reply
+        if isinstance(self.coordinator, ApplicationCoordinator):
+            from .plan_conversation import plan_reply
+
+            reply = await plan_reply(self.coordinator, envelope)
+            if reply is not None:
+                return reply
         if intent is None:
             learner = getattr(self.coordinator, "learn_from_message", None)
             if callable(learner):
@@ -735,6 +741,9 @@ class Runtime:
         self._attachment_batches.clear()
         if self.attachment_service is not None:
             await self.attachment_service.aclose()
+        client = getattr(self.coordinator, "recommendation_client", None)
+        if client is not None:
+            await client.close()
 
 
 RuntimeFacade = Runtime
@@ -760,9 +769,23 @@ def create_runtime(
         channel_registry=channels,
         unit_of_work_factory=unit_of_work_factory,
         onboarding_flow_id=getattr(settings, "whatsapp_onboarding_flow_id", None),
+        itinerary_base_url=getattr(settings, "itinerary_base_url", None),
         **service_overrides,
     )
     model = None
+    if getattr(settings, "openai_api_key", None):
+        from openai import AsyncOpenAI
+
+        coordinator.recommendation_client = AsyncOpenAI(
+            api_key=settings.openai_api_key.get_secret_value(), timeout=25, max_retries=0
+        )
+        coordinator.recommendation_model = getattr(settings, "recommendation_model", "gpt-4.1-mini")
+    if getattr(settings, "openai_api_key", None) and coordinator.planning_model is None:
+        from vayca_agent.config import ModelFactory
+
+        coordinator.planning_model = ModelFactory(settings).create(
+            "fast", max_tokens=800, max_retries=0, timeout=20
+        )
     if getattr(settings, "openai_api_key", None) and coordinator.learning_model is None:
         from vayca_agent.config import ModelFactory
 

@@ -799,6 +799,9 @@ def create_app(
         )
         return _response(result)
 
+    from vayca_agent.api.itinerary import router as itinerary_router
+
+    app.include_router(itinerary_router)
     return app
 
 

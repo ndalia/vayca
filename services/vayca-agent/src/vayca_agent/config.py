@@ -50,6 +50,8 @@ class Settings(BaseSettings):
     whatsapp_tenant_id: UUID | None = None
     whatsapp_user_id: UUID | None = None
     whatsapp_onboarding_flow_id: str | None = None
+    itinerary_base_url: str | None = None
+    recommendation_model: str = "gpt-4.1-mini"
     resend_webhook_secret: SecretStr | None = Field(default=None)
     resend_api_key: SecretStr | None = Field(default=None)
     resend_from_email: str | None = None

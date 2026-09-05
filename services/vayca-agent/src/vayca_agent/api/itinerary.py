@@ -1,0 +1,108 @@
+"""Trip-scoped editor API. Never accepts user/tenant ownership headers."""
+
+from pathlib import Path
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+
+from vayca_agent.api.dependencies import get_container
+from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.services.plans import (
+    PlanConflict,
+    PlanCreate,
+    PlanEdit,
+    agenda,
+    grant_scope,
+    save_plan,
+)
+from vayca_agent.services.recommendations import RecommendationRequest, recommend
+
+router = APIRouter(prefix="/itinerary", tags=["itinerary"])
+ASSETS = Path(__file__).parents[1] / "static" / "itinerary"
+HEADERS = {
+    "Cache-Control": "no-store",
+    "Referrer-Policy": "no-referrer",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
+    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+}
+
+
+@router.get("", include_in_schema=False)
+async def editor():
+    return FileResponse(ASSETS / "index.html", headers=HEADERS)
+
+
+@router.get("/assets/{name}", include_in_schema=False)
+async def asset(name: str):
+    if name not in {"editor.js", "style.css"}:
+        raise HTTPException(404)
+    return FileResponse(ASSETS / name, headers=HEADERS)
+
+
+async def access(request: Request, active=Depends(get_container)):
+    token = request.headers.get("authorization", "")
+    if not token.startswith("Bearer ") or len(token) > 150:
+        raise HTTPException(401, "Open a fresh itinerary link from WhatsApp.", headers=HEADERS)
+    coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+    try:
+        async with coordinator._unit_of_work() as uow:
+            scope = await grant_scope(uow.repository, token[7:])
+    except TenantScopeError as exc:
+        raise HTTPException(
+            401, "This link expired. Request a new one in WhatsApp.", headers=HEADERS
+        ) from exc
+    return coordinator, scope, token[7:]
+
+
+@router.get("/api")
+async def get_agenda(auth=Depends(access)):
+    coordinator, scope, token = auth
+    async with coordinator._unit_of_work() as uow:
+        await grant_scope(uow.repository, token)
+        result = await agenda(uow.repository, *scope)
+    return JSONResponse(result, headers=HEADERS)
+
+
+@router.post("/api/items")
+async def add_item(data: PlanCreate, auth=Depends(access)):
+    return await write_plan(data, auth)
+
+
+@router.post("/api/recommendations")
+async def recommendations(data: RecommendationRequest, auth=Depends(access)):
+    coordinator, scope, token = auth
+    try:
+        return JSONResponse(await recommend(coordinator, scope, data.query), headers=HEADERS)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
+
+
+@router.put("/api/items/{item_id}")
+async def update_item(item_id: UUID, data: PlanEdit, auth=Depends(access)):
+    return await write_plan(data, auth, item_id=item_id)
+
+
+async def write_plan(data, auth, item_id=None):
+    coordinator, scope, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            # Revalidate within the write transaction; ownership is never taken from the body.
+            await grant_scope(uow.repository, token)
+            item = await save_plan(
+                uow.repository,
+                *scope,
+                data,
+                item_id=item_id,
+                expected_revision=getattr(data, "expected_revision", None),
+                request_id=getattr(data, "request_id", None),
+            )
+        return JSONResponse(item, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Plan not available", headers=HEADERS) from exc
+    except PlanConflict as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc

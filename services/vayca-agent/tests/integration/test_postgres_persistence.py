@@ -1,7 +1,7 @@
 import os
 from datetime import UTC, date, datetime
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
@@ -46,6 +46,212 @@ async def engine() -> AsyncEngine:
     async with value.begin() as connection:
         await connection.run_sync(Base.metadata.drop_all)
     await value.dispose()
+
+
+@pytest.mark.asyncio
+async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
+    from types import SimpleNamespace as NS
+
+    import httpx
+
+    from vayca_agent.config import Settings
+    from vayca_agent.main import create_app
+    from vayca_agent.services.plan_conversation import DraftPlan, Proposal, plan_reply
+    from vayca_agent.services.plans import PlanInput, agenda, issue_grant
+
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("plan-test", "Plan test")
+        user = await repo.create_user(tenant.id, display_name="Owner")
+        other = await repo.create_user(tenant.id, display_name="Other")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="Seattle weekend",
+            destination="Seattle",
+            starts_on=date(2026, 9, 10),
+            ends_on=date(2026, 9, 12),
+            timezone="America/Los_Angeles",
+        )
+        other_trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=other.id,
+            name="Other trip",
+            starts_on=date(2026, 9, 10),
+            ends_on=date(2026, 9, 12),
+        )
+        flight = await repo.create_trip_item(
+            tenant.id, trip_id=trip.id, kind=TripItemKind.FLIGHT, title="Imported flight"
+        )
+        await session.commit()
+    envelope = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        sender="15550009999",
+        external_message_id="plan-message",
+        external_thread_id="plan-thread",
+        text="Dinner Friday at Spinasse at 7 pm",
+        timestamp=datetime(2026, 9, 9, tzinfo=UTC),
+    )
+    data = PlanInput(
+        title="Dinner at Spinasse",
+        kind="dining",
+        starts_local="2026-09-11T19:00",
+        timezone="America/Los_Angeles",
+        duration_minutes=90,
+    )
+
+    class Model:
+        def with_structured_output(self, *args, **kwargs):
+            return self
+
+        async def ainvoke(self, messages):
+            return {
+                "parsed": Proposal(
+                    action="add",
+                    plan=DraftPlan(
+                        **data.model_dump(exclude={"starts_local"}),
+                        local_date="2026-09-11",
+                        local_time="19:00",
+                    ),
+                ),
+                "raw": NS(usage_metadata={}),
+            }
+
+    coordinator = ApplicationCoordinator(factory, planning_model=Model())
+    await coordinator.persist_message(envelope, thread_id="plan-thread")
+    reply = await plan_reply(coordinator, envelope)
+    assert "Review this plan" in reply
+    choices = await coordinator._whatsapp_choices(envelope, reply)
+    async with coordinator._unit_of_work() as uow:
+        before = await agenda(uow.repository, tenant.id, user.id, trip.id)
+        assert len(before["items"]) == 1
+        token = await issue_grant(uow.repository, envelope, trip.id)
+    click = envelope.model_copy(
+        update={"text": "", "metadata": {"interactive_reply_id": choices[0]["id"]}}
+    )
+    assert await plan_reply(coordinator, click.model_copy(update={"user_id": other.id})) is None
+    assert "Saved" in await plan_reply(coordinator, click)
+    assert "expired" in await plan_reply(coordinator, click)
+    app = create_app(settings=Settings(app_env="test"), coordinator=coordinator)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/itinerary/api")).status_code == 401
+        auth = {"Authorization": "Bearer " + token}
+        response = await client.get("/itinerary/api", headers=auth)
+        assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
+        assert "confirmation_code" not in response.text and "tenant_id" not in response.text
+        items = response.json()["items"]
+        dinner = next(item for item in items if item["editable"])
+        update = {
+            **data.model_dump(mode="json"),
+            "starts_local": "2026-09-11T20:00",
+            "expected_revision": dinner["revision"],
+        }
+        path = "/itinerary/api/items/" + dinner["id"]
+        edited = await client.put(path, headers=auth, json=update)
+        assert edited.status_code == 200, edited.text
+        assert edited.json()["starts_local"].endswith("20:00")
+        assert (await client.put(path, headers=auth, json=update)).status_code == 409
+        assert (
+            await client.put("/itinerary/api/items/" + str(flight.id), headers=auth, json=update)
+        ).status_code == 404
+        invalid = {
+            **data.model_dump(mode="json"),
+            "starts_local": "2026-10-01T19:00",
+            "request_id": str(uuid4()),
+        }
+        assert (
+            await client.post("/itinerary/api/items", headers=auth, json=invalid)
+        ).status_code == 422
+        addition = {
+            **data.model_dump(mode="json"),
+            "title": "Second plan",
+            "request_id": str(uuid4()),
+        }
+        created = await client.post("/itinerary/api/items", headers=auth, json=addition)
+        repeated = await client.post("/itinerary/api/items", headers=auth, json=addition)
+        assert created.status_code == 200, created.text
+        assert repeated.json()["id"] == created.json()["id"]
+        assert (
+            await client.post(
+                "/itinerary/api/items", headers=auth, json={**addition, "title": "Changed retry"}
+            )
+        ).status_code == 409
+        assert (
+            await client.post(
+                "/itinerary/api/items", headers=auth, json={**addition, "user_id": str(other.id)}
+            )
+        ).status_code == 422
+        # Header identities cannot change the trip granted by the capability.
+        scoped = await client.get("/itinerary/api", headers={**auth, "X-User-ID": str(other.id)})
+        assert scoped.json()["trip"]["id"] == str(trip.id)
+        assert (
+            await client.get(
+                "/itinerary/api", headers={"Authorization": "Bearer " + token[:-1] + "!"}
+            )
+        ).status_code == 401
+        async with coordinator._unit_of_work() as uow:
+            with pytest.raises(TenantScopeError):
+                await issue_grant(uow.repository, envelope, other_trip.id)
+            fresh = await issue_grant(uow.repository, envelope, trip.id)
+        assert (await client.get("/itinerary/api", headers=auth)).status_code == 401
+        assert (
+            await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
+        ).status_code == 200
+        from vayca_agent.services.recommendations import Option, Options
+
+        async def fake_search(**kwargs):
+            assert kwargs["max_tool_calls"] == 1
+            assert "15550009999" not in str(kwargs["input"])
+            option = Option(
+                title="Museum",
+                kind="activity",
+                location="Seattle",
+                reason="An afternoon idea",
+                source_url="https://example.com/museum",
+                source_title="Museum website",
+            )
+            return NS(
+                output_parsed=Options(options=[option]),
+                usage=None,
+                output=[
+                    NS(type="web_search_call", action=NS(sources=[{"url": option.source_url}]))
+                ],
+            )
+
+        coordinator.recommendation_client = NS(responses=NS(parse=fake_search))
+        for _ in range(5):
+            research = await client.post(
+                "/itinerary/api/recommendations",
+                headers={"Authorization": "Bearer " + fresh},
+                json={"query": "A relaxed afternoon"},
+            )
+            assert research.status_code == 200 and len(research.json()["options"]) == 1
+        assert (
+            await client.post(
+                "/itinerary/api/recommendations",
+                headers={"Authorization": "Bearer " + fresh},
+                json={"query": "A relaxed afternoon"},
+            )
+        ).status_code == 422
+        async with coordinator._unit_of_work() as uow:
+            row = await uow.repository.session.get(Conversation, UUID(fresh.split(".")[0]))
+            grant = {
+                **row.metadata_json["itinerary_grant"],
+                "expires_at": "2020-01-01T00:00:00+00:00",
+            }
+            row.metadata_json = {**row.metadata_json, "itinerary_grant": grant}
+        assert (
+            await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
+        ).status_code == 401
+    restarted = ApplicationCoordinator(factory)
+    result = await plan_reply(restarted, envelope.model_copy(update={"text": "show my itinerary"}))
+    assert "20:00" in result and "Dinner" in result
 
 
 @pytest.mark.asyncio

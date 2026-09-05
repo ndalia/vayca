@@ -75,7 +75,8 @@ def trip_query_clues(text):
     )
     clues.extend(
         ("flight", [airline + number])
-        for airline, number in re.findall(r"\b([A-Z]{2,3})\s*(\d{1,4})\b", text.upper())
+        for airline, space, number in re.findall(r"\b([A-Z]{2,3})(\s*)(\d{1,4})\b", text.upper())
+        if not (space and airline in {"AT", "ON", "IN", "TO", "FOR", "THE", "AND"})
     )
     return clues
 

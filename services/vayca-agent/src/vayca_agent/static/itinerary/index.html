@@ -1,0 +1,144 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Your itinerary · VAYCA</title>
+    <link rel="stylesheet" href="/itinerary/assets/style.css" />
+    <script src="/itinerary/assets/editor.js" defer></script>
+  </head>
+  <body>
+    <header class="masthead">
+      <a href="/itinerary" class="wordmark">VAYCA<span> / </span></a
+      ><span>YOUR TRAVEL NOTEBOOK</span>
+    </header>
+    <main>
+      <section class="heading">
+        <p class="eyebrow" id="dates">PRIVATE ITINERARY</p>
+        <h1 id="trip-name">Your plans,<br />all together.</h1>
+        <p id="subtitle">Open your private link from WhatsApp to view and edit your trip.</p>
+      </section>
+      <p id="message" role="status" aria-live="polite"></p>
+      <section id="workspace" hidden>
+        <div class="toolbar">
+          <label for="day"
+            >View day<select id="day">
+              <option value="all">All days</option>
+            </select></label
+          >
+          <div>
+            <button id="refresh" class="quiet">Refresh</button
+            ><button id="add" class="primary">+ Add a plan</button>
+          </div>
+        </div>
+        <div id="warnings" role="status"></div>
+        <div id="timeline"></div>
+        <section class="research">
+          <div>
+            <p class="eyebrow">ROOM FOR SOMETHING NEW</p>
+            <h2>Find a few good options.</h2>
+            <p>Research places, then choose what belongs in your trip.</p>
+          </div>
+          <form id="research-form">
+            <label for="research-query"
+              >What would you like to do?<input
+                id="research-query"
+                maxlength="300"
+                placeholder="A relaxed afternoon, or dinner near downtown"
+                required /></label
+            ><button class="primary" id="research-button">Find options</button>
+          </form>
+          <p id="research-message" role="status"></p>
+          <div id="options"></div>
+        </section>
+        <footer>
+          This private link expires after 2 hours. Anyone with the link can edit this trip. Request
+          a new link in WhatsApp to revoke the old one.
+        </footer>
+      </section>
+    </main>
+    <dialog id="editor" aria-labelledby="editor-title">
+      <form id="plan-form">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">TRIP DETAILS</p>
+            <h2 id="editor-title">Add a plan</h2>
+          </div>
+          <button type="button" id="close" class="quiet" aria-label="Close editor">✕</button>
+        </div>
+        <label
+          >Title<input name="title" maxlength="200" required placeholder="Dinner with Maya"
+        /></label>
+        <div class="form-row">
+          <label
+            >Type<select name="kind">
+              <option value="activity">Activity</option>
+              <option value="dining">Dining</option>
+              <option value="hotel">Stay</option>
+              <option value="transit">Transit</option>
+              <option value="other">Other</option>
+            </select></label
+          ><label
+            >Status<select name="status">
+              <option value="idea">Idea</option>
+              <option value="planned" selected>Planned</option>
+              <option value="booked">Booked</option>
+              <option value="cancelled">Cancelled</option>
+            </select></label
+          >
+        </div>
+        <p class="hint">
+          “Booked” means you already have a reservation. Vayca does not make or cancel reservations.
+        </p>
+        <label
+          >Place<input
+            name="location"
+            maxlength="300"
+            placeholder="Restaurant, venue, or neighborhood"
+        /></label>
+        <label
+          >Local date & time <span class="optional">optional for ideas</span
+          ><input name="starts_local" type="datetime-local"
+        /></label>
+        <div class="form-row">
+          <label
+            >Timezone<input
+              name="timezone"
+              required
+              list="timezones"
+              placeholder="America/Los_Angeles" /></label
+          ><label
+            >Duration, minutes<input
+              name="duration_minutes"
+              type="number"
+              min="1"
+              max="10080"
+              placeholder="Optional"
+          /></label>
+        </div>
+        <datalist id="timezones">
+          <option value="America/Los_Angeles"></option>
+          <option value="America/Chicago"></option>
+          <option value="America/New_York"></option>
+          <option value="Europe/London"></option>
+          <option value="Europe/Paris"></option>
+          <option value="Asia/Tokyo"></option>
+          <option value="UTC"></option>
+        </datalist>
+        <label
+          >Notes<textarea
+            name="note"
+            maxlength="1000"
+            rows="3"
+            placeholder="Who’s coming, what to bring, or anything worth remembering"
+          ></textarea>
+        </label>
+        <p id="form-error" role="alert"></p>
+        <div class="dialog-actions">
+          <button id="cancel" type="button" class="quiet">Cancel</button
+          ><button id="save" class="primary">Save plan</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>
