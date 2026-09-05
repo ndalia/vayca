@@ -154,7 +154,10 @@ function render() {
       copy.append(
         element(
           'p',
-          [clockText(item.starts_local), flight ? item.title : item.location]
+          [
+            [clockText(item.starts_local), item.timezone_label].filter(Boolean).join(' '),
+            flight ? item.title : item.location,
+          ]
             .filter(Boolean)
             .join(' · '),
           'summary-meta',
@@ -168,8 +171,8 @@ function render() {
       const detail = element('div', null, 'plan-detail');
       const clocks = element('div', null, 'detail-clocks');
       for (const [label, value, zone] of [
-        [flight ? 'Departure' : 'When', item.starts_local, item.timezone],
-        [flight ? 'Arrival' : 'Until', item.ends_local, item.arrival_timezone || item.timezone],
+        [flight ? 'Departure' : 'When', item.starts_local, item.timezone_label],
+        [flight ? 'Arrival' : 'Until', item.ends_local, item.arrival_timezone_label],
       ]) {
         if (!value) continue;
         const cell = element('div');
@@ -177,7 +180,7 @@ function render() {
           element('span', label, 'detail-label'),
           element('strong', clockText(value)),
           element('span', dayText(value), 'detail-date'),
-          element('span', zone.replaceAll('_', ' '), 'zone'),
+          element('span', zone || '', 'zone'),
         );
         clocks.append(cell);
       }

@@ -7,6 +7,36 @@ from vayca_agent.services.plans import PlanInput
 from vayca_agent.services.recommendations import Option, Options, verified_options
 
 
+def test_itinerary_timezone_labels_follow_the_event_date():
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from vayca_agent.domain.enums import TripItemKind
+    from vayca_agent.services.plans import item_view
+
+    row = NS(
+        id=uuid4(),
+        title="Flight",
+        kind=TripItemKind.FLIGHT,
+        location="",
+        metadata_json={"arrival_airport": "DEL"},
+        timezone="America/Denver",
+        starts_at=datetime(2026, 7, 10, 12, tzinfo=UTC),
+        ends_at=datetime(2026, 7, 11, 12, tzinfo=UTC),
+        updated_at=datetime.now(UTC),
+    )
+    view = item_view(row, "UTC")
+    assert view["timezone_label"] == "MDT"
+    assert view["arrival_timezone_label"] == "IST"
+    assert view["timezone"] == "America/Denver"
+    row.starts_at = datetime(2026, 1, 10, 12, tzinfo=UTC)
+    assert item_view(row, "UTC")["timezone_label"] == "MST"
+    row.timezone = "America/Los_Angeles"
+    assert item_view(row, "UTC")["timezone_label"] == "PST"
+    row.starts_at = datetime(2026, 7, 10, 12, tzinfo=UTC)
+    assert item_view(row, "UTC")["timezone_label"] == "PDT"
+
+
 def test_plan_clocks_and_verified_sources():
     from vayca_agent.services.plan_conversation import proposal_text
     from vayca_agent.services.trip_intake import trip_query_clues

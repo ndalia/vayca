@@ -104,7 +104,9 @@ def item_view(row, default_timezone):
         if end_local
         else None,
         "arrival_timezone": arrival_zone,
+        "arrival_timezone_label": end_local.tzname() if end_local else None,
         "timezone": zone,
+        "timezone_label": local.tzname() if local else None,
         "duration_minutes": duration,
         "location": location,
         "note": metadata.get("plan_note", ""),
