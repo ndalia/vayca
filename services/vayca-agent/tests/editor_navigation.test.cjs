@@ -95,3 +95,12 @@ test('returning from WhatsApp refreshes the existing link without interrupting a
   b.events.visibilitychange();
   assert.equal(vm.runInContext('refreshCount', b.context), 2);
 });
+
+test('compact date and time labels preserve local clocks across midnight', () => {
+  const b = browser();
+  assert.equal(vm.runInContext("clockText('2026-09-24T23:30')", b.context), '11:30 PM');
+  assert.equal(vm.runInContext("clockText('2026-09-25T00:20')", b.context), '12:20 AM');
+  assert.equal(vm.runInContext("dayText('2026-09-25T00:20')", b.context), 'Fri, Sep 25');
+  assert.equal(vm.runInContext('clockText(null)', b.context), 'Anytime');
+  assert.equal(vm.runInContext('durationText(90)', b.context), '1h 30m');
+});

@@ -25,6 +25,28 @@ const element = (tag, text, cls) => {
   if (cls) node.className = cls;
   return node;
 };
+function dayText(value, options = { weekday: 'short', month: 'short', day: 'numeric' }) {
+  return new Intl.DateTimeFormat('en-US', { ...options, timeZone: 'UTC' }).format(
+    new Date(value.slice(0, 10) + 'T12:00:00Z'),
+  );
+}
+function clockText(value) {
+  return value
+    ? new Intl.DateTimeFormat('en-US', {
+        hour: 'numeric',
+        minute: '2-digit',
+        timeZone: 'UTC',
+      }).format(new Date(value + 'Z'))
+    : 'Anytime';
+}
+function durationText(minutes) {
+  return [
+    Math.floor(minutes / 60) ? Math.floor(minutes / 60) + 'h' : '',
+    minutes % 60 ? (minutes % 60) + 'm' : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
+}
 async function api(path = '', options = {}) {
   const response = await fetch('/itinerary/api' + path, {
     ...options,
@@ -61,14 +83,27 @@ async function load() {
     $('message').textContent = '';
     $('workspace').hidden = false;
     $('trip-name').textContent = view.trip.name;
-    $('dates').textContent = view.trip.starts_on + ' — ' + view.trip.ends_on;
-    $('subtitle').textContent = 'Ideas, plans and reservations. Times are local to each item.';
+    $('dates').textContent =
+      dayText(view.trip.starts_on, { month: 'short', day: 'numeric' }) +
+      (view.trip.ends_on !== view.trip.starts_on
+        ? ' - ' + dayText(view.trip.ends_on, { month: 'short', day: 'numeric' })
+        : '') +
+      ', ' +
+      view.trip.starts_on.slice(0, 4);
+    const flights = view.items.filter((item) => item.kind === 'flight').length;
+    const plans = view.items.length - flights;
+    $('subtitle').textContent = [
+      flights ? `${flights} flight${flights === 1 ? '' : 's'}` : '',
+      plans ? `${plans} plan${plans === 1 ? '' : 's'}` : 'Room for a little adventure',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     const current = $('day').value;
     $('day').replaceChildren(new Option('All days', 'all'));
     const days = [
       ...new Set(view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean)),
     ].sort();
-    days.forEach((day) => $('day').add(new Option(day, day)));
+    days.forEach((day) => $('day').add(new Option(dayText(day), day)));
     $('day').add(new Option('Unscheduled', 'unscheduled'));
     if ([...$('day').options].some((o) => o.value === current)) $('day').value = current;
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
@@ -81,6 +116,9 @@ async function load() {
 }
 function render() {
   const timeline = $('timeline');
+  const expanded = new Set(
+    [...timeline.querySelectorAll('details[open]')].map((row) => row.dataset.itemId),
+  );
   timeline.replaceChildren();
   const selected = $('day').value,
     groups = new Map();
@@ -93,46 +131,78 @@ function render() {
   for (const [day, items] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     const section = element('section', null, 'day-section');
     section.append(
-      element('h2', day === 'unscheduled' ? 'UNSCHEDULED IDEAS & PLANS' : day, 'day-heading'),
+      element('h2', day === 'unscheduled' ? 'Someday, maybe' : dayText(day), 'day-heading'),
     );
     items.forEach((item) => {
+      const flight = item.kind === 'flight';
       const row = element(
-        'article',
+        'details',
         null,
-        'plan ' + (item.status === 'cancelled' ? 'cancelled' : ''),
+        `plan ${flight ? 'flight' : 'outing'} ${item.status === 'cancelled' ? 'cancelled' : ''}`,
       );
-      const clock = element('div', item.starts_local?.slice(11, 16) || '—', 'clock');
-      clock.append(element('span', item.timezone.replaceAll('_', ' '), 'zone'));
-      const detail = element('div');
-      detail.append(element('h3', item.title));
-      if (item.location) detail.append(element('p', item.location));
-      detail.append(
+      row.dataset.itemId = item.id;
+      row.open = expanded.has(item.id);
+      const summary = element('summary');
+      const icon = element(
+        'span',
+        flight ? '✈' : item.kind === 'dining' ? '🍴' : item.kind === 'hotel' ? '⌂' : '◇',
+        'item-icon',
+      );
+      icon.setAttribute('aria-hidden', 'true');
+      const copy = element('div', null, 'summary-copy');
+      copy.append(element('h3', flight && item.location ? item.location : item.title));
+      copy.append(
         element(
-          'span',
-          item.status === 'imported' ? 'Imported · check source booking' : item.status,
-          'status',
+          'p',
+          [clockText(item.starts_local), flight ? item.title : item.location]
+            .filter(Boolean)
+            .join(' · '),
+          'summary-meta',
         ),
       );
-      if (item.duration_minutes) detail.append(element('p', item.duration_minutes + ' minutes'));
-      if (item.kind === 'flight' && item.ends_local) {
-        detail.append(
-          element(
-            'p',
-            'Arrives ' +
-              item.ends_local.replace('T', ' · ') +
-              ' · ' +
-              item.arrival_timezone.replaceAll('_', ' '),
-          ),
+      if (['idea', 'cancelled'].includes(item.status))
+        copy.append(element('span', item.status, 'status'));
+      const chevron = element('span', null, 'chevron');
+      chevron.setAttribute('aria-hidden', 'true');
+      summary.append(icon, copy, chevron);
+      const detail = element('div', null, 'plan-detail');
+      const clocks = element('div', null, 'detail-clocks');
+      for (const [label, value, zone] of [
+        [flight ? 'Departure' : 'When', item.starts_local, item.timezone],
+        [flight ? 'Arrival' : 'Until', item.ends_local, item.arrival_timezone || item.timezone],
+      ]) {
+        if (!value) continue;
+        const cell = element('div');
+        cell.append(
+          element('span', label, 'detail-label'),
+          element('strong', clockText(value)),
+          element('span', dayText(value), 'detail-date'),
+          element('span', zone.replaceAll('_', ' '), 'zone'),
         );
+        clocks.append(cell);
       }
+      detail.append(clocks);
+      if (item.duration_minutes)
+        detail.append(
+          element('p', durationText(item.duration_minutes) + (flight ? ' scheduled' : ' planned')),
+        );
+      detail.append(
+        element(
+          'p',
+          item.status === 'imported'
+            ? 'From your booking. Check airline for live updates.'
+            : item.status,
+          'detail-status',
+        ),
+      );
       if (item.note) detail.append(element('p', item.note, 'plan-note'));
-      row.append(clock, detail);
       if (item.editable) {
         const button = element('button', 'Edit', 'quiet');
         button.setAttribute('aria-label', 'Edit ' + item.title);
         button.addEventListener('click', () => openEditor(item));
-        row.append(button);
+        detail.append(button);
       }
+      row.append(summary, detail);
       section.append(row);
     });
     timeline.append(section);

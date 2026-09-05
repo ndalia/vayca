@@ -9,35 +9,35 @@
   </head>
   <body>
     <header class="masthead">
-      <a href="" class="wordmark">VAYCA<span> / </span></a><span>YOUR TRAVEL NOTEBOOK</span>
+      <a href="" class="wordmark">VAYCA<span> / </span></a><span>Your little travel companion</span>
     </header>
     <main>
       <section class="heading">
         <p class="eyebrow" id="dates">PRIVATE ITINERARY</p>
-        <h1 id="trip-name">Your plans,<br />all together.</h1>
+        <h1 id="trip-name">Your itinerary.</h1>
         <p id="subtitle">Open your private link from WhatsApp to view and edit your trip.</p>
       </section>
       <p id="message" role="status" aria-live="polite"></p>
       <section id="workspace" hidden>
         <div class="toolbar">
           <label for="day"
-            >View day<select id="day">
+            ><span class="sr-only">View day</span
+            ><select id="day">
               <option value="all">All days</option>
             </select></label
           >
           <div>
             <button id="refresh" class="quiet">Refresh</button
-            ><button id="add" class="primary">+ Add a plan</button>
+            ><button id="add" class="primary">+ Add plan</button>
           </div>
         </div>
         <div id="warnings" role="status"></div>
         <div id="timeline"></div>
-        <section class="research">
-          <div>
-            <p class="eyebrow">ROOM FOR SOMETHING NEW</p>
-            <h2>Find a few good options.</h2>
-            <p>Research places, then choose what belongs in your trip.</p>
-          </div>
+        <details class="research">
+          <summary>
+            <span>Make room for something good</span
+            ><span class="research-hint">Find a place to eat or explore ↗</span>
+          </summary>
           <form id="research-form">
             <label for="research-query"
               >What would you like to do?<input
@@ -49,7 +49,7 @@
           </form>
           <p id="research-message" role="status"></p>
           <div id="options"></div>
-        </section>
+        </details>
         <footer>
           This private link expires after 2 hours. Anyone with the link can edit this trip. Request
           a new link in WhatsApp to revoke the old one.

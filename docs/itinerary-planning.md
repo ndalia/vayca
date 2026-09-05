@@ -18,6 +18,13 @@ new `apps/web` product. It supports day filtering, adding plans, editing date/ti
 location, duration, notes and status, and overlap warnings. Unscheduled items stay visibly separate.
 Plans are stored in the existing `trip_items` table and audited; no migration is required.
 
+The compact view shows one tappable summary per flight or plan, grouped by readable local dates.
+Native `details` disclosures reveal arrival dates, timezones, duration, provenance and editing.
+Meals/activities use a sand-tinted treatment; flights use paper/cobalt. Research is collapsed until
+requested. Expanded rows survive refresh. No images, external fonts or UI dependencies are loaded.
+Visual and interaction checks used a synthetic five-item itinerary at a measured 390px CSS width,
+including flight expansion, meal editing, research disclosure and no horizontal overflow.
+
 Short-lived links are issued only for the owned, selected trip in the sender's conversation.
 They expire after two hours. Issuing another link for the conversation revokes the previous one.
 Anyone holding the link can edit that single trip, so do not forward it. The raw token lives in
