@@ -1,5 +1,6 @@
 """Authenticated private message jobs and owner-only durable response retrieval."""
 
+import json
 import re
 from uuid import NAMESPACE_URL, UUID, uuid5
 
@@ -17,16 +18,91 @@ from vayca_agent.db.models import (
 from vayca_agent.db.repositories import NotFoundError, TenantScopeError
 from vayca_agent.db.session import check_inbox_claim
 from vayca_agent.domain.enums import ApprovalStatus, Channel
-from vayca_agent.domain.messages import OutboundMessage
+from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
 
 PROVIDER = "private-api"
+EVENT_PROVIDER = "private-event"
 
 
 def private_work(work):
     return work is not None and (
-        work.provider == PROVIDER
+        work.provider in {PROVIDER, EVENT_PROVIDER}
         or (work.provider == "internal-photo-summary" and work.envelope.get("provider") == PROVIDER)
     )
+
+
+async def accept_event(runtime, event):
+    from .inbox import receive
+
+    if event.user_id is None:
+        raise TenantScopeError("private events require an authenticated owner")
+    payload_trip = event.payload.get("trip_id")
+    trip_id = event.trip_id or (UUID(str(payload_trip)) if payload_trip else None)
+    if event.trip_id and payload_trip and UUID(str(payload_trip)) != event.trip_id:
+        raise ValueError("event and payload trips disagree")
+    async with runtime.coordinator._unit_of_work() as uow:
+        if await uow.repo.get_user(event.tenant_id, event.user_id) is None:
+            raise TenantScopeError("private owner not available")
+        if trip_id:
+            trip = await uow.repo.get_trip(event.tenant_id, trip_id)
+            if trip is None or trip.owner_user_id != event.user_id:
+                raise NotFoundError("event trip not available")
+    source_id = str(
+        uuid5(
+            NAMESPACE_URL,
+            json.dumps(
+                [
+                    EVENT_PROVIDER,
+                    str(event.tenant_id),
+                    str(event.user_id),
+                    event.source_provider,
+                    event.external_event_id,
+                ]
+            ),
+        )
+    )
+    # Event observations are input data, never delivery or checkpoint authority.
+    payload = {
+        key: value
+        for key, value in event.payload.items()
+        if key
+        not in {
+            "request_id",
+            "thread_id",
+            "trip_id",
+            "tenant_id",
+            "user_id",
+            "channel",
+            "channel_adapter",
+            "provider",
+            "recipient",
+            "sender",
+            "reply_to_id",
+        }
+    }
+    event = event.model_copy(
+        update={"trip_id": trip_id, "external_event_id": source_id, "payload": payload}
+    )
+    envelope = IncomingEnvelope(
+        tenant_id=event.tenant_id,
+        user_id=event.user_id,
+        channel=Channel.APP,
+        provider=PROVIDER,
+        external_message_id=source_id,
+        external_thread_id=f"event:{source_id}",
+        sender=str(event.user_id),
+        timestamp=event.received_at,
+        metadata={"request_id": source_id, "event": event.model_dump(mode="json")},
+    )
+    result = await receive(
+        runtime.coordinator,
+        envelope,
+        EVENT_PROVIDER,
+        source_id,
+        {"source": EVENT_PROVIDER},
+        envelope.external_thread_id,
+    )
+    return {**result, "delivery": "private", "status_url": f"/v1/message-jobs/{result['work_id']}"}
 
 
 async def accept(runtime, envelope, thread_id):
@@ -112,7 +188,7 @@ async def status(coordinator, tenant_id, user_id, work_id):
                 InboundWork.tenant_id == tenant_id,
                 InboundWork.user_id == user_id,
                 InboundWork.id == work_id,
-                InboundWork.provider == PROVIDER,
+                InboundWork.provider.in_((PROVIDER, EVENT_PROVIDER)),
             )
         )
         if work is None:

@@ -9,13 +9,15 @@ from uuid import UUID, uuid4
 from sqlalchemy import and_, exists, or_, select, text
 from sqlalchemy.orm import aliased
 
-from vayca_agent.db.models import InboundWork, WebhookEvent
+from vayca_agent.db.models import ExternalEvent, InboundWork, WebhookEvent
 from vayca_agent.db.session import InboxLeaseLost, UnitOfWork, active_inbox, check_inbox_claim
 from vayca_agent.domain.enums import EventProcessingStatus
+from vayca_agent.domain.events import ExternalEvent as EventEnvelope
 from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
 
 from . import photo_inbox
 from .outbox import enqueue
+from .private_intake import EVENT_PROVIDER
 
 
 async def receive(coordinator, envelope, provider, webhook_id, payload, thread_id):
@@ -116,6 +118,29 @@ def _set_receipt(receipt, work):
 
 
 async def _finish_receipt(uow, work):
+    if work.provider == EVENT_PROVIDER and work.result.get("event_id"):
+        event = await uow.session.scalar(
+            select(ExternalEvent).where(
+                ExternalEvent.tenant_id == work.tenant_id,
+                ExternalEvent.user_id == work.user_id,
+                ExternalEvent.id == UUID(work.result["event_id"]),
+            )
+        )
+        if event is not None:
+            event.error = work.error_code or work.result.get("graph_error_code") or event.error
+            event.processing_status = (
+                EventProcessingStatus.FAILED
+                if event.error
+                else EventProcessingStatus.PROCESSING
+                if work.result.get("approval_ids")
+                and event.processing_status != EventProcessingStatus.PROCESSED
+                else EventProcessingStatus.PROCESSED
+            )
+            event.processed_at = (
+                None
+                if event.processing_status == EventProcessingStatus.PROCESSING
+                else datetime.now(UTC)
+            )
     receipts = await uow.session.scalars(
         select(WebhookEvent).where(
             WebhookEvent.tenant_id == work.tenant_id,
@@ -241,11 +266,17 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         envelope = IncomingEnvelope.model_validate(work.envelope)
         thread_id = work.thread_id
         summary = work.provider == photo_inbox.SUMMARY_PROVIDER
+        event_work = work.provider == EVENT_PROVIDER
     context_token = active_inbox.set(scope)
     try:
         async with asyncio.timeout(90):
             message = None
-            if not summary:
+            if event_work:
+                message, _ = await runtime.coordinator.persist_event(
+                    EventEnvelope.model_validate(envelope.metadata["event"]),
+                    thread_id=thread_id,
+                )
+            elif not summary:
                 message, _ = await runtime.coordinator.persist_message(
                     envelope, thread_id=thread_id
                 )
@@ -255,7 +286,11 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
             if summary:
                 await photo_inbox.summarize(runtime, envelope)
             else:
-                result = await runtime._process_inbox_message(envelope, message)
+                result = (
+                    await runtime._process_inbox_event(envelope, message)
+                    if event_work
+                    else await runtime._process_inbox_message(envelope, message)
+                )
                 if envelope.provider == "private-api" and isinstance(result, dict):
                     from .private_intake import graph_outcome
 

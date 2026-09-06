@@ -533,6 +533,12 @@ def create_app(
         event = _external_event(body, scope)
         thread_id = _thread_id(body.thread_id, body.external_event_id)
         result = await _call(active, "process_event", event, thread_id=thread_id)
+        if isinstance(result, Mapping) and result.get("delivery") == "private":
+            return JSONResponse(
+                content=_jsonable(result),
+                status_code=202 if result["status"] in {"queued", "pending", "running"} else 200,
+                headers={"Cache-Control": "no-store", "Location": result["status_url"]},
+            )
         return _response(result)
 
     @app.get("/v1/telemetry", tags=["operations"])

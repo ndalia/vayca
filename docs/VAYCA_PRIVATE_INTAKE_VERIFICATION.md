@@ -1,4 +1,4 @@
-# Durable private messages — 2026-09-06
+# Durable private messages and events — 2026-09-06
 
 ## Contract
 
@@ -39,6 +39,33 @@ interactive-choice references are retained as context. Private conversations
 must match the supplied thread. Attachments require already-owned attachment
 IDs; arbitrary URLs, storage keys and provider media IDs are rejected.
 
+## Private event intake
+
+`POST /v1/events` now returns the same 202/job/status-URL contract. A committed
+receipt is not mistaken for a completed event. `external_event_id` is namespaced
+by tenant, authenticated owner and source provider; a retry retains the original
+observation. Event and message jobs cannot collide. A claimed source-provider
+name is attribution, not proof that a provider verified the observation.
+
+Trip ownership is checked before accepting the event and again before worker
+persistence. Payload-only trip references receive the same check; conflicting
+body/payload trip IDs are rejected. Payload routing, owner, request and checkpoint
+fields do not grant authority. Event replies and approval previews remain private.
+
+The existing inbox stores the event input in its private internal envelope;
+workers persist an `ExternalEvent`, not a synthetic chat `Message`. The event ID
+checkpoint commits with the event row. A crash after that commit can retry the
+same row and continue processing. A crash after the response commit finishes from
+the saved reply without rerunning the graph. A crash during an uncheckpointed
+action produces one visible review outcome rather than blindly replaying it.
+Graph error codes commit with reply intents so recovery cannot turn a saved
+failure into success. Event processing status is reconciled with that outcome.
+Pending approvals remain processing until the existing approval flow resolves.
+
+This closes durable event admission and visible recovery, not every graph action
+or approval-resume crash window. The queue and worker are shared with messages;
+there is no new queue service, schema or external channel.
+
 ## Durable delivery boundary
 
 The existing inbox processes messages with leases, owner ordering and source
@@ -59,7 +86,7 @@ already fully restart-safe.
 
 ## Verification
 
-Passed: **151 Python tests**, focused Ruff/format, changed-document Prettier,
+Passed: **157 Python tests**, focused Ruff/format, changed-document Prettier,
 and `git diff --check`. Two instances of the existing Starlette HTTP 422
 deprecation warning remain. Tests use the disposable local PostgreSQL database
 and fake providers; no live transport/model calls were made.
@@ -78,6 +105,21 @@ It also verifies seeded plan options → actual confirmation → canonical plan,
 and owned approval retrieval/final response through the HTTP approval route
 using a stub graph. The existing native graph suite remains separate evidence.
 
+`tests/integration/test_event_inbox.py` runs authenticated HTTP intake against
+real PostgreSQL and the actual LangGraph/coordinator path, with an in-memory
+checkpointer and no external transport. It verifies concurrent duplicates, no
+inline processing, owner/tenant denial, immutable event retries, private replies,
+and fresh-runtime recovery after actual worker cancellation at event/reply commits.
+One case injects a context failure and cancels after its error reply is saved;
+retrieval and the event ledger both remain failed without exception-text leakage.
+An interrupted action is not replayed. A separate ownership-transfer test proves
+the worker rechecks access and produces a retrievable failure after bounded retries.
+The real graph also processes a seeded flight delay affecting dinner, returns an
+owned readable action preview, rejects a peer's approval attempt, and accepts the
+owner's rejection. The final private reply and event ledger then show completion.
+This approval handoff uses an in-memory checkpointer; durable approval-resume
+recovery across process failure remains a separate gate.
+
 The Postgres skill guided scoped primary/unique-index lookups and short
 transactions; no provider I/O is held inside a database lock. Existing private
 media and graph-isolation tests now exercise queued processing rather than
@@ -91,7 +133,7 @@ No live restart, worker startup, deployment or recipient send was performed.
 API clients must consume the queued/polling contract before rollout. No native
 or separate web UI was added, and native/device QA remains unverified.
 
-Task 3 remains open for other trip/conversation mutation gaps, event intake,
+Task 3 remains open for other trip/conversation mutation gaps, interrupted actions,
 approval-resume recovery, media backup/restore and uncertain external delivery
 acceptance. Release, screenshot-accuracy, proactive-alert and native gates under
 tasks 4–8 remain part of the unchanged roadmap.

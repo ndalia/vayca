@@ -61,9 +61,9 @@ all command recovery. Other trip/intake/conversation mutations can still
 commit before their reply is queued; interruption is conservatively reported
 for review rather than automatically replayed. The subsequent
 [private intake slice](VAYCA_PRIVATE_INTAKE_VERIFICATION.md) now queues private
-messages with authenticated response retrieval and no external delivery authority.
-Event intake and approval-resume entrypoints remain inline and need separate
-recovery proof.
+messages and events with authenticated response retrieval and no external delivery
+authority. Approval-resume entrypoints remain inline and need separate recovery
+proof; interrupted graph actions still require review rather than blind replay.
 
 No live migrations, API restarts, worker startup, cloud changes or sends were
 performed. Migration `0008` is required with the earlier unapplied migrations

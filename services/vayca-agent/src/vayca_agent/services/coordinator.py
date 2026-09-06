@@ -33,7 +33,7 @@ from vayca_agent.db.repositories import (
     Repository,
     TenantScopeError,
 )
-from vayca_agent.db.session import UnitOfWork
+from vayca_agent.db.session import UnitOfWork, check_inbox_claim
 from vayca_agent.domain.actions import ProposedAction as ProposedActionContract
 from vayca_agent.domain.enums import (
     ActionType,
@@ -1491,7 +1491,11 @@ class ApplicationCoordinator:
             repo = _repo(uow)
             if event.user_id is not None and await repo.get_user(tenant_id, event.user_id) is None:
                 raise TenantScopeError(f"user {event.user_id} is not in tenant scope")
-            return await repo.record_external_event(
+            if event.trip_id is not None and event.user_id is not None:
+                trip = await repo.get_trip(tenant_id, event.trip_id)
+                if trip is None or trip.owner_user_id != event.user_id:
+                    raise TenantScopeError("event trip is outside owner scope")
+            row, inserted = await repo.record_external_event(
                 tenant_id,
                 event_type=event.event_type,
                 source_provider=event.source_provider,
@@ -1503,6 +1507,14 @@ class ApplicationCoordinator:
                 received_at=event.received_at,
                 occurred_at=event.occurred_at,
             )
+            if row.user_id != event.user_id or row.trip_id != event.trip_id:
+                raise TenantScopeError("event source belongs to another owner or trip")
+            work = await check_inbox_claim(uow.session)
+            if work is not None:
+                if work.tenant_id != tenant_id or work.user_id != event.user_id:
+                    raise TenantScopeError("event is outside the active inbox owner scope")
+                work.result = {**work.result, "event_id": str(row.id)}
+            return row, inserted
 
     async def persist_webhook(
         self,

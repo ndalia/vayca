@@ -166,6 +166,10 @@ class Runtime:
         event: ExternalEvent,
         thread_id: str,
     ) -> Mapping[str, object]:
+        if isinstance(self.coordinator, ApplicationCoordinator):
+            from .private_intake import accept_event
+
+            return await accept_event(self, event)
         row, inserted = await self.coordinator.persist_event(event, thread_id=thread_id)
         if not inserted:
             return _duplicate_result("event", row, thread_id)
@@ -173,6 +177,17 @@ class Runtime:
         state = _event_input(event, row, thread_id=thread_id)
         result = await self.graph.ainvoke(state, config=thread_config(thread_id))
         return _with_identity(result, event_id=getattr(row, "id", event.id))
+
+    async def _process_inbox_event(self, envelope, row):
+        from .private_intake import PROVIDER
+
+        event = ExternalEvent.model_validate(envelope.metadata["event"])
+        thread_id = scoped_thread_id(event.tenant_id, event.user_id, f"event:{row.id}")
+        state = _event_input(event, row, thread_id=thread_id)
+        state["payload"].update(
+            channel=Channel.APP.value, channel_adapter=PROVIDER, recipient=str(event.user_id)
+        )
+        return await self.graph.ainvoke(state, config=thread_config(thread_id))
 
     async def get_message_job(self, tenant_id, user_id, work_id):
         from .private_intake import status

@@ -65,11 +65,13 @@ Routes are `GET /health`, `POST /v1/messages`, `GET /v1/message-jobs/{work_id}`,
 `X-Internal-API-Key`. Development/test settings provide stable fixture headers
 when identity headers are omitted.
 
-Private message intake returns `202` with a `work_id` and `status_url`; the inbox
+Private message and event intake returns `202` with a `work_id` and `status_url`; the inbox
 worker processes it. Poll the status URL with the same authenticated scope to
-retrieve the private response, options, or pending approval IDs. Neither caller
+retrieve the private response, options, or pending approval previews. Neither caller
 phone/provider fields nor private reply processing trigger external sends.
-Attachments must reference already-owned `attachment_id` values. See
+Attachments must reference already-owned `attachment_id` values. Retry events
+with the same `external_event_id` and source provider to retrieve the same job;
+use a new ID for a new observation. Event trip references must be owned. See
 [private intake verification](../../docs/VAYCA_PRIVATE_INTAKE_VERIFICATION.md)
 for the contract and unshipped rollout gates.
 

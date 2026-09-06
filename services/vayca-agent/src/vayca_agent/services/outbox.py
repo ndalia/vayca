@@ -3,6 +3,7 @@
 import asyncio
 import hashlib
 import json
+import re
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
@@ -65,6 +66,9 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     if work is not None:
         work.stage = "reply_queued"
         work.result = {**work.result, "delivery_id": str(delivery.id)}
+        error = delivery.message.get("metadata", {}).get("error_code")
+        if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,100}", error):
+            work.result = {**work.result, "graph_error_code": error}
         await complete_batch(repo.session, work)
     return delivery, inserted
 
