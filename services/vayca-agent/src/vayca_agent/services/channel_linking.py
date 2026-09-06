@@ -12,6 +12,9 @@ from sqlalchemy import select, text
 from vayca_agent.db.models import ChannelIdentity, ChannelLinkChallenge
 from vayca_agent.db.repositories import NotFoundError
 from vayca_agent.domain.enums import Channel, EventProcessingStatus
+from vayca_agent.domain.messages import OutboundMessage
+
+from .outbox import enqueue
 
 COMMAND = "vayca-link"
 INVALID = "That linking code is invalid or expired. Request a new code from your account."
@@ -103,8 +106,13 @@ async def redeem_challenge(coordinator, envelope, webhook_id: str):
             payload={"kind": "channel_link", "text": "[redacted]"},
         )
         if not inserted:
-            return {"status": "duplicate", "webhook_id": webhook_id}
+            return {
+                "status": "duplicate",
+                "webhook_id": webhook_id,
+                "delivery_id": receipt.payload.get("delivery_id"),
+            }
         reply = INVALID
+        linked_user = None
         challenge = None
         if challenge_id is not None:
             challenge = await uow.session.scalar(
@@ -143,6 +151,7 @@ async def redeem_challenge(coordinator, envelope, webhook_id: str):
                 if identity.user_id != challenge.user_id:
                     reply = CONFLICT
                 else:
+                    linked_user = challenge.user_id
                     reply = (
                         "Your WhatsApp is linked to your Vayca account. "
                         "You can ask about your trips."
@@ -151,4 +160,22 @@ async def redeem_challenge(coordinator, envelope, webhook_id: str):
             challenge.consumed_at = datetime.now(UTC)
         receipt.processing_status = EventProcessingStatus.PROCESSED
         receipt.processed_at = datetime.now(UTC)
-    return {"status": "completed", "response_text": reply, "webhook_id": webhook_id}
+        delivery, _ = await enqueue(
+            uow.repo,
+            "whatsapp",
+            OutboundMessage(
+                tenant_id=envelope.tenant_id,
+                channel=Channel.WHATSAPP,
+                recipient=envelope.sender,
+                text=reply,
+            ),
+            key=f"link:{webhook_id}",
+            user_id=linked_user,
+        )
+        receipt.payload = {**receipt.payload, "delivery_id": str(delivery.id)}
+    return {
+        "status": "completed",
+        "response_text": reply,
+        "webhook_id": webhook_id,
+        "delivery_id": str(delivery.id),
+    }

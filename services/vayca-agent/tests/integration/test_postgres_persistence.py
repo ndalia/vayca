@@ -565,7 +565,7 @@ async def test_conversation_learning_confirmation_isolation_and_telemetry(engine
                     request=httpx.Request("POST", "https://example.com"),
                     response=httpx.Response(401),
                 )
-            return SimpleNamespace(accepted=True)
+            return SimpleNamespace(accepted=True, external_message_id="delivery-check-reply")
 
     adapter = Adapter()
     coordinator.channel_registry.register("whatsapp", adapter)
@@ -578,15 +578,13 @@ async def test_conversation_learning_confirmation_isolation_and_telemetry(engine
     await coordinator.send_message_text(outbound, "test reply")
     await coordinator.send_message_text(outbound, "test reply")
     adapter.fail = True
-    import httpx
-
-    with pytest.raises(httpx.HTTPStatusError):
-        await coordinator.send_message_text(
-            outbound.model_copy(update={"external_message_id": "delivery-failure"}), "reply"
-        )
+    # Delivery failures are now durable outcomes, not exceptions that lose the reply intent.
+    await coordinator.send_message_text(
+        outbound.model_copy(update={"external_message_id": "delivery-failure"}), "reply"
+    )
     report = await coordinator.get_telemetry(tenant.id, user.id)
     statuses = [e["details"].get("status") for e in report["events"]]
-    assert {"provider_accepted", "duplicate", "failed"} <= set(statuses)
+    assert {"provider_accepted", "provider_rejected"} <= set(statuses)
     assert "SENTINEL" not in str(report)
     async with factory() as session:
         from vayca_agent.db.models import AuditLog
@@ -726,6 +724,7 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
     coordinator.onboarding_flow_id = "123456"
     await coordinator.send_message_text(envelope, greeting)
     token = adapter.last_message.metadata["whatsapp_flow"]["token"]
+    await coordinator.send_message_text(envelope, greeting)  # replay retains the original token
     response = {
         "form": "vayca_onboarding_v1",
         "flow_token": token,
@@ -741,6 +740,7 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
     )
     assert "isn't yours" in await coordinator.intake_reply(invalid)
     assert "automated delivery isn't enabled" in await coordinator.intake_reply(submitted)
+    await coordinator.send_message_text(envelope, greeting)  # replay cannot reactivate consumption
     assert "isn't yours" in await coordinator.intake_reply(submitted)  # token is single-use
     async with factory() as session:
         conversation = (await session.execute(select(Conversation))).scalar_one()

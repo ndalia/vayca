@@ -21,6 +21,7 @@ from vayca_agent.db.models import (
     Conversation,
     ExecutionRecord,
     Message,
+    OutboundDelivery,
     ProposedAction,
     TripItemTraveler,
     TripTraveler,
@@ -105,7 +106,6 @@ class ApplicationCoordinator:
     itinerary_base_url: str | None = None
     recommendation_client: Any | None = None
     recommendation_model: str = "gpt-4.1-mini"
-    _sent_response_keys: set[str] = field(default_factory=set, init=False, repr=False)
     _approval_threads: dict[tuple[UUID, UUID], str] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -1147,6 +1147,15 @@ class ApplicationCoordinator:
                 .scalars()
                 .all()
             )
+            deliveries = await repo.session.scalars(
+                select(OutboundDelivery)
+                .where(
+                    OutboundDelivery.tenant_id == tenant_id,
+                    OutboundDelivery.user_id == user_id,
+                )
+                .order_by(OutboundDelivery.created_at.desc(), OutboundDelivery.id.desc())
+                .limit(limit)
+            )
             # No raw conversation, extracted document text, model output, or recipient data.
             return {
                 "events": [
@@ -1158,7 +1167,17 @@ class ApplicationCoordinator:
                         "details": {k: v for k, v in row.details.items() if k in _TELEMETRY_FIELDS},
                     }
                     for row in rows
-                ]
+                ],
+                "deliveries": [
+                    {
+                        "id": str(row.id),
+                        "status": row.status,
+                        "attempts": row.attempts,
+                        "updated_at": row.updated_at.isoformat(),
+                        "error_code": row.last_error_code,
+                    }
+                    for row in deliveries
+                ],
             }
 
     async def learn_from_message(self, envelope):
@@ -1251,7 +1270,19 @@ class ApplicationCoordinator:
             and envelope.channel is Channel.WHATSAPP
             and text.startswith("Hi, I'm Vayca")
         ):
+            from .outbox import enqueue
+
             token = str(uuid4())
+            message = OutboundMessage(
+                tenant_id=envelope.tenant_id,
+                channel=envelope.channel,
+                recipient=envelope.sender,
+                text=(
+                    "Hi, I'm Vayca, your travel assistant. Set your home airport "
+                    "and reminder preference, then send your booking photos."
+                ),
+                metadata={"whatsapp_flow": {"id": self.onboarding_flow_id, "token": token}},
+            )
             async with self._unit_of_work() as uow:
                 conversation = await _repo(uow).find_conversation_by_thread(
                     envelope.tenant_id,
@@ -1262,27 +1293,29 @@ class ApplicationCoordinator:
                 )
                 if conversation is None or conversation.owner_user_id != envelope.user_id:
                     raise TenantScopeError("conversation is not owned by sender")
-                conversation.metadata_json = {
-                    **conversation.metadata_json,
-                    "onboarding_flow_token": token,
-                    "onboarding_flow_expires_at": (
-                        datetime.now(UTC) + timedelta(hours=24)
-                    ).isoformat(),
-                }
-            result = await self.channel_registry.send(
+                await uow.session.refresh(conversation, with_for_update=True)
+                _, inserted = await enqueue(
+                    uow.repo,
+                    "whatsapp",
+                    message,
+                    key=f"onboarding:{envelope.external_message_id}",
+                    user_id=envelope.user_id,
+                )
+                if inserted:
+                    conversation.metadata_json = {
+                        **conversation.metadata_json,
+                        "onboarding_flow_token": token,
+                        "onboarding_flow_expires_at": (
+                            datetime.now(UTC) + timedelta(hours=24)
+                        ).isoformat(),
+                    }
+            # Reuse the committed intent; replay must not replace or reactivate its Flow token.
+            return await self.send_outbound(
                 "whatsapp",
-                OutboundMessage(
-                    tenant_id=envelope.tenant_id,
-                    channel=envelope.channel,
-                    recipient=envelope.sender,
-                    text=(
-                        "Hi, I'm Vayca, your travel assistant. Set your home airport "
-                        "and reminder preference, then send your booking photos."
-                    ),
-                    metadata={"whatsapp_flow": {"id": self.onboarding_flow_id, "token": token}},
-                ),
+                message,
+                key=f"onboarding:{envelope.external_message_id}",
+                user_id=envelope.user_id,
             )
-            return "provider_accepted" if result.accepted else "provider_rejected"
         payload = dict(envelope.metadata or {})
         payload.setdefault("sender", envelope.sender)
         payload.setdefault("channel", envelope.channel.value)
@@ -1301,6 +1334,7 @@ class ApplicationCoordinator:
             {
                 "request_id": str(payload.get("request_id") or envelope.external_message_id),
                 "tenant_id": str(envelope.tenant_id),
+                "user_id": str(envelope.user_id) if envelope.user_id else "",
                 "payload": payload,
             },
             text,
@@ -2197,8 +2231,8 @@ class ApplicationCoordinator:
         cta: dict[str, str] | None = None,
     ) -> str:
         request_key = str(state.get("request_id") or "")
-        if not request_key or request_key in self._sent_response_keys:
-            return "duplicate"
+        if not request_key:
+            return "not_sent"
         payload = state.get("payload")
         values = payload if isinstance(payload, Mapping) else {}
         recipient = values.get("recipient") or values.get("sender")
@@ -2230,11 +2264,26 @@ class ApplicationCoordinator:
                 **({"whatsapp_cta": cta} if cta else {}),
             },
         )
-        result = await self.channel_registry.send(adapter_name, message)
-        if not result.accepted:
-            return "provider_rejected"
-        self._sent_response_keys.add(request_key)
-        return "console_accepted" if adapter_name == "console" else "provider_accepted"
+        return await self.send_outbound(
+            adapter_name,
+            message,
+            key=f"response:{request_key}",
+            user_id=_maybe_uuid(state.get("user_id")),
+        )
+
+    async def send_outbound(self, provider, message, *, key, user_id=None) -> str:
+        from .outbox import dispatch, enqueue
+
+        async with self._unit_of_work() as uow:
+            delivery, _ = await enqueue(uow.repo, provider, message, key=key, user_id=user_id)
+        outcome = await dispatch(
+            self.session_factory, self.channel_registry, message.tenant_id, delivery.id
+        )
+        if outcome in {"accepted", "delivered", "read"}:
+            return "console_accepted" if provider == "console" else "provider_accepted"
+        return {"failed": "provider_rejected", "pending": "queued", "retry": "queued"}.get(
+            outcome, outcome
+        )
 
     def _unit_of_work(self) -> UnitOfWork:
         """Use the API-provided UoW factory when one is available."""

@@ -515,6 +515,34 @@ class TravelPolicy(UUIDMixin, TenantMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
+class OutboundDelivery(UUIDMixin, TenantMixin, Base):
+    __tablename__ = "outbound_deliveries"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "provider", "dedupe_key"),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"], ["users.tenant_id", "users.id"], ondelete="RESTRICT"
+        ),
+        CheckConstraint(
+            "status IN ('pending','sending','retry','accepted','delivered','read',"
+            "'failed','unknown','expired')"
+        ),
+        Index("ix_outbound_deliveries_due", "tenant_id", "status", "available_at"),
+    )
+
+    user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    message: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_token: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    external_message_id: Mapped[str | None] = mapped_column(String(300), index=True)
+    last_error_code: Mapped[str | None] = mapped_column(String(100))
+
+
 class WebhookEvent(UUIDMixin, TenantMixin, Base):
     __tablename__ = "webhook_events"
     __table_args__ = (

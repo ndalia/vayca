@@ -1,0 +1,225 @@
+"""Postgres reply intents, bounded safe retries, and explicit uncertain delivery."""
+
+import asyncio
+import hashlib
+import json
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import httpx
+from sqlalchemy import and_, or_, select, text
+
+from vayca_agent.db.models import OutboundDelivery, WebhookEvent
+from vayca_agent.db.session import UnitOfWork
+from vayca_agent.domain.enums import EventProcessingStatus
+from vayca_agent.domain.messages import OutboundMessage
+
+MAX_ATTEMPTS = 5
+
+
+async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, user_id=None):
+    """Use the caller's transaction when a reply accompanies a canonical mutation."""
+    if not key:
+        raise ValueError("delivery requires a stable source key")
+    dedupe = hashlib.sha256(
+        json.dumps([str(user_id), message.channel.value, message.recipient, key]).encode()
+    ).hexdigest()
+    now = datetime.now(UTC)
+    return await repo._insert_idempotent(
+        OutboundDelivery,
+        {
+            "id": uuid4(),
+            "tenant_id": message.tenant_id,
+            "user_id": user_id,
+            "provider": provider,
+            "dedupe_key": dedupe,
+            "message": message.model_dump(mode="json"),
+            "status": "pending",
+            "attempts": 0,
+            "available_at": now,
+            "expires_at": now + timedelta(hours=23),
+        },
+        ("tenant_id", "provider", "dedupe_key"),
+    )
+
+
+async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str:
+    """Lease before sending; a lost/expired sending lease is uncertain, never retried."""
+    claim = uuid4()
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.scalar(
+            select(OutboundDelivery)
+            .where(OutboundDelivery.tenant_id == tenant_id, OutboundDelivery.id == delivery_id)
+            .with_for_update()
+        )
+        if row is None:
+            return "not_found"
+        now = datetime.now(UTC)
+        if row.status == "sending":
+            if row.lease_expires_at <= now:
+                row.status, row.last_error_code = "unknown", "WORKER_LOST_DURING_SEND"
+            return row.status
+        if row.status not in {"pending", "retry"}:
+            return row.status
+        if row.expires_at <= now:
+            row.status, row.last_error_code = "expired", "REPLY_EXPIRED"
+            return row.status
+        if row.available_at > now:
+            return row.status
+        row.status = "sending"
+        row.attempts += 1
+        row.claim_token = claim
+        row.lease_expires_at = now + timedelta(seconds=60)
+        raw_message, provider = row.message, row.provider
+    # No database transaction is held over network I/O.
+    external_id, error = None, None
+    send_started = False
+    try:
+        message = OutboundMessage.model_validate(raw_message)
+        if message.tenant_id != tenant_id:
+            raise ValueError("outbox tenant mismatch")
+        message = message.model_copy(
+            update={
+                "metadata": {
+                    **message.metadata,
+                    "idempotency_key": f"delivery:{delivery_id}",
+                }
+            }
+        )
+        registry.require(provider)
+        send_started = True
+        async with asyncio.timeout(30):
+            result = await registry.send(provider, message)
+        outcome = "accepted" if result.accepted else "failed"
+        external_id = result.external_message_id
+        error = None if result.accepted else "PROVIDER_REJECTED"
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        outcome, error = "retry", "CONNECT_FAILED"
+    except httpx.HTTPStatusError as exc:
+        code = exc.response.status_code
+        outcome = (
+            "retry" if code == 429 else "failed" if 400 <= code < 500 and code != 408 else "unknown"
+        )
+        error = f"HTTP_{code}"
+    except (ValueError, KeyError):
+        outcome, error = (
+            ("unknown", "SEND_OUTCOME_UNKNOWN")
+            if send_started
+            else ("failed", "INVALID_DELIVERY_CONFIGURATION")
+        )
+    except Exception:
+        # Includes read/write timeouts: acceptance cannot be disproved after bytes were sent.
+        outcome, error = "unknown", "SEND_OUTCOME_UNKNOWN"
+    async with UnitOfWork(factory) as uow:
+        if provider == "whatsapp" and external_id:
+            await _status_lock(uow.session, tenant_id, external_id)
+        row = await uow.session.scalar(
+            select(OutboundDelivery)
+            .where(OutboundDelivery.tenant_id == tenant_id, OutboundDelivery.id == delivery_id)
+            .with_for_update()
+        )
+        if row.claim_token != claim or row.status not in {"sending", "unknown"}:
+            return row.status
+        row.status = "failed" if outcome == "retry" and row.attempts >= MAX_ATTEMPTS else outcome
+        row.last_error_code = (
+            "RETRY_EXHAUSTED" if row.status == "failed" and outcome == "retry" else error
+        )
+        row.external_message_id = external_id
+        row.lease_expires_at = None
+        row.available_at = datetime.now(UTC) + timedelta(seconds=min(300, 2**row.attempts))
+        if provider == "whatsapp" and external_id:
+            prefix = _status_key(external_id, message.recipient.removeprefix("+"))
+            observations = await uow.session.scalars(
+                select(WebhookEvent).where(
+                    WebhookEvent.tenant_id == tenant_id,
+                    WebhookEvent.provider == "whatsapp-status",
+                    WebhookEvent.webhook_id.in_(
+                        f"{prefix}:{s}" for s in ("sent", "delivered", "read", "failed")
+                    ),
+                )
+            )
+            for observation in observations:
+                _apply_status(row, observation.payload["status"])
+        return row.status
+
+
+async def drain_once(factory, registry, tenant_id: UUID, limit: int = 50) -> dict[str, int]:
+    if not 1 <= limit <= 100:
+        raise ValueError("outbox limit must be 1–100")
+    async with UnitOfWork(factory) as uow:
+        ids = list(
+            await uow.session.scalars(
+                select(OutboundDelivery.id)
+                .where(
+                    OutboundDelivery.tenant_id == tenant_id,
+                    or_(
+                        OutboundDelivery.status.in_(("pending", "retry")),
+                        and_(
+                            OutboundDelivery.status == "sending",
+                            OutboundDelivery.lease_expires_at <= datetime.now(UTC),
+                        ),
+                    ),
+                    OutboundDelivery.available_at <= datetime.now(UTC),
+                )
+                .order_by(OutboundDelivery.created_at)
+                .limit(limit)
+            )
+        )
+    counts: dict[str, int] = {}
+    for delivery_id in ids:
+        outcome = await dispatch(factory, registry, tenant_id, delivery_id)
+        counts[outcome] = counts.get(outcome, 0) + 1
+    return counts
+
+
+async def record_whatsapp_status(
+    factory, tenant_id: UUID, provider_message_id: str, recipient: str, status: str
+) -> bool:
+    """Caller verifies Meta signature and receiver; old status events cannot regress success."""
+    if status not in {"sent", "delivered", "read", "failed"}:
+        return False
+    async with UnitOfWork(factory) as uow:
+        await _status_lock(uow.session, tenant_id, provider_message_id)
+        receipt, _ = await uow.repo.record_webhook_event(
+            tenant_id,
+            provider="whatsapp-status",
+            webhook_id=f"{_status_key(provider_message_id, recipient)}:{status}",
+            event_type="delivery_status",
+            payload={"message_id": provider_message_id, "recipient": recipient, "status": status},
+        )
+        receipt.processing_status = EventProcessingStatus.PROCESSED
+        receipt.processed_at = datetime.now(UTC)
+        rows = list(
+            await uow.session.scalars(
+                select(OutboundDelivery)
+                .where(
+                    OutboundDelivery.tenant_id == tenant_id,
+                    OutboundDelivery.provider == "whatsapp",
+                    OutboundDelivery.external_message_id == provider_message_id,
+                )
+                .with_for_update()
+            )
+        )
+        if len(rows) != 1 or rows[0].message.get("recipient", "").removeprefix("+") != recipient:
+            return False
+        _apply_status(rows[0], status)
+        return True
+
+
+def _status_key(message_id: str, recipient: str) -> str:
+    return hashlib.sha256(f"{message_id}:{recipient}".encode()).hexdigest()
+
+
+async def _status_lock(session, tenant_id, message_id):
+    key = int.from_bytes(
+        hashlib.sha256(f"status:{tenant_id}:{message_id}".encode()).digest()[:8], signed=True
+    )
+    await session.execute(text("SELECT pg_advisory_xact_lock(:key)"), {"key": key})
+
+
+def _apply_status(row, status):
+    desired = "accepted" if status == "sent" else status
+    rank = {"accepted": 0, "failed": 1, "delivered": 2, "read": 3}
+    if rank[desired] > rank.get(row.status, -1):
+        row.status = desired
+        row.last_error_code = "PROVIDER_DELIVERY_FAILED" if desired == "failed" else None

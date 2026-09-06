@@ -5,12 +5,9 @@ from datetime import UTC, date, datetime
 from types import SimpleNamespace
 from uuid import uuid4
 
-import httpx
 import pytest
 from langgraph.checkpoint.memory import MemorySaver
 
-from vayca_agent.channels.registry import ChannelRegistry
-from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
 from vayca_agent.domain.enums import Channel, TripItemKind
 from vayca_agent.domain.events import ExternalEvent
 from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment
@@ -18,7 +15,6 @@ from vayca_agent.domain.providers import FlightObservation, WeatherForecast
 from vayca_agent.graph import GraphDependencies, build_graph
 from vayca_agent.providers.errors import ProviderError
 from vayca_agent.services import runtime as runtime_module
-from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.reservation_extractor import ReservationExtraction
 from vayca_agent.services.runtime import (
     Runtime,
@@ -277,47 +273,6 @@ def test_message_input_preserves_inbound_sender_for_graph_replies() -> None:
     state = _message_input(envelope, SimpleNamespace(id=uuid4()), thread_id="whatsapp-thread")
 
     assert state["payload"]["recipient"] == "15555550123"
-
-
-@pytest.mark.asyncio
-async def test_whatsapp_graph_reply_reaches_meta_transport() -> None:
-    requests = []
-
-    def send(request):
-        requests.append(request)
-        return httpx.Response(200, json={"messages": [{"id": "reply-1"}]})
-
-    async with httpx.AsyncClient(transport=httpx.MockTransport(send)) as client:
-        adapter = WhatsAppChannelAdapter(
-            access_token="test",
-            phone_number_id="phone-1",
-            app_secret="test",
-            verify_token="test",
-            client=client,
-        )
-        coordinator = ApplicationCoordinator(
-            lambda: None, channel_registry=ChannelRegistry({"whatsapp": adapter})
-        )
-        graph = build_graph(
-            MemorySaver(), dependencies=GraphDependencies(respond=coordinator.respond)
-        )
-        envelope = _envelope(uuid4()).model_copy(
-            update={
-                "channel": Channel.WHATSAPP,
-                "provider": "whatsapp",
-                "text": "Test",
-                "sender": "15555550123",
-                "metadata": {"channel_adapter": "whatsapp"},
-            }
-        )
-        await graph.ainvoke(
-            _message_input(envelope, SimpleNamespace(id=uuid4()), thread_id="test-thread"),
-            config={"configurable": {"thread_id": "test-thread"}},
-        )
-        assert len(requests) == 1
-        import json
-
-        assert json.loads(requests[0].content)["to"] == envelope.sender
 
 
 @pytest.mark.asyncio

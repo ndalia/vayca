@@ -30,6 +30,39 @@ class WhatsAppWebhookAuthError(ValueError):
     """Raised when Meta webhook verification fails."""
 
 
+def normalize_whatsapp_statuses(payload, expected_phone_number_id: str):
+    """Read status notifications only for the configured receiving business number."""
+    entries = payload.get("entry")
+    for entry in entries if isinstance(entries, list) else []:
+        if not isinstance(entry, Mapping):
+            continue
+        changes = entry.get("changes")
+        for change in changes if isinstance(changes, list) else []:
+            if not isinstance(change, Mapping) or change.get("field") != "messages":
+                continue
+            value = change.get("value")
+            if not isinstance(value, Mapping):
+                continue
+            metadata = value.get("metadata")
+            if (
+                not isinstance(metadata, Mapping)
+                or metadata.get("phone_number_id") != expected_phone_number_id
+            ):
+                continue
+            statuses = value.get("statuses")
+            for item in statuses if isinstance(statuses, list) else []:
+                if (
+                    isinstance(item, Mapping)
+                    and isinstance(item.get("id"), str)
+                    and 1 <= len(item["id"]) <= 300
+                    and isinstance(item.get("recipient_id"), str)
+                    and 1 <= len(item["recipient_id"]) <= 500
+                    and isinstance(item.get("status"), str)
+                    and item["status"] in {"sent", "delivered", "read", "failed"}
+                ):
+                    yield item["id"], item["recipient_id"], item["status"]
+
+
 @dataclass(frozen=True, slots=True)
 class DownloadedAttachment:
     content: bytes

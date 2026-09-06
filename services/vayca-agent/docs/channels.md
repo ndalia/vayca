@@ -50,10 +50,12 @@ Existing foreign or ownerless bindings, and ambiguous legacy `+` aliases, are
 refused. Sending an ordinary message first creates a dedicated WhatsApp account;
 linking that number to another existing account then requires a separately
 reviewed transfer workflow. This endpoint does not merge accounts or move trips.
-Successful redemption and its receipt commit atomically. Reply sends happen
-after commit and report provider acceptance, not delivery. Until task 3 adds the
-durable outbox, a crash after commit may lose the confirmation reply; do not
-enable user-facing linking before that release gate is met.
+Successful redemption, its receipt and its confirmation outbox intent commit
+atomically. A tenant-scoped delivery worker can recover the confirmation after
+restart and retry proven connection failures. Provider acceptance remains
+distinct from delivery/read callbacks. Ambiguous timeouts are not automatically
+resent. Migration `0005`, worker rollout and remaining task 3 reliability gates
+must be approved/verified before enabling user-facing linking.
 
 `POST /webhooks/resend` verifies the exact raw body with Svix headers through
 Resend's verifier and requires `svix-id`. Both routes normalize an envelope,

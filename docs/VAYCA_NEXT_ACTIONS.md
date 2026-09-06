@@ -11,7 +11,7 @@
 
 ## 2. Bind identities, checkpoints and attachments to their owner
 
-- **Status (2026-09-06):** isolation containment and authenticated phone-bound linking source implemented and regression-tested. Migrations `0003_conversation_owner_scope` and `0004_channel_link_challenges` are tested on the disposable database but not applied to live trip data. User-facing linking still needs task 3's durable reply outbox and authenticated client-gateway integration; legacy binding review and native-device verification remain open. No automatic account relinking is allowed. See [isolation verification](VAYCA_IDENTITY_VERIFICATION.md).
+- **Status (2026-09-06):** isolation containment and authenticated phone-bound linking source implemented and regression-tested. Migrations `0003_conversation_owner_scope` and `0004_channel_link_challenges` are tested on the disposable database but not applied to live trip data. User-facing linking still needs the remaining delivery-reconciliation/rollout gates and authenticated client-gateway integration; legacy binding review and native-device verification remain open. No automatic account relinking is allowed. See [isolation verification](VAYCA_IDENTITY_VERIFICATION.md).
 - **Priority:** P0
 - **Goal:** isolate WhatsApp users and all retained agent/media state.
 - **Why:** S2–S4 permit bootstrap takeover or cross-scope state/object use.
@@ -22,6 +22,7 @@
 
 ## 3. Make ingestion and replies restart-safe
 
+- **Status (2026-09-06):** Postgres reply outbox, tenant-scoped delivery worker, bounded safe retries, signed status reconciliation and owner-scoped delivery telemetry implemented and tested locally. Linking and onboarding intents are atomic with their mutations. Durable inbound/batch processing, trip/plan mutation/intent atomicity, private media recovery and ambiguous acceptance reconciliation remain open. Migration `0005` and worker rollout are not applied. See [delivery verification](VAYCA_DELIVERY_VERIFICATION.md).
 - **Priority:** P0
 - **Goal:** every accepted message/batch reaches a visible outcome, once.
 - **Why:** current durable receipt dedupe skips unfinished work; attachment reply timers are in memory.

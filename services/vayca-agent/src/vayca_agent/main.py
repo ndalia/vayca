@@ -739,6 +739,22 @@ def create_app(
             ) from exc
         payload = await _read_json(request)
         scope = _whatsapp_scope(request, active.settings)
+        from vayca_agent.channels.whatsapp import normalize_whatsapp_statuses
+
+        status_updates = 0
+        if callable(getattr(active.coordinator, "record_whatsapp_status", None)):
+            for message_id, recipient, delivery_status in normalize_whatsapp_statuses(
+                payload, adapter.phone_number_id
+            ):
+                await _call(
+                    active,
+                    "record_whatsapp_status",
+                    scope.tenant_id,
+                    message_id,
+                    recipient,
+                    delivery_status,
+                )
+                status_updates += 1
         envelopes = adapter.normalize_inbound(
             payload,
             tenant_id=scope.tenant_id,
@@ -760,7 +776,8 @@ def create_app(
             {
                 "accepted": True,
                 "processed": len(results),
-                "ignored": not results,
+                "status_updates": status_updates,
+                "ignored": not results and not status_updates,
                 "results": results,
             }
         )

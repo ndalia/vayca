@@ -2,7 +2,7 @@
 
 ## Status
 
-Task 2 containment and authenticated account-linking source are implemented. Full task/release closure remains **blocked** under the Fix Finding skill: real-data migration/binding review needs approval, user-facing linking needs task 3's durable reply delivery and an authenticated client gateway, and native verification needs Xcode license acceptance. Tasks 3–8 remain roadmap work. This is not a production-security certification.
+Task 2 containment and authenticated account-linking source are implemented. Full task/release closure remains **blocked** under the Fix Finding skill: real-data migration/binding review needs approval, user-facing linking needs the remaining delivery-reconciliation/rollout gates and an authenticated client gateway, and native verification needs Xcode license acceptance. Tasks 3–8 remain roadmap work. This is not a production-security certification.
 
 ## Boundaries changed
 
@@ -83,3 +83,12 @@ APP_ENV=test TEST_DATABASE_URL=postgresql+asyncpg://neha@127.0.0.1:5432/vayca_in
   currently deduplicated without resending the confirmation. This is explicitly
   a release blocker assigned to task 3, not a claim of end-to-end completion.
   The security slice remains **blocked for release**, not certified fixed.
+
+### Follow-up: durable confirmation intent
+
+The task 3 outbox slice now commits the confirmation intent with redemption and
+recovers it across a stop-before-send or proven connection failure. The original
+lost-confirmation path has an executable regression. See
+[delivery verification](VAYCA_DELIVERY_VERIFICATION.md) for current evidence and
+remaining ambiguous-acceptance, inbound/batch and rollout gates. The prior
+115-test result above is historical; the combined suite currently has 119 tests.

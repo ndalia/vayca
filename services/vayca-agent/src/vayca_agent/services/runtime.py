@@ -19,7 +19,7 @@ from langgraph.types import Command
 from vayca_agent.channels.registry import ChannelRegistry, build_channel_registry
 from vayca_agent.domain.enums import Channel, TripItemKind
 from vayca_agent.domain.events import ExternalEvent
-from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
+from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.domain.providers import FlightObservation, WeatherForecast
 from vayca_agent.graph import build_graph, thread_config
 from vayca_agent.graph.builder import scoped_thread_id
@@ -79,6 +79,13 @@ class Runtime:
         from .channel_linking import issue_challenge
 
         return await issue_challenge(self.coordinator, tenant_id, user_id, expected_phone)
+
+    async def record_whatsapp_status(self, tenant_id, message_id, recipient, status):
+        from .outbox import record_whatsapp_status
+
+        return await record_whatsapp_status(
+            self.coordinator.session_factory, tenant_id, message_id, recipient, status
+        )
 
     async def get_latest_trip(self, tenant_id: UUID, user_id: UUID) -> Mapping[str, object] | None:
         getter = getattr(self.coordinator, "get_latest_trip", None)
@@ -203,18 +210,14 @@ class Runtime:
             and is_link_command(envelope.text)
         ):
             result = await redeem_challenge(self.coordinator, envelope, webhook_id)
-            if result.get("response_text"):
-                delivery = await self.channel_registry.send(
-                    "whatsapp",
-                    OutboundMessage(
-                        tenant_id=envelope.tenant_id,
-                        channel=Channel.WHATSAPP,
-                        recipient=envelope.sender,
-                        text=result["response_text"],
-                    ),
-                )
-                result["delivery_status"] = (
-                    "provider_accepted" if delivery.accepted else "provider_rejected"
+            if result.get("delivery_id"):
+                from .outbox import dispatch
+
+                result["delivery_status"] = await dispatch(
+                    self.coordinator.session_factory,
+                    self.channel_registry,
+                    envelope.tenant_id,
+                    UUID(result["delivery_id"]),
                 )
             return result
         payload = redact_link_codes(dict(payload))

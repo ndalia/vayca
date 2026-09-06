@@ -20,7 +20,13 @@ from vayca_agent.api.dependencies import AppContainer
 from vayca_agent.channels.registry import ChannelRegistry
 from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
 from vayca_agent.config import Settings
-from vayca_agent.db.models import ChannelIdentity, ChannelLinkChallenge, Message, WebhookEvent
+from vayca_agent.db.models import (
+    ChannelIdentity,
+    ChannelLinkChallenge,
+    Message,
+    OutboundDelivery,
+    WebhookEvent,
+)
 from vayca_agent.db.repositories import NotFoundError, Repository
 from vayca_agent.db.session import create_session_factory
 from vayca_agent.domain.enums import Channel
@@ -157,7 +163,13 @@ async def test_link_signed_http_and_private_auth(engine):  # noqa: F811
         app_secret="app-secret",
         verify_token="verify",
     )
-    adapter.send = AsyncMock(return_value=SendResult(accepted=True, channel=Channel.WHATSAPP))
+    adapter.send = AsyncMock(
+        return_value=SendResult(
+            accepted=True,
+            channel=Channel.WHATSAPP,
+            external_message_id="linked-reply-1",
+        )
+    )
     registry = ChannelRegistry({"whatsapp": adapter})
     runtime = Runtime(ApplicationCoordinator(factory, channel_registry=registry), graph=None)
     settings = Settings(
@@ -232,6 +244,42 @@ async def test_link_signed_http_and_private_auth(engine):  # noqa: F811
             )
             assert response.status_code == 200
         assert adapter.send.await_count == 1
+        callback = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "metadata": {"phone_number_id": "wrong-phone"},
+                                "statuses": [
+                                    {
+                                        "id": "linked-reply-1",
+                                        "recipient_id": "15550000001",
+                                        "status": "delivered",
+                                    }
+                                ],
+                            },
+                        }
+                    ]
+                }
+            ]
+        }
+        for valid_receiver in (False, True):
+            if valid_receiver:
+                callback["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = (
+                    "phone-1"
+                )
+            raw_status = json.dumps(callback).encode()
+            assert (await client.post("/webhooks/whatsapp", content=raw_status)).status_code == 401
+            signature = "sha256=" + hmac.new(b"app-secret", raw_status, hashlib.sha256).hexdigest()
+            status_response = await client.post(
+                "/webhooks/whatsapp", content=raw_status, headers={"X-Hub-Signature-256": signature}
+            )
+            assert status_response.json()["status_updates"] == int(valid_receiver)
+            async with factory() as session:
+                delivery = await session.scalar(select(OutboundDelivery))
+                assert delivery.status == ("delivered" if valid_receiver else "accepted")
         resolved = await runtime.resolve_whatsapp_sender(envelope(tenant, "hello"))
         assert resolved.user_id == owner
         for missing_key in (None, "", "   "):
