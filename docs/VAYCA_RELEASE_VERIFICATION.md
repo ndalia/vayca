@@ -66,7 +66,42 @@ cases for redacted startup errors before resource creation, both real environmen
 missing/blank channel credentials, supported DSN aliases, fixture compatibility and
 deployment rejection before any cloud command. Existing dummy-secret loader tests
 now check gateway-key mount coverage and its absence from monitor scope. Full Python
-lint/format and changed-file formatting pass. Readiness itself is not yet fixed.
+lint/format and changed-file formatting pass. Readiness was addressed in the following slice.
+
+### Dependency readiness follow-up
+
+`/health` remains dependency-free liveness. `/ready` now returns HTTP 503 unless
+the database/current inbox-outbox columns can be read, a fresh temporary file can
+be written/fsynced/read in the configured private-storage directory, and required
+tenant/worker pairs have completed a poll within 120 seconds. Probe branches have
+two-second deadlines; responses expose only component status, never SQL errors,
+storage paths, tenant IDs or credentials. Missing configuration/schema fails closed.
+
+Worker requirements include inbox/delivery for configured WhatsApp and stored
+channel identities, pending/running inbox jobs, pending/retry/sending deliveries,
+and monitor coverage for active subscriptions. An empty, unconfigured installation
+has no worker requirement. One tenant or role cannot satisfy another's requirement.
+The database clock timestamps completed polls; stale and future timestamps fail.
+Both reply-worker entrypoints and the monitor write completion only after a poll
+returns, including an empty poll. This proves poll progress, not provider availability
+or successful message delivery. Slow batches or custom polling intervals exceeding
+120 seconds intentionally make readiness unhealthy until a poll completes.
+
+Migration `0009_worker_heartbeats` adds only operational tenant/role timestamps.
+Its upgrade/downgrade was exercised against disposable test tables, not live data.
+Local tests cover the real readiness query, missing/stale/future/other-tenant
+heartbeats, monitor wiring, schema absence, successful and failed worker-entrypoint
+polls with fake drains, storage preservation, redaction, liveness independence and
+probe timeouts. No provider/model or recipient call was made by these tests.
+The full disposable-Postgres suite passes 303 tests (two existing deprecation
+warnings); all Python lint/format checks, including the new migration, pass.
+
+Before an authorized rollout: apply pending migrations, provision inbox/delivery
+workers for each served tenant and monitor workers for subscribed tenants, then
+verify probes against the actual processes. Current GKE manifests do not yet deploy
+the inbox/delivery worker. Do not roll the API alone and expect a green probe.
+Local writable storage is not proof of shared/persistent media, restrictive filesystem
+permissions, backups or recovery. Those remain separate release gates.
 
 The workflow and manifests are local source changes only. GitHub execution and
 branch protection are not verified; an authorized maintainer must require the
@@ -74,7 +109,7 @@ branch protection are not verified; an authorized maintainer must require the
 The existing Expo doctor step remains advisory; native device QA remains open.
 
 Cloud deployment, image build/startup smoke, real-user provider validation,
-complete process-secret coverage, DB/worker/storage readiness, identifier-only
+complete process-secret coverage, live DB/worker/storage readiness, identifier-only
 telemetry checks, backup/restore, media durability, and unknown-delivery
 reconciliation remain open. The source changes do not authorize applying the
 unapplied migrations, restarting live services, or sending to recipients.

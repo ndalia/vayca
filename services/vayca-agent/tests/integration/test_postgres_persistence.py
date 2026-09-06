@@ -49,6 +49,98 @@ async def engine() -> AsyncEngine:
 
 
 @pytest.mark.asyncio
+async def test_worker_readiness_is_tenant_scoped_fresh_and_schema_bound(engine):
+    from datetime import timedelta
+
+    from sqlalchemy import delete, func, text, update
+
+    from vayca_agent.db.models import MonitoringSubscription, WorkerHeartbeat
+    from vayca_agent.services.readiness import _database_probe, record_poll
+
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        first = await repo.create_tenant("ready-first", "First")
+        second = await repo.create_tenant("ready-second", "Second")
+        await session.commit()
+
+    assert await _database_probe(factory, None)  # No configured channel or active work.
+    assert not await _database_probe(factory, first.id)
+    for role in ("inbox", "delivery"):
+        await record_poll(factory, first.id, role)
+    assert await _database_probe(factory, first.id)
+    assert not await _database_probe(factory, second.id)
+    await record_poll(factory, first.id, "inbox")  # Idempotent same-role poll.
+
+    for offset in (timedelta(minutes=-3), timedelta(minutes=3)):
+        async with factory() as session, session.begin():
+            await session.execute(
+                update(WorkerHeartbeat)
+                .where(
+                    WorkerHeartbeat.tenant_id == first.id,
+                    WorkerHeartbeat.role == "inbox",
+                )
+                .values(completed_at=func.clock_timestamp() + offset)
+            )
+        assert not await _database_probe(factory, first.id)
+    await record_poll(factory, first.id, "inbox")
+
+    async with factory() as session, session.begin():
+        session.add(
+            MonitoringSubscription(
+                tenant_id=second.id, provider="fake", subject="test", status="active"
+            )
+        )
+    await record_poll(factory, first.id, "monitor")
+    assert not await _database_probe(factory, first.id)
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    async with factory() as session, session.begin():
+        await session.execute(
+            update(MonitoringSubscription).values(
+                next_check_at=func.clock_timestamp() + timedelta(hours=1)
+            )
+        )
+    assert await MonitorWorker(factory, ProviderRegistry()).poll_once(second.id) == []
+    assert await _database_probe(factory, first.id)
+    async with factory() as session, session.begin():
+        await session.execute(delete(WorkerHeartbeat).where(WorkerHeartbeat.tenant_id == second.id))
+    assert not await _database_probe(factory, first.id)
+
+    # Apply only the new migration against disposable tables and verify both directions.
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    path = Path(__file__).parents[2] / "migrations/versions/0009_worker_heartbeats.py"
+    spec = importlib.util.spec_from_file_location("heartbeat_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    def migrate(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            migration.downgrade()
+            migration.upgrade()
+
+    async with engine.begin() as connection:
+        await connection.run_sync(migrate)
+    assert not await _database_probe(factory, first.id)
+    async with engine.begin() as connection:
+        await connection.execute(text("ALTER TABLE worker_heartbeats RENAME TO hidden_heartbeats"))
+    try:
+        with pytest.raises(Exception):
+            await _database_probe(factory, first.id)
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(
+                text("ALTER TABLE hidden_heartbeats RENAME TO worker_heartbeats")
+            )
+
+
+@pytest.mark.asyncio
 async def test_named_itinerary_overrides_active_trip(engine):
     from types import SimpleNamespace as NS
 

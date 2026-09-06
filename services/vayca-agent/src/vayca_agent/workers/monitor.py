@@ -19,6 +19,7 @@ from vayca_agent.db.repositories import Repository
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.domain.providers import FlightObservation
 from vayca_agent.providers.registry import ProviderRegistry
+from vayca_agent.services.readiness import record_poll
 
 MonitorCallback = Callable[["MonitorChange"], Awaitable[None] | None]
 
@@ -125,6 +126,7 @@ class MonitorWorker:
                 callback_result = self.on_change(change)
                 if inspect.isawaitable(callback_result):
                     await callback_result
+        await record_poll(self.session_factory, tenant_id, "monitor")
         return changes
 
     async def poll_subscription(

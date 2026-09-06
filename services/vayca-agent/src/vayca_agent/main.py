@@ -472,13 +472,19 @@ def create_app(
         }
 
     @app.get("/ready", tags=["system"])
-    async def ready() -> Mapping[str, str]:
-        """Lightweight readiness probe; dependency checks stay out of liveness."""
+    async def ready(active: AppContainer = Depends(get_container)) -> JSONResponse:
+        from vayca_agent.services.readiness import check_readiness
 
-        return {
-            "status": "ready",
-            "service": str(getattr(settings, "app_name", "vayca-agent")),
-        }
+        checks = await check_readiness(active)
+        healthy = all(value == "ok" for value in checks.values())
+        return JSONResponse(
+            {
+                "status": "ready" if healthy else "not_ready",
+                "service": str(getattr(settings, "app_name", "vayca-agent")),
+                "checks": checks,
+            },
+            status_code=200 if healthy else 503,
+        )
 
     @app.post("/v1/channel-links/whatsapp", tags=["agent"])
     async def create_whatsapp_link(

@@ -8,6 +8,7 @@ from vayca_agent.config import get_settings
 from vayca_agent.main import _default_container
 from vayca_agent.services.inbox import drain_once
 from vayca_agent.services.outbox import drain_once as drain_replies
+from vayca_agent.services.readiness import record_poll
 
 
 async def run(tenant_id: UUID, once: bool):
@@ -15,9 +16,11 @@ async def run(tenant_id: UUID, once: bool):
     try:
         while True:
             counts = await drain_once(container.coordinator, tenant_id)
+            await record_poll(container.session_factory, tenant_id, "inbox")
             replies = await drain_replies(
                 container.session_factory, container.channel_registry, tenant_id
             )
+            await record_poll(container.session_factory, tenant_id, "delivery")
             if counts or replies:
                 print(
                     f"inbox_poll tenant_id={tenant_id} work={counts} delivery={replies}", flush=True

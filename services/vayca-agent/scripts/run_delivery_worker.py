@@ -8,6 +8,7 @@ from vayca_agent.channels.registry import build_channel_registry
 from vayca_agent.config import get_settings, validate_runtime_settings
 from vayca_agent.db.session import create_engine, create_session_factory
 from vayca_agent.services.outbox import drain_once
+from vayca_agent.services.readiness import record_poll
 
 
 async def run(tenant_id: UUID, once: bool):
@@ -18,6 +19,7 @@ async def run(tenant_id: UUID, once: bool):
     try:
         while True:
             counts = await drain_once(create_session_factory(engine), registry, tenant_id)
+            await record_poll(create_session_factory(engine), tenant_id, "delivery")
             if counts:
                 print(f"outbox_poll tenant_id={tenant_id} outcomes={counts}", flush=True)
             if once:

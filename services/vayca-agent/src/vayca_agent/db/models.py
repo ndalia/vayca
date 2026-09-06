@@ -112,6 +112,17 @@ class Tenant(UUIDMixin, Base):
     )
 
 
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeats"
+    __table_args__ = (CheckConstraint("role IN ('inbox','delivery','monitor')"),)
+
+    tenant_id: Mapped[UUID] = mapped_column(
+        PGUUID(as_uuid=True), ForeignKey("tenants.id", ondelete="CASCADE"), primary_key=True
+    )
+    role: Mapped[str] = mapped_column(String(16), primary_key=True)
+    completed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+
 class User(UUIDMixin, TenantMixin, Base):
     __tablename__ = "users"
     __table_args__ = (UniqueConstraint("tenant_id", "id", name="uq_users_tenant_id_id"),)
