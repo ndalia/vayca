@@ -70,6 +70,9 @@ async def business_state(factory, owner, peer):
         "clarify",
         "recommend",
         "trip_question",
+        "greeting",
+        "greeting_flow",
+        "greeting_private",
     ],
 )
 @pytest.mark.parametrize("fail_reply", [False, True])
@@ -83,10 +86,12 @@ async def test_conversation_command_commits_reply_or_rolls_back(
     sent, calls = [], []
     runtime = runtime_for(factory, sent)
     source = envelope(tenant, "").model_copy(update={"user_id": owner})
-    if command != "flow":
+    if command not in {"flow", "greeting", "greeting_flow"}:
         source = source.model_copy(
             update={"provider": "private-api", "channel": Channel.APP, "sender": str(owner)}
         )
+    if command in {"greeting_flow", "greeting_private"}:
+        runtime.coordinator.onboarding_flow_id = "test-flow-id"
     await runtime.coordinator.persist_message(source, thread_id=source.external_thread_id)
     choice_id = str(uuid4())
     async with UnitOfWork(factory) as uow:
@@ -155,6 +160,9 @@ async def test_conversation_command_commits_reply_or_rolls_back(
         "clarify": "Move lunch",
         "recommend": "What should I do?",
         "trip_question": "Add lunch with friends",
+        "greeting": "Hi Vayca",
+        "greeting_flow": "Hi Vayca",
+        "greeting_private": "Hi Vayca",
     }[command]
     metadata = {}
     if command.startswith("memory_"):
@@ -266,6 +274,19 @@ async def test_conversation_command_commits_reply_or_rolls_back(
         assert (await session.get(InboundWork, work_id)).stage == "reply_queued"
         delivery = await session.scalar(select(OutboundDelivery))
         assert delivery is not None and "interrupted" not in delivery.message["text"]
+        if command.startswith("greeting"):
+            assert "Hi, I'm Vayca" in delivery.message["text"]
+            if command == "greeting_flow":
+                flow = delivery.message["metadata"]["whatsapp_flow"]
+                assert flow["id"] == "test-flow-id"
+                assert flow["token"] == after["metadata"]["onboarding_flow_token"]
+                assert not after["metadata"].get("home_base_asked")
+                assert not after["metadata"].get("awaiting_home_base")
+            else:
+                assert "What's your home airport" in delivery.message["text"]
+                assert after["metadata"]["home_base_prompt_source"] == source.external_message_id
+                assert after["metadata"]["awaiting_home_base"]
+                assert "whatsapp_flow" not in delivery.message["metadata"]
         if command in {"plan", "learn"}:
             choices = delivery.message["metadata"]["whatsapp_choices"]
             pending = after["metadata"]["pending_plan" if command == "plan" else "pending_memory"]
@@ -291,4 +312,4 @@ async def test_conversation_command_commits_reply_or_rolls_back(
     assert len(calls) == (1 if command in {"plan", "learn", "clarify"} else 0)
     await outbox.drain_once(factory, restarted.channel_registry, tenant)
     await outbox.drain_once(factory, restarted.channel_registry, tenant)
-    assert len(sent) == (1 if command == "flow" else 0)
+    assert len(sent) == (1 if command in {"flow", "greeting", "greeting_flow"} else 0)

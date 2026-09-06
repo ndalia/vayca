@@ -1363,6 +1363,35 @@ class ApplicationCoordinator:
             duration_ms=int((monotonic() - started) * 1000),
         )
 
+    async def _queue_onboarding(self, repo, envelope, conversation):
+        from .outbox import enqueue
+
+        token = str(uuid4())
+        message = OutboundMessage(
+            tenant_id=envelope.tenant_id,
+            channel=envelope.channel,
+            recipient=envelope.sender,
+            text=(
+                "Hi, I'm Vayca, your travel assistant. Set your home airport "
+                "and reminder preference, then send your booking photos."
+            ),
+            metadata={"whatsapp_flow": {"id": self.onboarding_flow_id, "token": token}},
+        )
+        delivery, inserted = await enqueue(
+            repo,
+            "whatsapp",
+            message,
+            key=f"onboarding:{envelope.external_message_id}",
+            user_id=envelope.user_id,
+        )
+        if inserted:
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "onboarding_flow_token": token,
+                "onboarding_flow_expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            }
+        return OutboundMessage.model_validate(delivery.message)
+
     async def _send_message_text(self, envelope: Any, text: str) -> str:
         """Send a provider-neutral direct reply for attachment intake."""
 
@@ -1371,19 +1400,6 @@ class ApplicationCoordinator:
             and envelope.channel is Channel.WHATSAPP
             and text.startswith("Hi, I'm Vayca")
         ):
-            from .outbox import enqueue
-
-            token = str(uuid4())
-            message = OutboundMessage(
-                tenant_id=envelope.tenant_id,
-                channel=envelope.channel,
-                recipient=envelope.sender,
-                text=(
-                    "Hi, I'm Vayca, your travel assistant. Set your home airport "
-                    "and reminder preference, then send your booking photos."
-                ),
-                metadata={"whatsapp_flow": {"id": self.onboarding_flow_id, "token": token}},
-            )
             async with self._unit_of_work() as uow:
                 conversation = await _repo(uow).find_conversation_by_thread(
                     envelope.tenant_id,
@@ -1395,21 +1411,7 @@ class ApplicationCoordinator:
                 if conversation is None or conversation.owner_user_id != envelope.user_id:
                     raise TenantScopeError("conversation is not owned by sender")
                 await uow.session.refresh(conversation, with_for_update=True)
-                _, inserted = await enqueue(
-                    uow.repo,
-                    "whatsapp",
-                    message,
-                    key=f"onboarding:{envelope.external_message_id}",
-                    user_id=envelope.user_id,
-                )
-                if inserted:
-                    conversation.metadata_json = {
-                        **conversation.metadata_json,
-                        "onboarding_flow_token": token,
-                        "onboarding_flow_expires_at": (
-                            datetime.now(UTC) + timedelta(hours=24)
-                        ).isoformat(),
-                    }
+                message = await self._queue_onboarding(uow.repo, envelope, conversation)
             # Reuse the committed intent; replay must not replace or reactivate its Flow token.
             return await self.send_outbound(
                 "whatsapp",
@@ -1796,21 +1798,8 @@ class ApplicationCoordinator:
             )
             if conversation is None or conversation.owner_user_id != envelope.user_id:
                 return None
-            metadata = dict(conversation.metadata_json or {})
-            if metadata.get("home_base_asked") and (
-                source_id is None
-                or metadata.get("home_base_prompt_source") != source_id
-                or not metadata.get("awaiting_home_base")
-            ):
-                return None
-            metadata.update(home_base_asked=True, awaiting_home_base=True)
-            if source_id is not None:
-                metadata["home_base_prompt_source"] = source_id
-            conversation.metadata_json = metadata
-            return (
-                "What's your home airport? Reply with its code, for example “home SFO”. "
-                "I'll remember it for your trips."
-            )
+            await uow.session.refresh(conversation, with_for_update=True)
+            return _home_base_question(conversation, source_id)
 
     async def intake_reply(self, envelope: Any) -> str | None:
         async with self._unit_of_work() as uow:
@@ -1819,17 +1808,6 @@ class ApplicationCoordinator:
         if assignment is not None:
             return await self._finish_trip_assignment(envelope, assignment)
         text = envelope.text.strip()
-        if re.fullmatch(r"(?:hi|hello|hey|start)(?:[ ,]+vayca)?[!. ]*", text, re.I):
-            prompt = await self.home_base_prompt(envelope)
-            return (
-                "Hi, I'm Vayca, your travel assistant. Send your booking photos "
-                "and I'll help organize your trips."
-                + (
-                    "\n\n" + prompt
-                    if prompt
-                    else " Ask me about a flight, your trips, or the weather."
-                )
-            )
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
             conversation = await repo.find_conversation_by_thread(
@@ -1845,6 +1823,22 @@ class ApplicationCoordinator:
             clicked = envelope.metadata.get("interactive_reply_id")
             await repo.session.refresh(conversation, with_for_update=True)
             metadata = dict(conversation.metadata_json or {})
+            if re.fullmatch(r"(?:hi|hello|hey|start)(?:[ ,]+vayca)?[!. ]*", text, re.I):
+                if self.onboarding_flow_id and envelope.channel is Channel.WHATSAPP:
+                    return (await self._queue_onboarding(repo, envelope, conversation)).text
+                prompt = _home_base_question(conversation, envelope.external_message_id)
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    "Hi, I'm Vayca, your travel assistant. Send your booking photos "
+                    "and I'll help organize your trips."
+                    + (
+                        "\n\n" + prompt
+                        if prompt
+                        else " Ask me about a flight, your trips, or the weather."
+                    ),
+                )
             remembered = await memory_reply(repo, envelope, conversation)
             if remembered is not None:
                 return await queue_reply(self, repo, envelope, remembered)
@@ -2481,6 +2475,24 @@ class ApplicationCoordinator:
         )
         uow.enforce_inbox = True
         return uow
+
+
+def _home_base_question(conversation, source_id=None):
+    metadata = dict(conversation.metadata_json or {})
+    if metadata.get("home_base_asked") and (
+        source_id is None
+        or metadata.get("home_base_prompt_source") != source_id
+        or not metadata.get("awaiting_home_base")
+    ):
+        return None
+    metadata.update(home_base_asked=True, awaiting_home_base=True)
+    if source_id is not None:
+        metadata["home_base_prompt_source"] = source_id
+    conversation.metadata_json = metadata
+    return (
+        "What's your home airport? Reply with its code, for example “home SFO”. "
+        "I'll remember it for your trips."
+    )
 
 
 def _repo(uow: UnitOfWork) -> Repository:

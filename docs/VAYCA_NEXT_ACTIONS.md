@@ -26,6 +26,7 @@
 - **Priority:** P0
 - **Goal:** every accepted message/batch reaches a visible outcome, once.
 - **Photo assignment:** new/join/date choices pin their source and commit results with canonical writes; restart tests preserve the next photo, ownership and follow-up/home prompts without another assignment.
+- **Greetings:** plain home questions and WhatsApp Flow invitation tokens commit with their exact reply; rollback/restart tests cover WhatsApp and private intake without marking an unseen prompt as asked.
 - **Why:** current durable receipt dedupe skips unfinished work; attachment reply timers are in memory.
 - **Affected systems:** WebhookEvent, runtime, attachment batches, worker, outgoing messaging, private storage.
 - **Implementation approach:** persist pending/processing/done/failed status, lease/attempt/retry; durable batch membership/completion; transactional reply outbox; separate receipt dedupe from work completion; persist media outside ephemeral containers. Reuse Postgres, no new queue service yet.
