@@ -37,6 +37,7 @@
 
 ## 4. Establish blocking release checks and operational proof
 
+- **Status (2026-09-06):** independent blocking Python/Postgres/editor CI and blocking redacted Gitleaks source are implemented; local checks pass. Monitor/migration arguments preserve the secret loader, verified with dummy-secret subprocess tests. GitHub execution/required checks, container/cloud smoke, readiness, full secret coverage and restore remain open. See [release verification](VAYCA_RELEASE_VERIFICATION.md).
 - **Priority:** P0
 - **Goal:** make regressions and runtime misconfiguration visible before a pilot.
 - **Why:** root CI omits Python; gitleaks is nonblocking; declared monitor secrets are not consumed under current command overrides.

@@ -115,6 +115,9 @@ PYTHONPATH=src:. uv run python evals/run.py --json
 ```
 
 The Postgres integration tests additionally require `TEST_DATABASE_URL`.
+CI refuses to run without it; use a disposable database because the fixtures
+create and drop application tables. The root workflow runs the full Python suite
+and `node --test tests/editor_navigation.test.cjs` as blocking agent checks.
 `docker compose up -d postgres` is the local prerequisite; a blocked Docker
 socket or unavailable database is an environment gate, not a passing test.
 

@@ -24,7 +24,7 @@ spec:
       containers:
         - name: monitor
           image: ${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/vayca-agent:${IMAGE_TAG}
-          command: ["python", "scripts/run_monitor_worker.py"]
+          args: ['python', 'scripts/run_monitor_worker.py']
           envFrom:
             - configMapRef:
                 name: vk-agent-config
