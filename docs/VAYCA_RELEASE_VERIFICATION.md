@@ -103,13 +103,47 @@ the inbox/delivery worker. Do not roll the API alone and expect a green probe.
 Local writable storage is not proof of shared/persistent media, restrictive filesystem
 permissions, backups or recovery. Those remain separate release gates.
 
+### Identifier-only runtime output follow-up
+
+The API, inbox, delivery and monitor entrypoints now use the same structured JSON
+logging path. Provider/cache events retain validated provider names, timings, booleans
+and status codes; worker polls retain tenant UUID, role and bounded outcome counts.
+Request events contain a declared endpoint name, status, duration and a UUID request
+ID returned in `x-request-id`. Non-UUID caller IDs are replaced, never echoed to logs.
+Raw request paths, query tokens, phone numbers, message content and arbitrary fields
+are not emitted. Logs preserve UTC time, severity and a bounded component name.
+
+The formatter omits free-form library messages and exception text, retaining error
+type. This is an intentional diagnostic ceiling: add reviewed structured fields
+when more context is needed, not raw tracebacks. Root and Uvicorn-owned handlers are
+covered; the API's request event replaces Uvicorn access lines. The Docker command
+now uses `scripts/run_api.py`, which configures logging before settings/application
+loading and does not let Uvicorn replace that configuration. Worker crashes retain
+nonzero exit status with redacted output. Migration jobs similarly use
+`scripts/run_migrations.py`; Alembic no longer disables the failure logger or replaces
+the formatter. The existing mounted-secret shell entrypoint is preserved.
+
+Subprocess checks use synthetic private strings in URLs, headers, settings and
+exceptions, exercise real HTTPX/ASGI requests, and inspect all emitted output.
+Launcher success/failure forwarding is tested with fake server/migration operations;
+those checks do not start a live API or apply migrations. An invalid migration DSN
+also reaches Alembic's real URL validation and exits nonzero without exposing it.
+Root/library, Uvicorn exception, request, provider and worker fields are checked.
+The full disposable-Postgres suite passes 313 tests (two existing deprecation
+warnings), including ten logging/launcher subprocess cases. Python lint/format,
+changed Markdown/YAML formatting and local Kubernetes rendering pass.
+
+Cloud logging drains, sidecars, native runtimes, manually invoked legacy CLI commands
+and user-facing demo/telemetry scripts are not certified by these checks. No cloud
+logging setting, running service, provider account or recipient was changed.
+
 The workflow and manifests are local source changes only. GitHub execution and
 branch protection are not verified; an authorized maintainer must require the
 `checks`, `agent`, and `secrets` jobs before claiming that merges are blocked.
 The existing Expo doctor step remains advisory; native device QA remains open.
 
 Cloud deployment, image build/startup smoke, real-user provider validation,
-complete process-secret coverage, live DB/worker/storage readiness, identifier-only
+complete process-secret coverage, live DB/worker/storage readiness, deployed
 telemetry checks, backup/restore, media durability, and unknown-delivery
 reconciliation remain open. The source changes do not authorize applying the
 unapplied migrations, restarting live services, or sending to recipients.

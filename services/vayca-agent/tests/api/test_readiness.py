@@ -109,7 +109,9 @@ async def test_worker_records_only_completed_polls(monkeypatch, worker_name, fai
     monkeypatch.setattr(worker, "drain_once", drain)
     monkeypatch.setattr(worker, "record_poll", record)
     if worker_name == "inbox":
-        monkeypatch.setattr(worker, "_default_container", AsyncMock(return_value=container))
+        monkeypatch.setattr(
+            "vayca_agent.main._default_container", AsyncMock(return_value=container)
+        )
         monkeypatch.setattr(worker, "drain_replies", drain)
     else:
         monkeypatch.setattr(worker, "validate_runtime_settings", lambda _: None)

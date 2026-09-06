@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import os
-from logging.config import fileConfig
 
 from alembic import context
 from sqlalchemy import pool
@@ -13,10 +12,10 @@ from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from vayca_agent.db.models import Base
 from vayca_agent.db.session import normalize_database_url
+from vayca_agent.logging import configure_logging
 
 config = context.config
-if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+configure_logging()
 
 target_metadata = Base.metadata
 

@@ -42,4 +42,4 @@ RUN mkdir -p /app/var/storage && chown -R vayca:vayca /app/var
 EXPOSE 8000
 USER vayca
 ENTRYPOINT ["/app/docker/entrypoint.sh"]
-CMD ["uvicorn", "vayca_agent.main:app", "--host", "0.0.0.0", "--port", "8000"]
+CMD ["python", "scripts/run_api.py"]

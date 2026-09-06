@@ -50,8 +50,15 @@ Do not treat `--memory` output as PostgreSQL or production-provider evidence.
 Run FastAPI after the database and checkpoint setup:
 
 ```sh
-uv run uvicorn vayca_agent.main:app --host 127.0.0.1 --port 8000
+HOST=127.0.0.1 PORT=8000 uv run python scripts/run_api.py
 ```
+
+Use this launcher for phone tests: it sets up payload-free JSON logging before
+loading application settings. Responses include a UUID `x-request-id` that matches
+the request log. Runtime logs omit raw URLs, message text and exception messages;
+provider status/timing and worker outcome counts remain visible. Use the approved
+deployment migration launcher (`scripts/run_migrations.py`) only after migration
+authorization; it upgrades to head and reports failures without raw tracebacks.
 
 The FastAPI lifespan opens the SQLAlchemy session factory and PostgreSQL
 checkpointer, compiles the graph, and closes owned resources on shutdown.

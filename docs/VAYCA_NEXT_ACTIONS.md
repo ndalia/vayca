@@ -39,6 +39,7 @@
 
 - **Status (2026-09-06):** independent blocking Python/Postgres/editor CI and blocking redacted Gitleaks source are implemented; local checks pass. Monitor/migration arguments preserve the secret loader, verified with dummy-secret subprocess tests. GitHub execution/required checks, container/cloud smoke, readiness, full secret coverage and restore remain open. See [release verification](VAYCA_RELEASE_VERIFICATION.md).
 - **Runtime follow-up:** staging/production startup rejects missing authority and fake observations; fake search/maps/execution and Console are not registered. The gateway secret is wired in source, with no new monitor authority. Deployment rejects demo mode and exports render variables. Readiness now checks database/current inbox-outbox columns, local storage and tenant-scoped completed worker polls; migration 0009 and live readiness rollout remain unapplied. Secret provisioning and remaining optional-provider coverage are still open.
+- **Telemetry follow-up:** API/provider/worker logs now emit validated structured identifiers and outcomes, with raw URLs, payloads and exception text omitted. API/migration launchers preserve safe logging through startup; subprocess canary checks cover redaction and exit status. Cloud drains and deployed-process verification remain open.
 - **Priority:** P0
 - **Goal:** make regressions and runtime misconfiguration visible before a pilot.
 - **Why:** root CI omits Python; gitleaks is nonblocking; declared monitor secrets are not consumed under current command overrides.

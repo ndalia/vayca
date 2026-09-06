@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import inspect
 import secrets
+import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager
 from datetime import date, datetime
@@ -132,8 +133,14 @@ def _settings_env(settings: Any) -> str:
 
 
 def _request_id(request: Request) -> str:
+    if getattr(request.state, "request_id", None):
+        return request.state.request_id
     value = request.headers.get("x-request-id", "").strip()
-    return (value or str(uuid4()))[:300]
+    try:
+        request.state.request_id = str(UUID(value))
+    except ValueError:
+        request.state.request_id = str(uuid4())
+    return request.state.request_id
 
 
 def _header(request: Request, *names: str) -> str | None:
@@ -440,10 +447,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        configure_logging(str(getattr(settings, "log_level", "INFO")))
         owns_container = injected is None
         active = injected or await _default_container(settings)
         app.state.container = active
-        configure_logging(str(getattr(settings, "log_level", "INFO")))
         log_request(
             logger, "agent_runtime_started", environment=getattr(settings, "app_env", "development")
         )
@@ -462,6 +469,26 @@ def create_app(
     app.state.settings = settings
     if injected is not None:
         app.state.container = injected
+
+    @app.middleware("http")
+    async def request_log(request: Request, call_next):
+        request_id = _request_id(request)
+        started = time.perf_counter()
+        status_code = 500
+        try:
+            response = await call_next(request)
+            status_code = response.status_code
+            response.headers["x-request-id"] = request_id
+            return response
+        finally:
+            log_request(
+                logger,
+                "http_request",
+                request_id=request_id,
+                route=getattr(request.scope.get("route"), "name", "unmatched"),
+                status_code=status_code,
+                latency_ms=round((time.perf_counter() - started) * 1000),
+            )
 
     @app.get("/health", tags=["system"])
     async def health() -> Mapping[str, str]:

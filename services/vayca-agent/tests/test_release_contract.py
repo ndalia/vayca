@@ -20,10 +20,10 @@ BASE = ROOT / "infra/kubernetes/base"
     [
         (
             "agent-deployment.yaml",
-            ["uvicorn", "vayca_agent.main:app", "--host", "0.0.0.0", "--port", "8000"],
+            ["python", "scripts/run_api.py"],
         ),
         ("monitor-deployment.yaml", ["python", "scripts/run_monitor_worker.py"]),
-        ("migration-job.yaml", ["alembic", "upgrade", "head"]),
+        ("migration-job.yaml", ["python", "scripts/run_migrations.py"]),
     ],
 )
 def test_deployed_command_keeps_secret_entrypoint(tmp_path, manifest, expected):

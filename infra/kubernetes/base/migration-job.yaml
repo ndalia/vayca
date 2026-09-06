@@ -19,7 +19,7 @@ spec:
       containers:
         - name: migrate
           image: ${REGION}-docker.pkg.dev/${PROJECT_ID}/${ARTIFACT_REPOSITORY}/vayca-agent:${IMAGE_TAG}
-          args: ['alembic', 'upgrade', 'head']
+          args: ['python', 'scripts/run_migrations.py']
           envFrom:
             - configMapRef:
                 name: vk-agent-config

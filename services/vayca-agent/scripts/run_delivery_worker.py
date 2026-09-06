@@ -7,6 +7,7 @@ from uuid import UUID
 from vayca_agent.channels.registry import build_channel_registry
 from vayca_agent.config import get_settings, validate_runtime_settings
 from vayca_agent.db.session import create_engine, create_session_factory
+from vayca_agent.logging import get_logger, log_request, run_process
 from vayca_agent.services.outbox import drain_once
 from vayca_agent.services.readiness import record_poll
 
@@ -21,7 +22,13 @@ async def run(tenant_id: UUID, once: bool):
             counts = await drain_once(create_session_factory(engine), registry, tenant_id)
             await record_poll(create_session_factory(engine), tenant_id, "delivery")
             if counts:
-                print(f"outbox_poll tenant_id={tenant_id} outcomes={counts}", flush=True)
+                log_request(
+                    get_logger(),
+                    "worker_poll",
+                    tenant_id=tenant_id,
+                    role="delivery",
+                    outcomes=counts,
+                )
             if once:
                 return
             await asyncio.sleep(2)
@@ -38,7 +45,7 @@ def main():
     parser.add_argument("--tenant-id", type=UUID, required=True)
     parser.add_argument("--once", action="store_true")
     args = parser.parse_args()
-    asyncio.run(run(args.tenant_id, args.once))
+    run_process(run(args.tenant_id, args.once))
 
 
 if __name__ == "__main__":

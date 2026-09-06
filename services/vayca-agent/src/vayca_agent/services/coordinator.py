@@ -1199,7 +1199,7 @@ class ApplicationCoordinator:
                     details={k: v for k, v in details.items() if k in _TELEMETRY_FIELDS},
                 )
         except Exception:
-            logging.getLogger(__name__).warning("agent telemetry write failed")
+            logging.getLogger(__name__).warning("", extra={"vayca_event": "telemetry_write_failed"})
 
     async def get_telemetry(self, tenant_id, user_id, limit=50):
         async with self._unit_of_work() as uow:
