@@ -59,8 +59,11 @@ must be approved/verified before enabling user-facing linking.
 
 `POST /webhooks/resend` verifies the exact raw body with Svix headers through
 Resend's verifier and requires `svix-id`. Both routes normalize an envelope,
-persist the delivery before graph work, and return a normal duplicate result
-for a previously accepted delivery.
+persist the delivery before graph work, and deduplicate provider delivery IDs.
+For the persistence-backed runtime, non-photo messages commit a durable inbox
+job and return queued status; the inbox worker processes them separately.
+Photo extraction/batching remains inline/in-memory until its durable batch
+slice is complete. A receipt alone must not be interpreted as completed work.
 
 Private `/v1/*` routes additionally require the configured
 `X-Internal-API-Key`; outside development/test a missing key fails closed.

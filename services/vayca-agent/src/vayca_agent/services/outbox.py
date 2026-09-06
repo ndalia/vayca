@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy import and_, or_, select, text
 
 from vayca_agent.db.models import OutboundDelivery, WebhookEvent
-from vayca_agent.db.session import UnitOfWork
+from vayca_agent.db.session import UnitOfWork, check_inbox_claim
 from vayca_agent.domain.enums import EventProcessingStatus
 from vayca_agent.domain.messages import OutboundMessage
 
@@ -21,11 +21,14 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     """Use the caller's transaction when a reply accompanies a canonical mutation."""
     if not key:
         raise ValueError("delivery requires a stable source key")
+    work = await check_inbox_claim(repo.session)
+    if work is not None and (work.tenant_id != message.tenant_id or work.user_id != user_id):
+        raise ValueError("reply intent is outside the active inbox owner scope")
     dedupe = hashlib.sha256(
         json.dumps([str(user_id), message.channel.value, message.recipient, key]).encode()
     ).hexdigest()
     now = datetime.now(UTC)
-    return await repo._insert_idempotent(
+    delivery, inserted = await repo._insert_idempotent(
         OutboundDelivery,
         {
             "id": uuid4(),
@@ -41,6 +44,10 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
         },
         ("tenant_id", "provider", "dedupe_key"),
     )
+    if work is not None:
+        work.stage = "reply_queued"
+        work.result = {"delivery_id": str(delivery.id)}
+    return delivery, inserted
 
 
 async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str:

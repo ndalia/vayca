@@ -775,7 +775,15 @@ def create_app(
         return _response(
             {
                 "accepted": True,
-                "processed": len(results),
+                "processed": sum(
+                    isinstance(result, Mapping) and result.get("status") == "completed"
+                    for result in results
+                ),
+                "queued": sum(
+                    isinstance(result, Mapping)
+                    and result.get("status") in {"queued", "pending", "running"}
+                    for result in results
+                ),
                 "status_updates": status_updates,
                 "ignored": not results and not status_updates,
                 "results": results,

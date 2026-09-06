@@ -515,6 +515,34 @@ class TravelPolicy(UUIDMixin, TenantMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
+class InboundWork(UUIDMixin, TenantMixin, Base):
+    __tablename__ = "inbound_work"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "provider", "webhook_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"], ["users.tenant_id", "users.id"], ondelete="RESTRICT"
+        ),
+        CheckConstraint("status IN ('pending','running','completed','review','failed')"),
+        CheckConstraint("stage IN ('received','acting','reply_queued')"),
+        Index("ix_inbound_work_due", "tenant_id", "status", "available_at"),
+        Index("ix_inbound_work_owner", "tenant_id", "user_id", "status", "created_at", "id"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    webhook_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    envelope: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
+    thread_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    stage: Mapped[str] = mapped_column(String(32), default="received", nullable=False)
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    claim_token: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True))
+    result: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    error_code: Mapped[str | None] = mapped_column(String(100))
+
+
 class OutboundDelivery(UUIDMixin, TenantMixin, Base):
     __tablename__ = "outbound_deliveries"
     __table_args__ = (

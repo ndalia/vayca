@@ -20,6 +20,7 @@ from vayca_agent.db.models import (
     AuditLog,
     Conversation,
     ExecutionRecord,
+    InboundWork,
     Message,
     OutboundDelivery,
     ProposedAction,
@@ -1157,6 +1158,12 @@ class ApplicationCoordinator:
                 .limit(limit)
             )
             # No raw conversation, extracted document text, model output, or recipient data.
+            inbox = await repo.session.scalars(
+                select(InboundWork)
+                .where(InboundWork.tenant_id == tenant_id, InboundWork.user_id == user_id)
+                .order_by(InboundWork.created_at.desc(), InboundWork.id.desc())
+                .limit(limit)
+            )
             return {
                 "events": [
                     {
@@ -1177,6 +1184,17 @@ class ApplicationCoordinator:
                         "error_code": row.last_error_code,
                     }
                     for row in deliveries
+                ],
+                "inbox": [
+                    {
+                        "id": str(row.id),
+                        "status": row.status,
+                        "stage": row.stage,
+                        "attempts": row.attempts,
+                        "error_code": row.error_code,
+                        "updated_at": row.updated_at.isoformat(),
+                    }
+                    for row in inbox
                 ],
             }
 
@@ -1319,6 +1337,7 @@ class ApplicationCoordinator:
         payload = dict(envelope.metadata or {})
         payload.setdefault("sender", envelope.sender)
         payload.setdefault("channel", envelope.channel.value)
+        payload.setdefault("channel_adapter", envelope.provider)
         payload.setdefault("thread_id", envelope.external_thread_id)
         choices = await self._whatsapp_choices(envelope, text)
         cta = None
@@ -2288,9 +2307,13 @@ class ApplicationCoordinator:
     def _unit_of_work(self) -> UnitOfWork:
         """Use the API-provided UoW factory when one is available."""
 
-        if self.unit_of_work_factory:
-            return self.unit_of_work_factory()
-        return UnitOfWork(self.session_factory)
+        uow = (
+            self.unit_of_work_factory()
+            if self.unit_of_work_factory
+            else UnitOfWork(self.session_factory)
+        )
+        uow.enforce_inbox = True
+        return uow
 
 
 def _repo(uow: UnitOfWork) -> Repository:

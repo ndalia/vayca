@@ -221,6 +221,13 @@ class Runtime:
                 )
             return result
         payload = redact_link_codes(dict(payload))
+        if isinstance(self.coordinator, ApplicationCoordinator) and not envelope.attachments:
+            from .inbox import receive
+
+            envelope = await self._resolve_sender(envelope)
+            return await receive(
+                self.coordinator, envelope, provider, webhook_id, payload, thread_id
+            )
         webhook, inserted = await self.coordinator.persist_webhook(
             tenant_id=envelope.tenant_id,
             provider=provider,
@@ -265,6 +272,21 @@ class Runtime:
             result,
             message_id=getattr(row, "id", envelope.envelope_id),
             webhook_id=webhook_id,
+        )
+
+    async def _process_inbox_message(self, envelope, row):
+        if envelope.metadata.get("message_type") == "unsupported":
+            await self.coordinator.send_message_text(
+                envelope, "I couldn't read that message type. Please send text or a booking photo."
+            )
+            return
+        query_reply = await self._trip_query_reply(envelope)
+        if query_reply is not None:
+            await self.coordinator.send_message_text(envelope, query_reply)
+            return
+        thread_id = scoped_thread_id(envelope.tenant_id, envelope.user_id, row.conversation_id)
+        await self.graph.ainvoke(
+            _message_input(envelope, row, thread_id=thread_id), config=thread_config(thread_id)
         )
 
     async def _resolve_sender(self, envelope: IncomingEnvelope) -> IncomingEnvelope:

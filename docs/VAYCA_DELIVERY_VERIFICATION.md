@@ -7,10 +7,12 @@ onboarding Flows, and linking confirmations now use a Postgres outbox instead
 of process-local send deduplication. No live migration, worker, deployment,
 account relinking, or external recipient send was performed.
 
-The remaining task 3 work is durable inbound processing/batch membership,
+The remaining task 3 work includes durable photo processing/batch membership,
 atomic trip/plan mutations plus their reply intents,
 private media recovery, and reconciliation for ambiguous provider acceptance.
 Tasks 4–8 remain open; this document does not replace their acceptance criteria.
+The subsequent [non-photo inbox slice](VAYCA_INBOX_VERIFICATION.md) adds durable
+receipt processing and raises the combined Python suite to 124 passing tests.
 
 ## What is now durable
 
