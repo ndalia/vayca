@@ -45,6 +45,15 @@ These tests prove process argument/environment forwarding, not cloud CSI mountin
 
 ## Open rollout and operational gates
 
+### Local recovery follow-up
+
+Native Postgres dump/restore plus private media recovery is now exercised on the
+disposable database, including checkpoint state, negative owner checks and preservation
+of uncertain delivery without a send. The local storage provider now persists
+directory entries as well as bytes and creates new owner-only directories. See
+[recovery verification and the operator gate](VAYCA_RECOVERY_VERIFICATION.md).
+This does not make the current cloud filesystem persistent or authorize live recovery.
+
 ### Runtime configuration follow-up
 
 Staging/production API and inbox startup now validates the explicit Postgres URL,

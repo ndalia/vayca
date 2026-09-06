@@ -57,6 +57,7 @@ jobs:
           node-version: 24
       - run: python -m pip install uv==0.12.10
       - run: uv sync --frozen
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
       - run: uv run --frozen ruff check src tests scripts evals
       - run: uv run --frozen ruff format --check src tests scripts evals
       - run: uv run --frozen pytest -q --tb=short

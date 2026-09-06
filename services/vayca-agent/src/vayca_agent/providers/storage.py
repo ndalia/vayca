@@ -17,7 +17,7 @@ class LocalFilesystemStorage:
 
     def __init__(self, root: str | Path) -> None:
         self.root = Path(root).expanduser().resolve()
-        self.root.mkdir(parents=True, exist_ok=True)
+        _ensure_directory(self.root)
 
     def _path(self, key: str) -> Path:
         if not key or Path(key).is_absolute():
@@ -26,6 +26,8 @@ class LocalFilesystemStorage:
         if ".." in parts:
             raise ValueError("storage key cannot escape the storage root")
         path = (self.root / key).resolve()
+        if path == self.root:
+            raise ValueError("storage key must name an object below the storage root")
         try:
             path.relative_to(self.root)
         except ValueError as exc:
@@ -36,7 +38,7 @@ class LocalFilesystemStorage:
         path = self._path(key)
 
         def write():
-            path.parent.mkdir(parents=True, exist_ok=True)
+            _ensure_directory(path.parent)
             descriptor, temporary = tempfile.mkstemp(dir=path.parent)
             try:
                 with os.fdopen(descriptor, "wb") as stream:
@@ -44,6 +46,7 @@ class LocalFilesystemStorage:
                     stream.flush()
                     os.fsync(stream.fileno())
                 os.replace(temporary, path)
+                _sync_directory(path.parent)
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
@@ -60,3 +63,20 @@ class LocalFilesystemStorage:
 
 
 LocalStorageProvider = LocalFilesystemStorage
+
+
+def _ensure_directory(path: Path) -> None:
+    if path.is_dir():
+        return
+    _ensure_directory(path.parent)
+    path.mkdir(mode=0o700, exist_ok=True)
+    _sync_directory(path.parent)
+
+
+def _sync_directory(path: Path) -> None:
+    """Persist directory entries as well as bytes before acknowledging capture."""
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)

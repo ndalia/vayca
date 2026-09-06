@@ -110,6 +110,7 @@ def test_ci_jobs_require_database_editor_and_secret_checks():
         assert all(not step.get("continue-on-error") for step in job["steps"])
     commands = [step.get("run") for step in agent["steps"]]
     assert "uv sync --frozen" in commands
+    assert "sudo apt-get update && sudo apt-get install -y postgresql-client" in commands
     assert "uv run --frozen pytest -q --tb=short" in commands
     assert "node --test tests/editor_navigation.test.cjs" in commands
     scan = workflow["jobs"]["secrets"]["steps"][-1]
