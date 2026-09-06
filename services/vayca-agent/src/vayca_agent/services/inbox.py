@@ -154,7 +154,7 @@ async def _interrupted(uow, work):
             "Please check your itinerary before repeating a change, "
             "or ask me to show your plan."
         )
-    await enqueue(
+    delivery, _ = await enqueue(
         uow.repo,
         envelope.provider,
         OutboundMessage(
@@ -166,6 +166,7 @@ async def _interrupted(uow, work):
         key=f"response:{envelope.metadata.get('request_id') or envelope.external_message_id}",
         user_id=work.user_id,
     )
+    work.result = {**work.result, "delivery_id": str(delivery.id)}
     await photo_inbox.complete_batch(uow.session, work)
     await _finish_receipt(uow, work)
 
@@ -254,7 +255,11 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
             if summary:
                 await photo_inbox.summarize(runtime, envelope)
             else:
-                await runtime._process_inbox_message(envelope, message)
+                result = await runtime._process_inbox_message(envelope, message)
+                if envelope.provider == "private-api" and isinstance(result, dict):
+                    from .private_intake import graph_outcome
+
+                    await graph_outcome(runtime, envelope, result)
     except InboxLeaseLost:
         return "lease_lost"
     except Exception:

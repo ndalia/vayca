@@ -1387,7 +1387,9 @@ class ApplicationCoordinator:
         payload.setdefault("thread_id", envelope.external_thread_id)
         choices = await self._whatsapp_choices(envelope, text)
         cta = None
-        if envelope.channel is Channel.WHATSAPP and not choices:
+        if (
+            envelope.channel is Channel.WHATSAPP or envelope.provider == "private-api"
+        ) and not choices:
             from .plan_conversation import itinerary_button
 
             text, cta = itinerary_button(text, self.itinerary_base_url)
@@ -1408,7 +1410,9 @@ class ApplicationCoordinator:
         )
 
     async def _whatsapp_choices(self, envelope: Any, text: str) -> list[dict[str, str]]:
-        if envelope.channel is not Channel.WHATSAPP or len(text) > 1024:
+        if (envelope.channel is not Channel.WHATSAPP and envelope.provider != "private-api") or len(
+            text
+        ) > 1024:
             return []
         if text.startswith("Review this "):
             from .plan_conversation import proposal_text
@@ -2311,11 +2315,11 @@ class ApplicationCoordinator:
             return "not_sent"
         adapter_name = str(values.get("channel_adapter") or values.get("provider") or "console")
         assert self.channel_registry is not None
-        if self.channel_registry.get(adapter_name) is None:
+        if adapter_name != "private-api" and self.channel_registry.get(adapter_name) is None:
             adapter_name = (
                 "console" if self.channel_registry.get("console") is not None else adapter_name
             )
-        if self.channel_registry.get(adapter_name) is None:
+        if adapter_name != "private-api" and self.channel_registry.get(adapter_name) is None:
             return "not_sent"
         raw_channel = str(values.get("channel") or "test")
         try:
@@ -2331,6 +2335,12 @@ class ApplicationCoordinator:
             reply_to_id=str(values.get("reply_to_id")) if values.get("reply_to_id") else None,
             metadata={
                 "idempotency_key": f"response:{request_key}",
+                **(
+                    {"error_code": state["error_code"]}
+                    if isinstance(state.get("error_code"), str)
+                    and re.fullmatch(r"[a-z_]{1,100}", state["error_code"])
+                    else {}
+                ),
                 **({"whatsapp_choices": choices} if choices else {}),
                 **({"whatsapp_cta": cta} if cta else {}),
             },
@@ -2347,10 +2357,13 @@ class ApplicationCoordinator:
 
         async with self._unit_of_work() as uow:
             delivery, _ = await enqueue(uow.repo, provider, message, key=key, user_id=user_id)
+            provider = delivery.provider
         outcome = await dispatch(
             self.session_factory, self.channel_registry, message.tenant_id, delivery.id
         )
         if outcome in {"accepted", "delivered", "read"}:
+            if provider == "private-api":
+                return "private_available"
             return "console_accepted" if provider == "console" else "provider_accepted"
         return {"failed": "provider_rejected", "pending": "queued", "retry": "queued"}.get(
             outcome, outcome

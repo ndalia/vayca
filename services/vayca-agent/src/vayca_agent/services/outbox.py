@@ -11,12 +11,20 @@ from sqlalchemy import and_, or_, select, text
 
 from vayca_agent.db.models import OutboundDelivery, WebhookEvent
 from vayca_agent.db.session import UnitOfWork, check_inbox_claim
-from vayca_agent.domain.enums import EventProcessingStatus
+from vayca_agent.domain.enums import Channel, EventProcessingStatus
 from vayca_agent.domain.messages import OutboundMessage
 
 from .photo_inbox import complete_batch
+from .private_intake import PROVIDER as PRIVATE_PROVIDER
+from .private_intake import private_work
 
 MAX_ATTEMPTS = 5
+
+
+def delivery_key(user_id, channel, recipient, key):
+    return hashlib.sha256(
+        json.dumps([str(user_id), channel.value, recipient, key]).encode()
+    ).hexdigest()
 
 
 async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, user_id=None):
@@ -26,9 +34,17 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     work = await check_inbox_claim(repo.session)
     if work is not None and (work.tenant_id != message.tenant_id or work.user_id != user_id):
         raise ValueError("reply intent is outside the active inbox owner scope")
-    dedupe = hashlib.sha256(
-        json.dumps([str(user_id), message.channel.value, message.recipient, key]).encode()
-    ).hexdigest()
+    if private_work(work):
+        provider = PRIVATE_PROVIDER
+        message = message.model_copy(update={"channel": Channel.APP, "recipient": str(user_id)})
+    if provider == PRIVATE_PROVIDER and (
+        not user_id
+        or message.channel is not Channel.APP
+        or message.recipient != str(user_id)
+        or (work is not None and not private_work(work))
+    ):
+        raise ValueError("private replies must address their authenticated owner")
+    dedupe = delivery_key(user_id, message.channel, message.recipient, key)
     now = datetime.now(UTC)
     delivery, inserted = await repo._insert_idempotent(
         OutboundDelivery,
@@ -39,7 +55,7 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
             "provider": provider,
             "dedupe_key": dedupe,
             "message": message.model_dump(mode="json"),
-            "status": "pending",
+            "status": "accepted" if provider == PRIVATE_PROVIDER else "pending",
             "attempts": 0,
             "available_at": now,
             "expires_at": now + timedelta(hours=23),
@@ -48,7 +64,7 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     )
     if work is not None:
         work.stage = "reply_queued"
-        work.result = {"delivery_id": str(delivery.id)}
+        work.result = {**work.result, "delivery_id": str(delivery.id)}
         await complete_batch(repo.session, work)
     return delivery, inserted
 

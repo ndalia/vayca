@@ -56,7 +56,7 @@ uv run uvicorn vayca_agent.main:app --host 127.0.0.1 --port 8000
 The FastAPI lifespan opens the SQLAlchemy session factory and PostgreSQL
 checkpointer, compiles the graph, and closes owned resources on shutdown.
 
-Routes are `GET /health`, `POST /v1/messages`, `POST /v1/events`,
+Routes are `GET /health`, `POST /v1/messages`, `GET /v1/message-jobs/{work_id}`, `POST /v1/events`,
 `GET /v1/trips/{trip_id}`, `GET /v1/weather`, `GET /v1/flights/status`,
 `POST /v1/approvals/{approval_id}/respond`,
 `GET|POST /webhooks/whatsapp`, `POST /webhooks/loopmessage`, and
@@ -64,6 +64,14 @@ Routes are `GET /health`, `POST /v1/messages`, `POST /v1/events`,
 `X-Tenant-ID` + `X-User-ID`; when configured they also use
 `X-Internal-API-Key`. Development/test settings provide stable fixture headers
 when identity headers are omitted.
+
+Private message intake returns `202` with a `work_id` and `status_url`; the inbox
+worker processes it. Poll the status URL with the same authenticated scope to
+retrieve the private response, options, or pending approval IDs. Neither caller
+phone/provider fields nor private reply processing trigger external sends.
+Attachments must reference already-owned `attachment_id` values. See
+[private intake verification](../../docs/VAYCA_PRIVATE_INTAKE_VERIFICATION.md)
+for the contract and unshipped rollout gates.
 
 With the live selectors and server-side keys configured, exercise the provider
 seams with:

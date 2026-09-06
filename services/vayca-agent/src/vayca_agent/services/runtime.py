@@ -37,8 +37,8 @@ from .reservation_extractor import (
     local_airport_datetime,
 )
 
-# Direct private intake and coordinator-less demos retain the legacy timer;
-# verified channel webhooks use the durable photo inbox.
+# Coordinator-less demos retain the legacy timer; production private messages
+# and verified channel webhooks use the durable photo inbox.
 _WHATSAPP_BATCH_QUIET_SECONDS = 5.0
 
 
@@ -139,6 +139,10 @@ class Runtime:
             raise ValueError(
                 "direct messages must use owned attachment IDs, not storage/provider keys"
             )
+        if isinstance(self.coordinator, ApplicationCoordinator):
+            from .private_intake import accept
+
+            return await accept(self, envelope, thread_id)
         row, inserted = await self.coordinator.persist_message(envelope, thread_id=thread_id)
         if not inserted:
             return _duplicate_result("message", row, thread_id)
@@ -169,6 +173,11 @@ class Runtime:
         state = _event_input(event, row, thread_id=thread_id)
         result = await self.graph.ainvoke(state, config=thread_config(thread_id))
         return _with_identity(result, event_id=getattr(row, "id", event.id))
+
+    async def get_message_job(self, tenant_id, user_id, work_id):
+        from .private_intake import status
+
+        return await status(self.coordinator, tenant_id, user_id, work_id)
 
     async def get_trip(
         self,
@@ -290,7 +299,7 @@ class Runtime:
             await self.coordinator.send_message_text(envelope, query_reply)
             return
         thread_id = scoped_thread_id(envelope.tenant_id, envelope.user_id, row.conversation_id)
-        await self.graph.ainvoke(
+        return await self.graph.ainvoke(
             _message_input(envelope, row, thread_id=thread_id), config=thread_config(thread_id)
         )
 
@@ -334,7 +343,9 @@ class Runtime:
 
         search = evidence_query(envelope.text)
         intent = "evidence" if search else _query_intent(envelope.text)
-        if not _is_whatsapp(envelope) or envelope.user_id is None:
+        if (
+            not _is_whatsapp(envelope) and envelope.provider != "private-api"
+        ) or envelope.user_id is None:
             return None
         intake = getattr(self.coordinator, "intake_reply", None)
         if callable(intake):

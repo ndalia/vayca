@@ -81,11 +81,12 @@ real recipient send was performed. Migration `0007_photo_batches` is additive
 and required alongside `0003`–`0006` before the matching API/worker rollout.
 Obtain approval and verify a backup/restore before touching live trip data.
 
-Task 3 is not complete: private direct intake still uses its legacy inline
-path; full trip/plan command idempotency, media backup/restore and uncertain
+Task 3 is not complete: full trip/plan command idempotency, media backup/restore and uncertain
 provider acceptance reconciliation remain open. The subsequent
 [source-identity slice](VAYCA_COMMAND_VERIFICATION.md) also deduplicates different
 delivery IDs for the same owned source message and requires migration `0008`.
+The subsequent [private intake slice](VAYCA_PRIVATE_INTAKE_VERIFICATION.md)
+also uses durable photo batches for authenticated owned-attachment references.
 Batch membership uses JSON for short quiet-window
 batches; bulk imports should use normalized membership. The supported screenshot
 accuracy corpus, deployed proof and native-device checks remain separate gates.

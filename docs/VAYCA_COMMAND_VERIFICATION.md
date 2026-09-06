@@ -59,10 +59,11 @@ is attempted; an operator must review those outcomes first.
 This closes source-message aliasing and the confirmed-plan decision gap, not
 all command recovery. Other trip/intake/conversation mutations can still
 commit before their reply is queued; interruption is conservatively reported
-for review rather than automatically replayed. Private `/v1/messages` remains
-inline. Its next slice needs a durable response/retrieval contract and must
-not treat caller-supplied channel/sender fields as permission for external
-delivery. A queued response alone would not complete that workflow.
+for review rather than automatically replayed. The subsequent
+[private intake slice](VAYCA_PRIVATE_INTAKE_VERIFICATION.md) now queues private
+messages with authenticated response retrieval and no external delivery authority.
+Event intake and approval-resume entrypoints remain inline and need separate
+recovery proof.
 
 No live migrations, API restarts, worker startup, cloud changes or sends were
 performed. Migration `0008` is required with the earlier unapplied migrations

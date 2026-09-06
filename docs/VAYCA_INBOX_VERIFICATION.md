@@ -5,7 +5,9 @@
 This document records the non-photo inbox slice, **not full task 3 closure**.
 Signed webhook inputs commit a receipt and normalized queued job before
 returning. The subsequent [photo slice](VAYCA_PHOTO_VERIFICATION.md) also makes
-verified channel photo batches durable. Private `/v1/messages` remains inline.
+verified channel photo batches durable. The subsequent
+[private intake slice](VAYCA_PRIVATE_INTAKE_VERIFICATION.md) adds queued private
+messages with authenticated response retrieval.
 No live migration, worker, provider/model invocation or recipient send was
 performed during implementation.
 

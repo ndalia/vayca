@@ -3,7 +3,7 @@
 import asyncio
 import importlib
 from datetime import UTC, date, datetime
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 from alembic.migration import MigrationContext
@@ -195,7 +195,14 @@ async def test_sender_conversation_checkpoint_and_attachment_ownership(engine, t
             }
         )
         result = await runtime.process_message(own_retry, thread_id="same-thread")
-        assert result["attachments"][0]["stored"] is True
+        from vayca_agent.db.models import InboundWork
+        from vayca_agent.services.inbox import process
+
+        assert result["status"] == "queued"
+        assert await process(runtime, tenant.id, UUID(result["work_id"])) == "completed"
+        async with factory() as session:
+            work = await session.get(InboundWork, UUID(result["work_id"]))
+            assert work.result["media"]["0"]["segments"]["0"]["result"]["stored"] is True
         foreign_retry = b.model_copy(
             update={
                 "attachments": [reference],
@@ -203,8 +210,8 @@ async def test_sender_conversation_checkpoint_and_attachment_ownership(engine, t
                 "external_message_id": "foreign-retry",
             }
         )
-        denied = await runtime.process_message(foreign_retry, thread_id="same-thread")
-        assert denied["attachments"][0]["stored"] is False
+        with pytest.raises(NotFoundError):
+            await runtime.process_message(foreign_retry, thread_id="same-thread")
     finally:
         await service.aclose()
 
@@ -229,10 +236,12 @@ async def test_sender_conversation_checkpoint_and_attachment_ownership(engine, t
                 "user_id": uid,
                 "envelope_id": uuid4(),
                 "external_message_id": f"graph-{index}",
-                "text": "test",
+                "text": "missed connection disruption",
             }
         )
         result = await runtime.process_message(message, thread_id="same-thread")
+        await process(runtime, tid, UUID(result["work_id"]))
+        result = await runtime.get_message_job(tid, uid, UUID(result["work_id"]))
         assert "PRIVATE_SENTINEL" not in str(result)
         assert "proposed_action_ids" not in result
         assert result["error_code"] == "load_context_failed"

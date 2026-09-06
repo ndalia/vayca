@@ -68,8 +68,13 @@ jobs must finish or fail before the summary is queued. Different provider
 delivery IDs for the same owned source message share one job and do not add
 another photo to the batch. Migrations through `0008` and the matching worker
 are required; neither has been rolled out to live data here.
-Private `/v1/messages` remains inline. A receipt alone must not be interpreted
-as completed work.
+Private `POST /v1/messages` also queues a durable job and returns a private
+`status_url`. `GET /v1/message-jobs/{work_id}` requires the same authenticated
+tenant/owner and returns its saved response. Its channel, provider and recipient
+are server-owned: a private request cannot send to WhatsApp or another external
+channel by supplying a phone number. Use verified webhooks for channel intake.
+Private attachment intake accepts owned attachment IDs only. A receipt alone
+must not be interpreted as completed work.
 
 Private `/v1/*` routes additionally require the configured
 `X-Internal-API-Key`; outside development/test a missing key fails closed.

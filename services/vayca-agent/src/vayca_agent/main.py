@@ -502,10 +502,26 @@ def create_app(
         scope = await _authorize(request, active)
         envelope = _message_envelope(body, scope)
         thread_id = _thread_id(
-            body.thread_id, body.conversation_id, body.external_thread_id, body.external_message_id
+            body.thread_id, body.conversation_id, body.external_thread_id, "private"
         )
         result = await _call(active, "process_message", envelope, thread_id=thread_id)
+        if isinstance(result, Mapping) and result.get("delivery") == "private":
+            return JSONResponse(
+                content=_jsonable(result),
+                status_code=202 if result["status"] in {"queued", "pending", "running"} else 200,
+                headers={"Cache-Control": "no-store", "Location": result["status_url"]},
+            )
         return _response(result)
+
+    @app.get("/v1/message-jobs/{work_id}", tags=["agent"])
+    async def get_message_job(
+        work_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        scope = await _authorize(request, active)
+        result = await _call(active, "get_message_job", scope.tenant_id, scope.user_id, work_id)
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
 
     @app.post("/v1/events", tags=["agent"])
     async def post_event(
