@@ -10,7 +10,8 @@ from uuid import UUID, uuid4
 import httpx
 from sqlalchemy import and_, or_, select, text
 
-from vayca_agent.db.models import OutboundDelivery, WebhookEvent
+from vayca_agent.db.models import Conversation, OutboundDelivery, Trip, WebhookEvent
+from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import UnitOfWork, active_inbox, check_inbox_claim
 from vayca_agent.domain.enums import Channel, EventProcessingStatus
 from vayca_agent.domain.messages import OutboundMessage
@@ -45,6 +46,40 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
         or (work is not None and not private_work(work))
     ):
         raise ValueError("private replies must address their authenticated owner")
+    selection = work.result.get("trip_selection") if work is not None else None
+    if selection and work.stage != "reply_queued":
+        # Read locked columns, not a possibly dirty ORM snapshot from reply construction.
+        current = (
+            await repo.session.execute(
+                select(Conversation.id, Conversation.metadata_json)
+                .where(
+                    Conversation.id == UUID(selection["conversation_id"]),
+                    Conversation.tenant_id == work.tenant_id,
+                    Conversation.owner_user_id == work.user_id,
+                )
+                .with_for_update()
+            )
+        ).one_or_none()
+        owned = await repo.session.scalar(
+            select(Trip.id)
+            .where(
+                Trip.id == UUID(selection["trip_id"]),
+                Trip.tenant_id == work.tenant_id,
+                Trip.owner_user_id == work.user_id,
+            )
+            .with_for_update()
+        )
+        if (
+            current is None
+            or owned is None
+            or current.metadata_json.get("active_trip_id") != selection["previous_trip_id"]
+        ):
+            raise TenantScopeError("trip selection changed before its reply could commit")
+        conversation = await repo.session.get(Conversation, current.id)
+        conversation.metadata_json = {
+            **conversation.metadata_json,
+            "active_trip_id": selection["trip_id"],
+        }
     dedupe = delivery_key(user_id, message.channel, message.recipient, key)
     now = datetime.now(UTC)
     delivery, inserted = await repo._insert_idempotent(

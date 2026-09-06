@@ -1884,8 +1884,7 @@ class ApplicationCoordinator:
                     return (
                         "That trip isn't available to you. Ask “show my trips” for fresh options."
                     )
-                metadata["active_trip_id"] = str(trip_id)
-                conversation.metadata_json = metadata
+                await _select_query_trip(repo, conversation, trip_id)
                 return None
             if text.casefold() in {"stop", "stop reminders", "unsubscribe"}:
                 metadata.update(reminders_opt_in=False, reminder_delivery_enabled=False)
@@ -2121,13 +2120,20 @@ class ApplicationCoordinator:
             if conversation is None or conversation.owner_user_id != envelope.user_id:
                 raise TenantScopeError("conversation is not owned by sender")
             metadata = dict(conversation.metadata_json or {})
-            if number is not None:
+            work = await check_inbox_claim(repo.session)
+            selection = work.result.get("trip_selection") if work is not None else None
+            if selection:
+                if selection["conversation_id"] != str(conversation.id):
+                    raise TenantScopeError("trip selection belongs to another conversation")
+                chosen = await repo.get_trip(envelope.tenant_id, UUID(selection["trip_id"]))
+                if chosen is None or chosen.owner_user_id != envelope.user_id:
+                    raise TenantScopeError("selected trip is no longer owned by sender")
+            elif number is not None:
                 trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
                 if not 1 <= number <= len(trips):
                     return "Which trip did you mean?\n" + trip_list(trips)
                 chosen = trips[number - 1]
-                metadata["active_trip_id"] = str(chosen.id)
-                conversation.metadata_json = metadata
+                await _select_query_trip(repo, conversation, chosen.id)
             else:
                 clues = trip_query_clues(envelope.text)
                 if clues:
@@ -2145,8 +2151,7 @@ class ApplicationCoordinator:
                             + trip_list(trips)
                         )
                     chosen = matches[0]
-                    metadata["active_trip_id"] = str(chosen.id)
-                    conversation.metadata_json = metadata
+                    await _select_query_trip(repo, conversation, chosen.id)
                 else:
                     active = metadata.get("active_trip_id")
                     chosen = (
@@ -2475,6 +2480,23 @@ class ApplicationCoordinator:
         )
         uow.enforce_inbox = True
         return uow
+
+
+async def _select_query_trip(repo, conversation, trip_id):
+    work = await check_inbox_claim(repo.session)
+    if work is None:
+        conversation.metadata_json = {**conversation.metadata_json, "active_trip_id": str(trip_id)}
+        return
+    if conversation.tenant_id != work.tenant_id or conversation.owner_user_id != work.user_id:
+        raise TenantScopeError("trip selection is outside the active inbox owner scope")
+    work.result = {
+        **work.result,
+        "trip_selection": {
+            "conversation_id": str(conversation.id),
+            "trip_id": str(trip_id),
+            "previous_trip_id": conversation.metadata_json.get("active_trip_id"),
+        },
+    }
 
 
 def _home_base_question(conversation, source_id=None):

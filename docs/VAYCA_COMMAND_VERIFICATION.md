@@ -86,7 +86,7 @@ transactions; research calls are not retried automatically after uncertain inter
 
 ## Verification
 
-Passed: **230 Python tests**, focused Ruff/format checks and changed-document
+Passed: **252 Python tests**, focused Ruff/format checks and changed-document
 Prettier checks. `git diff --check` passes. The existing Starlette HTTP 422
 deprecation warning remains. Tests use fake channels and the disposable local
 database, never live recipient sends or model/provider calls.
@@ -131,6 +131,23 @@ state, receipt aliases and one fake send/private response after restart. Additio
 cases reject concurrent preference/ownership changes and send uncertain research to
 review without calling the provider again. Research is a local stub, never a paid call.
 
+`tests/integration/test_trip_selection_recovery.py` adds 22 real-Postgres cases for
+buttons, trip numbers and city clues through weather and plan continuations. The
+selected trip is staged in server-owned inbox state, not committed to conversation
+context during provider work. Normal reply enqueue applies it with a locked check
+of the conversation's previous selection and current trip ownership. The same
+transaction includes any plan proposal and its actionable reply. Subsequent reads
+in the command use its staged selection; later messages use the committed selection.
+
+Cancellation before the reply leaves the previous trip active and produces a review
+outcome without repeating provider work. Failure after selection application but
+before reply insertion rolls it back. Cancellation after commit recovers one reply,
+preserving selection and proposal IDs. Alias receipts do not repeat selection.
+Concurrent selection/ownership changes cannot be overwritten. The Postgres skill
+guided short DB-only locks; provider work holds no conversation lock. Legacy direct
+coordinator calls outside a durable inbox retain their existing immediate-selection
+semantics; production private and WhatsApp commands use the inbox path.
+
 Migration `0008_inbound_source_identity` is tested for empty-schema
 downgrade/upgrade, legacy job/receipt backfill and refusal to merge ambiguous
 duplicate source jobs. It refuses downgrade once source identities or receipt
@@ -141,8 +158,9 @@ is attempted; an operator must review those outcomes first.
 
 This closes source-message aliasing, confirmed-plan decisions and the terminal
 conversation writes/prompts and photo assignment listed above, not all command
-recovery. Active-trip selection still has writes before its final reply. This path
-retains conservative interruption review rather than automatic replay. Research
+recovery. Active-trip selection now commits with the terminal reply as described
+above. Commands interrupted before that reply retain their prior selection and
+produce an actionable review outcome rather than automatic replay. Research
 request/completion audits can also commit before the response; uncertain provider
 execution still requires review, not another automatic paid search. The subsequent
 [private intake slice](VAYCA_PRIVATE_INTAKE_VERIFICATION.md) now queues private
