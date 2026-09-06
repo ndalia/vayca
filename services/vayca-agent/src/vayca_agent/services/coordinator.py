@@ -817,6 +817,18 @@ class ApplicationCoordinator:
                     .with_for_update()
                 )
             ).scalar_one()
+            work = await check_inbox_claim(uow.session)
+
+            def checkpoint_assignment(result):
+                assignment = work.result.get("assignment") if work is not None else None
+                if assignment and (
+                    assignment["message_id"] == str(message_id)
+                    and assignment["attachment_index"] == attachment_index
+                    and assignment["segment_index"] == segment_index
+                ):
+                    work.result = {**work.result, "assignment": {**assignment, "result": result}}
+                return result
+
             previous = (message.metadata_json or {}).get("extraction_receipts", {}).get(receipt_key)
             if (
                 previous
@@ -825,7 +837,7 @@ class ApplicationCoordinator:
                     previous["result"].get("trip_id") or extraction.kind is not TripItemKind.FLIGHT
                 )
             ):
-                return previous["result"]
+                return checkpoint_assignment(previous["result"])
 
             def finish(result):
                 metadata = dict(message.metadata_json or {})
@@ -833,7 +845,7 @@ class ApplicationCoordinator:
                 receipts[receipt_key] = {"request": request, "result": result, "position": position}
                 metadata["extraction_receipts"] = receipts
                 message.metadata_json = metadata
-                return result
+                return checkpoint_assignment(result)
 
             attachments = list(message.attachments or [])
             while len(attachments) <= attachment_index:
@@ -1801,6 +1813,11 @@ class ApplicationCoordinator:
             )
 
     async def intake_reply(self, envelope: Any) -> str | None:
+        async with self._unit_of_work() as uow:
+            work = await check_inbox_claim(uow.session)
+            assignment = work.result.get("assignment") if work is not None else None
+        if assignment is not None:
+            return await self._finish_trip_assignment(envelope, assignment)
         text = envelope.text.strip()
         if re.fullmatch(r"(?:hi|hello|hey|start)(?:[ ,]+vayca)?[!. ]*", text, re.I):
             prompt = await self.home_base_prompt(envelope)
@@ -2011,38 +2028,69 @@ class ApplicationCoordinator:
                 )
             elif not separate:
                 return None
-            source = IncomingEnvelope(
-                tenant_id=pending.tenant_id,
-                user_id=pending.sender_user_id,
-                channel=pending.channel,
-                provider=pending.provider,
-                external_message_id=pending.external_message_id,
-                external_thread_id=pending.external_thread_id,
-                sender=pending.sender,
-                text=pending.text,
-                timestamp=pending.occurred_at,
-                metadata=pending.metadata_json,
+            assignment = {
+                "message_id": str(pending.id),
+                "attachment_index": draft["attachment_index"],
+                "segment_index": draft["segment_index"],
+                "extraction": extraction.model_dump(mode="json"),
+                "selected_trip_id": str(selected) if selected else None,
+                "separate_trip": separate,
+            }
+            work = await check_inbox_claim(uow.session)
+            if work is not None:
+                work.result = {**work.result, "assignment": assignment}
+        return await self._finish_trip_assignment(envelope, assignment)
+
+    async def _finish_trip_assignment(self, envelope, assignment):
+        result = assignment.get("result")
+        if result is None:
+            async with self._unit_of_work() as uow:
+                pending = await uow.session.scalar(
+                    select(Message).where(
+                        Message.tenant_id == envelope.tenant_id,
+                        Message.sender_user_id == envelope.user_id,
+                        Message.id == UUID(assignment["message_id"]),
+                    )
+                )
+                if pending is None:
+                    raise NotFoundError("assignment photo is not available to this owner")
+                source = IncomingEnvelope(
+                    tenant_id=pending.tenant_id,
+                    user_id=pending.sender_user_id,
+                    channel=pending.channel,
+                    provider=pending.provider,
+                    external_message_id=pending.external_message_id,
+                    external_thread_id=pending.external_thread_id,
+                    sender=pending.sender,
+                    text=pending.text,
+                    timestamp=pending.occurred_at,
+                    metadata=pending.metadata_json,
+                )
+                attachment = MessageAttachment.model_validate(
+                    pending.attachments[assignment["attachment_index"]]
+                )
+            result = await self.record_attachment_extraction(
+                source,
+                pending.id,
+                assignment["attachment_index"],
+                attachment,
+                ReservationExtraction.model_validate(assignment["extraction"]),
+                segment_index=assignment["segment_index"],
+                selected_trip_id=UUID(assignment["selected_trip_id"])
+                if assignment["selected_trip_id"]
+                else None,
+                separate_trip=assignment["separate_trip"],
             )
-            message_id = pending.id
-            attachment = MessageAttachment.model_validate(
-                pending.attachments[draft["attachment_index"]]
-            )
-        result = await self.record_attachment_extraction(
-            source,
-            message_id,
-            draft["attachment_index"],
-            attachment,
-            extraction,
-            segment_index=draft["segment_index"],
-            selected_trip_id=selected,
-            separate_trip=separate,
-        )
         question = await self.pending_trip_question(envelope)
         if result.get("trip_id"):
-            prompt = await self.home_base_prompt(envelope)
+            prompt = (
+                await self.home_base_prompt(envelope, source_id=envelope.external_message_id)
+                if not question
+                else None
+            )
             return (
                 "Saved that flight to "
-                + ("a separate trip." if separate else "the selected trip.")
+                + ("a separate trip." if assignment["separate_trip"] else "the selected trip.")
                 + (
                     "\n\n" + (question or prompt)
                     if question or prompt

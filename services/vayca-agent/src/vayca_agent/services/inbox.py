@@ -229,10 +229,15 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         if work.status not in {"pending", "running"}:
             return work.status
         now = datetime.now(UTC)
-        resumable = bool(work.envelope.get("attachments")) or work.provider in {
-            photo_inbox.SUMMARY_PROVIDER,
-            APPROVAL_PROVIDER,
-        }
+        resumable = (
+            bool(work.result.get("assignment"))
+            or bool(work.envelope.get("attachments"))
+            or work.provider
+            in {
+                photo_inbox.SUMMARY_PROVIDER,
+                APPROVAL_PROVIDER,
+            }
+        )
         if work.status == "running":
             if work.lease_expires_at > now:
                 return "running"
@@ -321,6 +326,7 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         )
         if work.status != "running" or work.claim_token != scope[3]:
             return "lease_lost"
+        resumable = resumable or bool(work.result.get("assignment"))
         if work.stage == "reply_queued" or work.result.get("media_done"):
             work.status = "completed"
             await _finish_receipt(uow, work)

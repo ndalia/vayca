@@ -49,9 +49,21 @@ An acknowledgement failure rolls back these command writes, while the durable
 inbox retains an actionable review outcome. This does not make every multi-step
 conversation flow replayable; the remaining boundaries are listed below.
 
+## Photo assignment recovery
+
+New-trip, existing-trip and date answers now pin the owned source photo, attachment
+and segment, extraction and selected trip in the existing Postgres inbox. The
+assignment result commits with the canonical trip/item mutation and source receipt.
+A restarted worker resumes that exact decision instead of consuming the next
+pending photo. Current source and selected-trip ownership are checked before writes.
+
+Follow-up questions still use the remaining pending photo. The home-airport question
+is marked asked only when it is displayed, and its source-bound prompt survives a
+restart before reply enqueue. No schema, queue or provider dependency was added.
+
 ## Verification
 
-Passed: **186 Python tests**, focused Ruff/format checks and changed-document
+Passed: **205 Python tests**, focused Ruff/format checks and changed-document
 Prettier checks. `git diff --check` passes. The existing Starlette HTTP 422
 deprecation warning remains. Tests use fake channels and the disposable local
 database, never live recipient sends or model/provider calls.
@@ -78,6 +90,14 @@ stable pending IDs/buttons and audit records, one fake channel send where
 appropriate, and no repeated model call after a fresh worker takes over. Model
 responses are explicit local stubs; no live AI/provider service is invoked.
 
+`tests/integration/test_assignment_recovery.py` adds 19 real-Postgres cases for
+new-trip, existing-trip and date decisions. Faults cover cancellation after pinning,
+canonical writes, follow-up construction and reply enqueue; ordinary retryable
+failure; transaction rollback; and selected-trip ownership loss. Fresh workers
+preserve the next pending photo, committed timestamps/audits, peer data and one
+reply. Receipt aliases cannot repeat the assignment. A subsequent explicit decision
+handles the next photo and preserves the home prompt across another restart.
+
 Migration `0008_inbound_source_identity` is tested for empty-schema
 downgrade/upgrade, legacy job/receipt backfill and refusal to merge ambiguous
 duplicate source jobs. It refuses downgrade once source identities or receipt
@@ -87,8 +107,8 @@ is attempted; an operator must review those outcomes first.
 ## Remaining work and rollout boundary
 
 This closes source-message aliasing, confirmed-plan decisions and the terminal
-conversation writes/prompts listed above, not all command recovery. Photo-to-trip
-assignment, greeting/home-prompt state, active-trip selection, interest-answer
+conversation writes/prompts and photo assignment listed above, not all command
+recovery. Greeting/home-prompt state outside assignment, active-trip selection, interest-answer
 continuations and recommendation-result/editor-grant flows still have writes
 before their final reply. Those multi-step paths retain conservative interruption
 review rather than automatic replay. The subsequent
