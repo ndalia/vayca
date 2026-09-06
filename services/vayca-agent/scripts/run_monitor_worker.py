@@ -9,7 +9,7 @@ from uuid import UUID
 from vayca_agent.config import get_settings, validate_runtime_settings
 from vayca_agent.db.session import create_engine, create_session_factory
 from vayca_agent.logging import get_logger, log_request, run_process
-from vayca_agent.providers.registry import build_provider_registry
+from vayca_agent.providers.registry import build_flight_registry
 from vayca_agent.workers.monitor import MonitorWorker, run_monitor_worker
 
 
@@ -25,15 +25,18 @@ def _tenant_id() -> UUID:
 
 async def _run(once: bool) -> None:
     settings = get_settings()
-    validate_runtime_settings(settings, providers=True)
-    engine = create_engine(settings.database_url)
+    validate_runtime_settings(settings)
+    tenant_id = _tenant_id()
+    interval = int(os.environ.get("MONITOR_POLL_INTERVAL_SECONDS", "30"))
+    registry = build_flight_registry(settings)
+    engine = None
     try:
+        engine = create_engine(settings.database_url)
         worker = MonitorWorker(
             create_session_factory(engine),
-            build_provider_registry(settings),
-            poll_interval_seconds=int(os.environ.get("MONITOR_POLL_INTERVAL_SECONDS", "30")),
+            registry,
+            poll_interval_seconds=interval,
         )
-        tenant_id = _tenant_id()
         log_request(
             get_logger(),
             "worker_started",
@@ -46,7 +49,13 @@ async def _run(once: bool) -> None:
         else:
             await run_monitor_worker(worker, tenant_id)
     finally:
-        await engine.dispose()
+        try:
+            if engine is not None:
+                await engine.dispose()
+        finally:
+            close = getattr(registry.flight, "aclose", None)
+            if close is not None:
+                await close()
 
 
 def main() -> None:

@@ -97,17 +97,12 @@ class ProviderRegistry:
     action_executor = executor
 
 
-def build_provider_registry(
-    settings: Any | None = None, *, storage_root: str | None = None
-) -> ProviderRegistry:
-    """Construct configured providers; fixtures and simulated actions are local-only."""
-
-    root = storage_root or getattr(settings, "local_storage_path", None) or "./var/storage"
+def build_flight_registry(settings: Any | None = None) -> ProviderRegistry:
+    """Shared flight construction for the API and flight-only monitor."""
     local = getattr(settings, "app_env", "development") in {"development", "test"}
     configured_flight = getattr(settings, "flight_provider", "fake")
-    configured_weather = getattr(settings, "weather_provider", "fake")
-    if not local and (configured_flight == "fake" or configured_weather == "fake"):
-        raise ValueError("Fake flight/weather providers are forbidden outside development/test")
+    if not local and configured_flight == "fake":
+        raise ValueError("Fake flight providers are forbidden outside development/test")
     registry = ProviderRegistry()
     if local:
         registry.register("flight", "fake", FakeFlightProvider())
@@ -137,6 +132,22 @@ def build_provider_registry(
             ),
         )
     registry.register("flight", "default", registry.require("flight", configured_flight))
+    return registry
+
+
+def build_provider_registry(
+    settings: Any | None = None, *, storage_root: str | None = None
+) -> ProviderRegistry:
+    """Construct configured providers; fixtures and simulated actions are local-only."""
+
+    root = storage_root or getattr(settings, "local_storage_path", None) or "./var/storage"
+    local = getattr(settings, "app_env", "development") in {"development", "test"}
+    configured_weather = getattr(settings, "weather_provider", "fake")
+    if not local and (
+        getattr(settings, "flight_provider", "fake") == "fake" or configured_weather == "fake"
+    ):
+        raise ValueError("Fake flight/weather providers are forbidden outside development/test")
+    registry = build_flight_registry(settings)
     if local:
         registry.register("weather", "fake", FakeWeatherProvider())
     if getattr(settings, "weather_provider", "fake") == "open-meteo":

@@ -114,6 +114,12 @@ Set `MONITOR_TENANT_ID` in
 shown above) before using the monitor deployment. The monitor has no Service
 or public port.
 
+The flight monitor consumes only its database and selected flight-provider key;
+it does not need the API's weather, model, gateway or WhatsApp secrets. The current
+worker CSI mount/IAM is AeroDataBox-specific. Choosing AirLabs or FlightAware also
+requires a separately reviewed secret-loader/mount/IAM update; changing only the
+provider environment variable is not sufficient.
+
 To inspect the fully substituted manifests without authentication or cluster writes:
 
 ```sh

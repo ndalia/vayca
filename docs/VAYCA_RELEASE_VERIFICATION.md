@@ -45,6 +45,27 @@ These tests prove process argument/environment forwarding, not cloud CSI mountin
 
 ## Open rollout and operational gates
 
+### Flight-monitor dependency follow-up
+
+The flight monitor now reuses the API's selected-flight construction without creating
+weather, local storage, search, maps, execution or channel providers. Its startup
+requires the database, a valid monitor tenant and the selected flight provider key;
+an unrelated WeatherAPI key, model/gateway key or writable media directory is not
+required. The API still constructs and validates its full configured provider set.
+Real-mode fake-flight rejection and missing/blank flight-key errors are preserved.
+
+The monitor closes its owned flight HTTP client on success, poll failure and engine
+startup/disposal failure. Invalid tenant configuration is rejected before provider or
+engine construction. Tests cover all three real flight adapters without API requests,
+the credential boundary and resource cleanup. A subprocess runs the real secret loader
+and monitor entrypoint with only dummy database/AeroDataBox files while WeatherAPI is
+selected in shared settings; fake polling plus forbidden HTTP/DB connection seams prove
+that startup does not need weather or application authority. This is startup/resource
+wiring proof, not live provider connectivity or an actual monitor poll.
+The full Python suite passes 351 tests (two existing deprecation warnings), with
+17 focused monitor-dependency/cleanup cases. Python lint/format and changed-document
+formatting pass locally. No secret, IAM policy, running worker or provider was changed.
+
 ### Ordered deployment follow-up
 
 The sandbox deploy script now applies labeled bootstrap resources, replaces and
@@ -181,9 +202,11 @@ reconciliation remain open. The source changes do not authorize applying the
 unapplied migrations, restarting live services, or sending to recipients.
 
 Before deploying these changes, provision a version of `vk-internal-api-key` with
-explicit authorization. Remaining secret coverage includes optional provider choices
-outside the current AeroDataBox/Open-Meteo monitor combination; the shared monitor
-registry currently needs WeatherAPI credentials if that provider is selected.
+explicit authorization. Remaining secret coverage includes AirLabs/FlightAware choices:
+the current GKE flight-key mount and worker IAM remain AeroDataBox-specific. The
+monitor no longer needs WeatherAPI credentials; only the API consumes its selected
+weather provider. Optional secret versions and a live mount/connectivity check still
+require review before deployment.
 
 Continue tasks 4–8 from [the unchanged roadmap](VAYCA_NEXT_ACTIONS.md); this is
 release-check progress, not a production-readiness sign-off.
