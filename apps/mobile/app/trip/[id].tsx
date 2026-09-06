@@ -8,11 +8,11 @@ import { TripMapPreview } from '../../components/TripMapPreview';
 import { Wordmark } from '../../components/Wordmark';
 import { apiRequest } from '../../lib/api';
 import { formatDateRange, dayCount } from '../../lib/format';
-import type { TripDraft } from '@vayca/domain';
+import type { PublicTrip, TripDraft } from '@vayca/domain';
 
 export default function TripViewerScreen() {
   const { id, slug } = useLocalSearchParams<{ id: string; slug?: string }>();
-  const [trip, setTrip] = useState<TripDraft | null>(null);
+  const [trip, setTrip] = useState<TripDraft | PublicTrip | null>(null);
   const [authorName, setAuthorName] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
@@ -22,14 +22,24 @@ export default function TripViewerScreen() {
       return;
     }
     const path = slug ? `/v1/public/trips/${slug}` : `/v1/trips/${id}`;
-    apiRequest<{ trip: TripDraft; author?: { displayName?: string } }>(path)
+    let active = true;
+    setTrip(null);
+    setAuthorName(null);
+    setMessage(null);
+    apiRequest<{ trip: TripDraft | PublicTrip; author?: { displayName?: string } }>(path)
       .then(({ trip: result, author }) => {
+        if (!active) return;
         setTrip(result);
         setAuthorName(author?.displayName ?? null);
       })
-      .catch((error) =>
-        setMessage(error instanceof Error ? error.message : 'This trip could not be loaded.'),
+      .catch(
+        (error) =>
+          active &&
+          setMessage(error instanceof Error ? error.message : 'This trip could not be loaded.'),
       );
+    return () => {
+      active = false;
+    };
   }, [id, slug]);
 
   if (!trip)
@@ -116,13 +126,13 @@ export default function TripViewerScreen() {
           <View key={day.id} style={styles.day}>
             <Text style={styles.dayNo}>DAY {String(day.dayNumber).padStart(2, '0')}</Text>
             <Text style={styles.dayTitle}>{day.title}</Text>
-            <Text style={styles.daySummary}>{day.summary}</Text>
-            <TripMapPreview points={day.mapPoints} />
+            {'summary' in day ? <Text style={styles.daySummary}>{day.summary}</Text> : null}
+            {'mapPoints' in day ? <TripMapPreview points={day.mapPoints} /> : null}
             {(day.stops ?? []).map((stop) => (
               <View key={stop.id} style={styles.stop}>
                 <Text style={styles.time}>{stop.approximateStartTime ?? '—'}</Text>
                 <View style={{ flex: 1 }}>
-                  {stop.evidenceImageUrl ? (
+                  {'evidenceImageUrl' in stop && stop.evidenceImageUrl ? (
                     <Image
                       source={{ uri: stop.evidenceImageUrl }}
                       style={styles.stopImage}
@@ -132,7 +142,7 @@ export default function TripViewerScreen() {
                   ) : null}
                   <Text style={styles.place}>{stop.placeName ?? 'Unknown place'}</Text>
                   <Text style={styles.kind}>{stop.placeType}</Text>
-                  {stop.noteSuggestion ? (
+                  {'noteSuggestion' in stop && stop.noteSuggestion ? (
                     <Text style={styles.note}>“{stop.noteSuggestion}”</Text>
                   ) : null}
                 </View>
@@ -142,11 +152,13 @@ export default function TripViewerScreen() {
         ))}
       </View>
       {message ? <Text style={styles.message}>{message}</Text> : null}
-      <Text style={styles.identity}>
-        trip_id · {trip.id}
-        {`\n`}owner_user_id · {trip.ownerUserId}
-        {`\n`}tenant_id · {trip.tenantId}
-      </Text>
+      {'tenantId' in trip ? (
+        <Text style={styles.identity}>
+          trip_id · {trip.id}
+          {`\n`}owner_user_id · {trip.ownerUserId}
+          {`\n`}tenant_id · {trip.tenantId}
+        </Text>
+      ) : null}
     </Screen>
   );
 }

@@ -307,11 +307,15 @@ async def test_loopmessage_delivery_status_is_authenticated_and_acknowledged(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["test", "production"])
 async def test_whatsapp_verifies_meta_webhook_and_uses_configured_scope(
     coordinator: FakeCoordinator,
+    environment: str,
 ) -> None:
     settings = Settings(
-        app_env="test",
+        _env_file=None,
+        app_env=environment,
+        internal_api_key=None,
         whatsapp_tenant_id=TENANT_ID,
         whatsapp_user_id=USER_ID,
     )
@@ -416,3 +420,52 @@ async def test_resend_uses_verified_raw_body_and_requires_svix_id(
 def test_development_scope_defaults_are_stable() -> None:
     assert MessageRequest.model_validate({}).model_dump()
     assert DEVELOPMENT_TENANT_ID != DEVELOPMENT_USER_ID
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("environment", ["staging", "production"])
+@pytest.mark.parametrize("key", [None, "", "   "])
+async def test_private_routes_fail_closed_without_service_auth(coordinator, environment, key):
+    settings = Settings(_env_file=None, app_env=environment, internal_api_key=key)
+    app = create_app(settings=settings, coordinator=coordinator)
+    requests = [
+        ("GET", f"/v1/trips/{uuid4()}", None),
+        ("POST", "/v1/messages", {"text": "hello"}),
+        ("POST", "/v1/events", {"event_type": "flight.delay", "payload": {}}),
+        ("POST", f"/v1/approvals/{uuid4()}/respond", {"decision": "approved"}),
+        ("GET", "/v1/weather?location=Paris", None),
+        ("GET", "/api/weather?location=Paris", None),
+        ("GET", "/v1/flights/status?airline=DL&flightNumber=435&date=2026-09-04", None),
+        ("GET", "/api/flights/status?airline=DL&flightNumber=435&date=2026-09-04", None),
+    ]
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for method, path, body in requests:
+            response = await client.request(
+                method, path, headers=headers(internal_key="forged"), json=body
+            )
+            assert response.status_code == 503, (path, response.text)
+    assert not coordinator.messages and not coordinator.events and not coordinator.approvals
+
+
+@pytest.mark.asyncio
+async def test_production_service_key_required_but_valid_gateway_request_works(coordinator):
+    app = create_app(
+        settings=Settings(
+            _env_file=None, app_env="production", internal_api_key="test-gateway-key"
+        ),
+        coordinator=coordinator,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        for key in [None, "wrong"]:
+            assert (
+                await client.get(f"/v1/trips/{uuid4()}", headers=headers(internal_key=key))
+            ).status_code == 401
+        response = await client.get(
+            f"/v1/trips/{uuid4()}", headers=headers(internal_key="test-gateway-key")
+        )
+        assert response.status_code == 200
+        assert response.json()["user_id"] == str(USER_ID)

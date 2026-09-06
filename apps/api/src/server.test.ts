@@ -2,6 +2,99 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { buildApp } from './server.js';
 import { demoStore } from './store.js';
+import { publicTrip } from '@vayca/domain';
+
+test('every public surface uses the safe snapshot and omits unlisted collections', async () => {
+  const app = buildApp();
+  const source = structuredClone(demoStore.getTrip('trip-maya-barcelona')!);
+  source.id = 'trip-public-boundary';
+  source.slug = 'public-boundary';
+  source.days[0]!.stops[0]!.evidenceSummary = 'PRIVATE_SENTINEL';
+  source.days[0]!.stops[0]!.evidenceImageUrl = 'file:///PRIVATE_SENTINEL';
+  source.coverMediaUrl = 'https://private.example/PRIVATE_SENTINEL';
+  for (const day of source.days) for (const stop of day.stops) stop.needsConfirmation = false;
+  demoStore.trips.set(source.id, source);
+  demoStore.publications.set(source.id, publicTrip(source));
+  const unlisted = {
+    ...structuredClone(source),
+    id: 'trip-unlisted-boundary',
+    slug: 'unlisted-boundary',
+    visibility: 'unlisted' as const,
+  };
+  demoStore.trips.set(unlisted.id, unlisted);
+  demoStore.publications.set(unlisted.id, publicTrip(unlisted));
+  const login = await app.inject({ method: 'POST', url: '/v1/auth/demo' });
+  const headers = { authorization: `Bearer ${login.json().token}` };
+  const forbidden =
+    /"(?:email|tenantId|ownerUserId|profileId|evidenceMediaAssetIds|evidenceSummary|evidenceImageUrl|latitude|longitude|mapPoints|clientKey|noteSuggestion|sources|selectedMediaAssetIds|coverMediaAssetId)"|PRIVATE_SENTINEL/;
+  try {
+    for (const url of [
+      '/v1/users/maya',
+      '/v1/users/maya/trips',
+      '/v1/public/users/maya',
+      '/v1/feed/following',
+      '/v1/discover/trips',
+      '/v1/discover/users',
+      `/v1/public/trips/${source.slug}`,
+    ]) {
+      const response = await app.inject({ method: 'GET', url, headers });
+      assert.equal(response.statusCode, 200, url);
+      assert.doesNotMatch(response.body, forbidden, url);
+      assert.doesNotMatch(response.body, /trip-unlisted-boundary/, url);
+    }
+    const direct = await app.inject({ method: 'GET', url: '/v1/public/trips/unlisted-boundary' });
+    assert.equal(direct.statusCode, 200);
+    assert.doesNotMatch(direct.body, forbidden);
+    source.title = 'PRIVATE_SENTINEL';
+    source.days[0]!.stops[0]!.placeName = 'PRIVATE_SENTINEL';
+    const frozen = await app.inject({ method: 'GET', url: `/v1/public/trips/${source.slug}` });
+    assert.doesNotMatch(frozen.body, /PRIVATE_SENTINEL/);
+    const clone = await app.inject({
+      method: 'POST',
+      url: `/v1/trips/${source.id}/clone`,
+      headers,
+    });
+    assert.equal(clone.statusCode, 201);
+    assert.doesNotMatch(clone.body, /PRIVATE_SENTINEL/);
+    assert.equal(clone.json().trip.tenantId, 'tenant-neha');
+    assert.equal(clone.json().trip.days[0].stops[0].latitude, null);
+    assert.deepEqual(clone.json().trip.days[0].stops[0].evidenceMediaAssetIds, []);
+    demoStore.trips.delete(clone.json().trip.id);
+    source.visibility = 'private';
+    const revoked = await app.inject({ method: 'GET', url: `/v1/public/trips/${source.slug}` });
+    assert.equal(revoked.statusCode, 404);
+  } finally {
+    for (const id of [source.id, unlisted.id]) {
+      demoStore.trips.delete(id);
+      demoStore.publications.delete(id);
+    }
+    await app.close();
+  }
+});
+
+test('public sharing rejects photos without mutating the owner record', async () => {
+  const app = buildApp();
+  const login = await app.inject({ method: 'POST', url: '/v1/auth/demo' });
+  const source = demoStore.getTrip('trip-neha-lisbon')!;
+  const before = structuredClone(source);
+  const response = await app.inject({
+    method: 'POST',
+    url: `/v1/trips/${source.id}/publish`,
+    headers: { authorization: `Bearer ${login.json().token}` },
+    payload: {
+      title: source.title,
+      summary: source.summary,
+      visibility: 'public',
+      selectedMediaAssetIds: ['raw-photo'],
+      coverMediaAssetId: 'raw-photo',
+      tags: [],
+    },
+  });
+  assert.equal(response.statusCode, 409);
+  assert.equal(response.json().error.code, 'PUBLIC_MEDIA_UNAVAILABLE');
+  assert.deepEqual(source, before);
+  await app.close();
+});
 
 test('public trips are readable without a session', async () => {
   const app = buildApp();
@@ -76,6 +169,17 @@ test('created accounts own camera-roll reconstruction metadata', async () => {
   assert.match(session.user.id, /^user-/);
   assert.match(session.user.profileId, /^profile-/);
   assert.match(session.user.tenantId, /^tenant-/);
+
+  for (const path of [
+    `/v1/users/${username}`,
+    `/v1/users/${username}/trips`,
+    `/v1/public/users/${username}`,
+  ]) {
+    const hidden = await app.inject({ method: 'GET', url: path });
+    assert.equal(hidden.statusCode, 404);
+  }
+  const hiddenSearch = await app.inject({ method: 'GET', url: `/v1/discover/users?q=${username}` });
+  assert.deepEqual(hiddenSearch.json().items, []);
 
   const emptyTrips = await app.inject({
     method: 'GET',
@@ -261,7 +365,43 @@ test('published trips resolve back to the publishing tenant by slug', async () =
   });
   assert.equal(publicResponse.statusCode, 200);
   assert.equal(publicResponse.json().trip.id, 'trip-neha-barcelona-progress');
-  assert.equal(publicResponse.json().trip.ownerUserId, 'user-neha');
-  assert.equal(publicResponse.json().trip.tenantId, 'tenant-neha');
+  assert.equal(publicResponse.json().trip.ownerUserId, undefined);
+  assert.equal(publicResponse.json().trip.tenantId, undefined);
+  const edit = await app.inject({
+    method: 'PATCH',
+    url: `/v1/trips/${trip.id}`,
+    headers: { authorization: `Bearer ${token}` },
+    payload: { summary: 'Updated itinerary text' },
+  });
+  assert.equal(edit.statusCode, 200);
+  const unchanged = await app.inject({ method: 'GET', url: `/v1/public/trips/${trip.slug}` });
+  assert.equal(unchanged.json().trip.summary, 'A draft.');
+  const republish = await app.inject({
+    method: 'POST',
+    url: `/v1/trips/${trip.id}/publish`,
+    headers: {
+      authorization: `Bearer ${token}`,
+      'idempotency-key': `publish-${trip.id}-${edit.json().trip.version}`,
+    },
+    payload: {
+      title: trip.title,
+      summary: 'Updated itinerary text',
+      visibility: 'public',
+      selectedMediaAssetIds: [],
+      coverMediaAssetId: null,
+      tags: [],
+    },
+  });
+  assert.equal(republish.statusCode, 200);
+  const updated = await app.inject({ method: 'GET', url: `/v1/public/trips/${trip.slug}` });
+  assert.equal(updated.json().trip.summary, 'Updated itinerary text');
+  const unpublish = await app.inject({
+    method: 'POST',
+    url: `/v1/trips/${trip.id}/unpublish`,
+    headers: { authorization: `Bearer ${token}` },
+  });
+  assert.equal(unpublish.statusCode, 200);
+  const revoked = await app.inject({ method: 'GET', url: `/v1/public/trips/${trip.slug}` });
+  assert.equal(revoked.statusCode, 404);
   await app.close();
 });

@@ -3,6 +3,8 @@ import {
   buildTripDraftFromEvidence,
   clonePublicTrip,
   normalizeUsername,
+  publicTrip,
+  type PublicTrip,
   type PhotoEvidence,
   type ReconstructionJob,
   type TripDraft,
@@ -55,6 +57,7 @@ const stageSequence: ReconstructionJob['stage'][] = [
 export class DemoStore {
   readonly users = new Map<string, DemoUser>();
   readonly trips = new Map<string, TripDraft>();
+  readonly publications = new Map<string, PublicTrip>();
   readonly jobs = new Map<string, ReconstructionJob>();
   readonly sessions = new Map<string, { userId: string; expiresAt: string }>();
   readonly follows = new Set<string>();
@@ -68,7 +71,11 @@ export class DemoStore {
   constructor(options: { seedDemo?: boolean } = {}) {
     if (!options.seedDemo) return;
     for (const user of users) this.users.set(user.id, user);
-    for (const trip of demoTrips) this.trips.set(trip.id, cloneFixture(trip));
+    for (const trip of demoTrips) {
+      this.trips.set(trip.id, cloneFixture(trip));
+      if (trip.status === 'published' && trip.visibility !== 'private')
+        this.publications.set(trip.id, publicTrip(trip));
+    }
     for (const job of initialJobs) this.jobs.set(job.id, { ...job });
     this.photoEvidence.push(...demoPhotoEvidence);
     this.follows.add('tenant-neha:user-neha:user-maya');
@@ -116,13 +123,23 @@ export class DemoStore {
     return this.trips.get(id);
   }
 
-  getPublicTrip(slugOrId: string): TripDraft | undefined {
-    return [...this.trips.values()].find(
+  getPublicTrip(slugOrId: string): PublicTrip | undefined {
+    const trip = [...this.trips.values()].find(
       (trip) =>
         (trip.slug === slugOrId || trip.id === slugOrId) &&
         trip.status === 'published' &&
         trip.visibility !== 'private',
     );
+    return trip ? this.publications.get(trip.id) : undefined;
+  }
+
+  listPublicTrips(): PublicTrip[] {
+    return [...this.trips.values()]
+      .filter((trip) => trip.status === 'published' && trip.visibility === 'public')
+      .flatMap((trip) => {
+        const snapshot = this.publications.get(trip.id);
+        return snapshot ? [snapshot] : [];
+      });
   }
 
   createTrip(
@@ -229,7 +246,7 @@ export class DemoStore {
     return job;
   }
 
-  cloneTrip(source: TripDraft, ownerUserId: string, tenantId: string): TripDraft {
+  cloneTrip(source: PublicTrip, ownerUserId: string, tenantId: string): TripDraft {
     const clone = clonePublicTrip(source, `trip-${randomUUID()}`, ownerUserId, tenantId);
     this.trips.set(clone.id, clone);
     return clone;

@@ -1,5 +1,6 @@
 ## 1. Contain exposed authority and publication
 
+- **Status (2026-09-06):** code implemented and API regressions pass; native QA and deployed-origin verification remain blocked/unverified. Public sharing is text-only until trusted media derivatives exist. See [implementation verification](VAYCA_IMPLEMENTATION_VERIFICATION.md). Tasks 2–8 below remain unimplemented by this change.
 - **Priority:** P0
 - **Goal:** no caller-selected identity or unintended public data access.
 - **Why:** security findings S1, S5, S6 and S7 block real-user trust.

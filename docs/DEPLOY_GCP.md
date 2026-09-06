@@ -110,18 +110,24 @@ the migration to complete. Set `MONITOR_TENANT_ID` in
 shown above) before using the monitor deployment. The monitor has no Service
 or public port.
 
-The agent Service is a sandbox `LoadBalancer` for webhook testing. It exposes
-HTTP; WhatsApp production callbacks still need HTTPS. Use a domain plus a GKE
-managed certificate/Ingress, or a named Cloudflare Tunnel as the temporary
-TLS edge. Do not tunnel the whole private API: only expose `/webhooks/whatsapp`.
+The agent Service is `ClusterIP`: it does not expose an internet address.
+Use an explicitly route-restricted HTTPS gateway for WhatsApp callbacks; never
+forward the whole private API. The gateway is not provisioned by this manifest.
+Applying this change to an existing LoadBalancer removes its direct public endpoint,
+so arrange the gateway and obtain deployment approval first.
 
-After the Service receives an external address, test the public boundary before
-configuring Meta:
+Outside development/test, private routes return 503 if `INTERNAL_API_KEY` is
+missing or blank, and 401 for a missing/wrong request key. This is a trusted
+gateway credential, not a mobile credential. Independently authenticated webhooks
+and itinerary grants continue working without this key.
+
+Check the private origin locally with a port-forward (in a separate terminal):
 
 ```sh
 kubectl -n vk-sandbox get service vk-agent
-curl http://EXTERNAL_IP/health
-curl http://EXTERNAL_IP/ready
+kubectl -n vk-sandbox port-forward service/vk-agent 8000:80
+curl http://127.0.0.1:8000/health
+curl http://127.0.0.1:8000/ready
 ```
 
 Redeploy an immutable image tag with the same `make build`, `make push`, and

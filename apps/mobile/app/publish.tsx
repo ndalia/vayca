@@ -61,13 +61,13 @@ export default function PublishScreen() {
     try {
       const result = await apiRequest<{ trip: TripDraft }>(`/v1/trips/${trip.id}/publish`, {
         method: 'POST',
-        headers: { 'idempotency-key': `publish-${trip.id}` },
+        headers: { 'idempotency-key': `publish-${trip.id}-${trip.version}` },
         body: JSON.stringify({
           title,
           summary,
           visibility,
-          selectedMediaAssetIds: selectedPhotoAssetIds,
-          coverMediaAssetId,
+          selectedMediaAssetIds: visibility === 'private' ? selectedPhotoAssetIds : [],
+          coverMediaAssetId: visibility === 'private' ? coverMediaAssetId : null,
           tags: (trip.tags ?? []).filter((tag) => tag !== 'draft').slice(0, 5),
         }),
       });
@@ -146,15 +146,17 @@ export default function PublishScreen() {
         <Text style={styles.eyebrow}>PUBLICATION PREVIEW</Text>
         <Text style={styles.title}>Choose what the{`\n`}world gets to see.</Text>
         <Text style={styles.body}>
-          Only the itinerary and photos you explicitly select become public. Raw evidence stays in
-          your tenant.
+          Sharing is text-only for now. Review the title, summary, dates and places; photos, exact
+          coordinates and raw evidence stay private.
         </Text>
       </View>
       <View style={styles.preview}>
         {(() => {
           const coverUri =
-            photosForTrip.find((photo) => photo.mediaAssetId === coverMediaAssetId)?.uri ??
-            trip.coverMediaUrl;
+            visibility === 'private'
+              ? (photosForTrip.find((photo) => photo.mediaAssetId === coverMediaAssetId)?.uri ??
+                trip.coverMediaUrl)
+              : null;
           return coverUri ? (
             <Image
               source={{ uri: coverUri }}
@@ -175,7 +177,7 @@ export default function PublishScreen() {
         </Text>
         <Text style={styles.previewSummary}>{summary}</Text>
       </View>
-      {photosForTrip.length ? (
+      {visibility === 'private' && photosForTrip.length ? (
         <View style={styles.photoPicker}>
           <Text style={styles.label}>ATTACHED PHOTOS · {selectedPhotoAssetIds.length}</Text>
           <Text style={styles.photoHint}>
@@ -265,9 +267,9 @@ export default function PublishScreen() {
       <View style={styles.warning}>
         <Text style={styles.warningTitle}>Before you publish</Text>
         <Text style={styles.body}>
-          Review screenshots, booking numbers, barcodes, hotel details, and exact home locations.
-          VAYCA’s detection is helpful, not perfect. The shareable part of this beta is the
-          itinerary and GPS sketch; selected originals remain local until storage is connected.
+          Anyone with a shared link can read the itinerary text. Remove booking numbers, private
+          addresses and other sensitive text before publishing. Photos and GPS sketches are not
+          shared in this beta.
         </Text>
       </View>
       {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}

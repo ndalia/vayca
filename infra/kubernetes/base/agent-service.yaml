@@ -6,7 +6,8 @@ metadata:
   labels:
     app.kubernetes.io/name: vk-agent
 spec:
-  type: LoadBalancer
+  # Private origin. Expose only verified webhook/editor routes through a TLS gateway.
+  type: ClusterIP
   selector:
     app.kubernetes.io/name: vk-agent
   ports:

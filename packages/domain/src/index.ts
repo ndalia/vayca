@@ -608,18 +608,82 @@ export function buildTripDraftFromEvidence(
   };
 }
 
-export function visiblePublicStop(stop: TripStopCandidate): boolean {
-  return Boolean(stop.placeName || stop.locality || stop.noteSuggestion);
+export type PublicProfile = Pick<Profile, 'username' | 'displayName' | 'bio'>;
+export type PublicStop = Pick<
+  TripStopCandidate,
+  'id' | 'placeName' | 'placeType' | 'approximateStartTime' | 'approximateEndTime'
+>;
+export type PublicDay = Pick<TripDayDraft, 'id' | 'dayNumber' | 'localDate' | 'title'> & {
+  stops: PublicStop[];
+};
+export type PublicTrip = Pick<
+  TripDraft,
+  | 'id'
+  | 'title'
+  | 'city'
+  | 'region'
+  | 'country'
+  | 'timezone'
+  | 'startDate'
+  | 'endDate'
+  | 'summary'
+  | 'status'
+  | 'visibility'
+  | 'slug'
+  | 'tags'
+  | 'version'
+  | 'publishedAt'
+> & { coverMediaUrl: null; days: PublicDay[] };
+
+export function publicProfile(profile: PublicProfile): PublicProfile {
+  return { username: profile.username, displayName: profile.displayName, bio: profile.bio };
+}
+
+/** Explicit allowlist. Raw media stays private until trusted derivatives are implemented. */
+export function publicTrip(trip: TripDraft | PublicTrip): PublicTrip {
+  return {
+    id: trip.id,
+    title: trip.title,
+    city: trip.city,
+    region: trip.region,
+    country: trip.country,
+    timezone: trip.timezone,
+    startDate: trip.startDate,
+    endDate: trip.endDate,
+    summary: trip.summary,
+    status: trip.status,
+    visibility: trip.visibility,
+    slug: trip.slug,
+    tags: [...trip.tags],
+    version: trip.version,
+    publishedAt: trip.publishedAt,
+    coverMediaUrl: null,
+    days: trip.days.map((day, dayIndex) => ({
+      id: `${trip.id}-day-${dayIndex + 1}`,
+      dayNumber: day.dayNumber,
+      localDate: day.localDate,
+      title: day.title,
+      stops: day.stops
+        .filter((stop) => !('needsConfirmation' in stop) || !stop.needsConfirmation)
+        .map((stop, stopIndex) => ({
+          id: `${trip.id}-day-${dayIndex + 1}-stop-${stopIndex + 1}`,
+          placeName: stop.placeName,
+          placeType: stop.placeType,
+          approximateStartTime: stop.approximateStartTime,
+          approximateEndTime: stop.approximateEndTime,
+        })),
+    })),
+  };
 }
 
 export function clonePublicTrip(
-  source: TripDraft,
+  source: TripDraft | PublicTrip,
   newId: string,
   ownerUserId: string,
   tenantId = `tenant-${ownerUserId}`,
 ): TripDraft {
   return {
-    ...source,
+    ...publicTrip(source),
     id: newId,
     tenantId,
     ownerUserId,
@@ -631,28 +695,29 @@ export function clonePublicTrip(
     publishedAt: null,
     clonedFromTripId: source.id,
     version: 1,
-    days: source.days.map((day) => ({
+    days: publicTrip(source).days.map((day) => ({
       ...day,
       id: `${newId}-${day.dayNumber}`,
-      stops: day.stops.filter(visiblePublicStop).map((stop) => ({
+      summary: '',
+      stops: day.stops.map((stop, index) => ({
         ...stop,
-        id: `${newId}-${stop.clientKey}-id`,
-        clientKey: `${newId}-${stop.clientKey}`,
+        id: `${newId}-${day.dayNumber}-${index + 1}-id`,
+        clientKey: `${newId}-${day.dayNumber}-${index + 1}`,
         evidenceMediaAssetIds: [],
         evidenceImageUrl: null,
         sources: ['user'],
         needsConfirmation: false,
         uncertaintyReason: null,
+        latitude: null,
+        longitude: null,
+        locality: null,
+        noteSuggestion: null,
+        confidence: 0,
+        confidenceLevel: 'uncertain',
+        evidenceSummary: '',
+        sentiment: null,
       })),
-      mapPoints: day.stops
-        .filter(visiblePublicStop)
-        .filter((stop) => stop.latitude !== null && stop.longitude !== null)
-        .map((stop, index) => ({
-          id: `${newId}-${day.dayNumber}-point-${index + 1}`,
-          latitude: stop.latitude as number,
-          longitude: stop.longitude as number,
-          label: stop.placeName,
-        })),
+      mapPoints: [],
     })),
     selectedMediaAssetIds: [],
     coverMediaAssetId: null,

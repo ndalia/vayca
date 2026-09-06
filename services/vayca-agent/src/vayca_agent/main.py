@@ -123,7 +123,7 @@ def _secret_value(value: object) -> str | None:
 
 
 def _settings_env(settings: Any) -> str:
-    return str(getattr(settings, "app_env", "development")).lower()
+    return str(getattr(settings, "app_env", "")).lower()
 
 
 def _request_id(request: Request) -> str:
@@ -173,8 +173,13 @@ def _scope(request: Request, settings: Any, *, require_user: bool = True) -> Req
 
 def _require_internal_key(request: Request, settings: Any) -> None:
     expected = _secret_value(getattr(settings, "internal_api_key", None))
-    if expected is None:
-        return
+    if expected is None or not expected.strip():
+        if _settings_env(settings) in {"development", "test"}:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="private API authentication is not configured",
+        )
     supplied = request.headers.get("x-internal-api-key")
     if not supplied or not secrets.compare_digest(supplied, expected):
         raise HTTPException(

@@ -6,7 +6,7 @@ import { Screen, SectionHeading } from '../../components/Screen';
 import { TripDossier } from '../../components/TripDossier';
 import { Wordmark } from '../../components/Wordmark';
 import { apiRequest } from '../../lib/api';
-import type { TripDraft } from '@vayca/domain';
+import type { PublicTrip } from '@vayca/domain';
 
 export default function DiscoverScreen() {
   const [query, setQuery] = useState('');
@@ -14,7 +14,7 @@ export default function DiscoverScreen() {
     queryKey: ['discover', query],
     queryFn: async () =>
       (
-        await apiRequest<{ items: TripDraft[] }>(
+        await apiRequest<{ items: PublicTrip[] }>(
           `/v1/discover/trips?q=${encodeURIComponent(query)}`,
         )
       ).items ?? [],
@@ -44,7 +44,12 @@ export default function DiscoverScreen() {
               key={trip.id}
               trip={trip}
               author="VAYCA traveler"
-              onPress={() => router.push({ pathname: '/trip/[id]', params: { id: trip.id } })}
+              onPress={() =>
+                router.push({
+                  pathname: '/trip/[id]',
+                  params: { id: trip.id, slug: trip.slug ?? trip.id },
+                })
+              }
             />
           ))
         ) : (

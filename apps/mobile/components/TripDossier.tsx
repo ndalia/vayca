@@ -1,6 +1,6 @@
 import { Image } from 'expo-image';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import type { TripDraft } from '@vayca/domain';
+import type { PublicTrip, TripDraft } from '@vayca/domain';
 import { formatDateRange, dayCount } from '../lib/format';
 
 export function TripDossier({
@@ -10,7 +10,7 @@ export function TripDossier({
   onSave,
   saved = false,
 }: {
-  trip: TripDraft;
+  trip: TripDraft | PublicTrip;
   author?: string;
   onPress?: () => void;
   onSave?: () => void;

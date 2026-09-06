@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useState } from 'react';
 import { StyleSheet, Text, View } from 'react-native';
@@ -6,19 +5,19 @@ import { Button } from '../../components/Button';
 import { Screen } from '../../components/Screen';
 import { TripDossier } from '../../components/TripDossier';
 import { Wordmark } from '../../components/Wordmark';
-import { apiRequest, type AccountIdentity } from '../../lib/api';
-import type { TripDraft } from '@vayca/domain';
+import { apiRequest } from '../../lib/api';
+import type { PublicProfile, PublicTrip } from '@vayca/domain';
 
 export default function ProfileScreen() {
   const { username } = useLocalSearchParams<{ username: string }>();
-  const [profile, setProfile] = useState<AccountIdentity | null>(null);
-  const [trips, setTrips] = useState<TripDraft[]>([]);
+  const [profile, setProfile] = useState<PublicProfile | null>(null);
+  const [trips, setTrips] = useState<PublicTrip[]>([]);
   const [following, setFollowing] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   useEffect(() => {
     if (!username) return;
-    apiRequest<{ profile: AccountIdentity; trips: TripDraft[] }>(`/v1/public/users/${username}`)
+    apiRequest<{ profile: PublicProfile; trips: PublicTrip[] }>(`/v1/public/users/${username}`)
       .then((result) => {
         setProfile(result.profile);
         setTrips(result.trips);
@@ -40,18 +39,9 @@ export default function ProfileScreen() {
     <Screen contentStyle={styles.content}>
       <Wordmark back />
       <View style={styles.profile}>
-        {profile.avatarUrl ? (
-          <Image
-            source={{ uri: profile.avatarUrl }}
-            style={styles.avatar}
-            contentFit="cover"
-            accessibilityLabel={`${profile.displayName} profile photo`}
-          />
-        ) : (
-          <View style={styles.avatarPlaceholder}>
-            <Text style={styles.avatarLetter}>{profile.displayName[0] ?? '?'}</Text>
-          </View>
-        )}
+        <View style={styles.avatarPlaceholder}>
+          <Text style={styles.avatarLetter}>{profile.displayName[0] ?? '?'}</Text>
+        </View>
         <Text style={styles.name}>{profile.displayName}</Text>
         <Text style={styles.handle}>@{profile.username}</Text>
         <Text style={styles.bio}>{profile.bio}</Text>
@@ -77,18 +67,18 @@ export default function ProfileScreen() {
             <TripDossier
               key={trip.id}
               trip={trip}
-              onPress={() => router.push({ pathname: '/trip/[id]', params: { id: trip.id } })}
+              onPress={() =>
+                router.push({
+                  pathname: '/trip/[id]',
+                  params: { id: trip.id, slug: trip.slug ?? trip.id },
+                })
+              }
             />
           ))
         ) : (
           <Text style={styles.bio}>No shared trips yet.</Text>
         )}
       </View>
-      <Text style={styles.identity}>
-        profile_id · {profile.profileId}
-        {`\n`}user_id · {profile.id}
-        {`\n`}tenant_id · {profile.tenantId}
-      </Text>
       {errorMessage ? <Text style={styles.error}>{errorMessage}</Text> : null}
     </Screen>
   );
@@ -97,13 +87,6 @@ export default function ProfileScreen() {
 const styles = StyleSheet.create({
   content: { paddingHorizontal: 0, gap: 24 },
   profile: { paddingHorizontal: 20, alignItems: 'center', gap: 7 },
-  avatar: {
-    width: 100,
-    height: 100,
-    borderRadius: 50,
-    backgroundColor: '#D9DED5',
-    marginBottom: 6,
-  },
   avatarPlaceholder: {
     width: 100,
     height: 100,
@@ -119,12 +102,5 @@ const styles = StyleSheet.create({
   bio: { color: '#6F766D', fontSize: 14, textAlign: 'center', maxWidth: 280, lineHeight: 20 },
   trips: { paddingHorizontal: 20, gap: 14 },
   section: { color: '#6F766D', fontSize: 10, fontWeight: '700', letterSpacing: 1.4 },
-  identity: {
-    color: '#9EA69C',
-    fontFamily: 'monospace',
-    fontSize: 9,
-    lineHeight: 16,
-    paddingHorizontal: 20,
-  },
   error: { color: '#A6554D', fontSize: 12, paddingHorizontal: 20 },
 });

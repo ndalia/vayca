@@ -12,7 +12,13 @@ import {
   reconstructionInputSchema,
   updateStopSchema,
 } from '@vayca/contracts';
-import { normalizeUsername, slugify, type ReconstructionJob } from '@vayca/domain';
+import {
+  normalizeUsername,
+  publicProfile,
+  publicTrip,
+  slugify,
+  type ReconstructionJob,
+} from '@vayca/domain';
 import { consoleLogger } from '@vayca/observability';
 import { demoStore, type DemoUser } from './store.js';
 
@@ -68,6 +74,17 @@ function issueSession(user: DemoUser): { token: string; user: DemoUser } {
     expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
   });
   return { token, user };
+}
+
+function publicTripsFor(user: DemoUser) {
+  return demoStore
+    .listPublicTrips()
+    .filter((trip) => demoStore.getTrip(trip.id)?.ownerUserId === user.id);
+}
+
+function visibleProfile(username: string) {
+  const user = demoStore.findUserByUsername(username);
+  return user && publicTripsFor(user).length ? user : undefined;
 }
 
 export function buildApp() {
@@ -172,28 +189,17 @@ export function buildApp() {
 
   app.get('/v1/users/:username', async (request, reply) => {
     const username = (request.params as { username: string }).username;
-    const user = demoStore.findUserByUsername(username);
+    const user = visibleProfile(username);
     if (!user) return error(reply, request, 404, 'NOT_FOUND', 'Profile not found.');
-    const trips = [...demoStore.trips.values()].filter(
-      (trip) =>
-        trip.ownerUserId === user.id &&
-        trip.status === 'published' &&
-        trip.visibility !== 'private',
-    );
-    return reply.send({ profile: user, trips });
+    return reply.send({ profile: publicProfile(user), trips: publicTripsFor(user) });
   });
 
   app.get('/v1/users/:username/trips', async (request, reply) => {
     const username = (request.params as { username: string }).username;
-    const user = demoStore.findUserByUsername(username);
+    const user = visibleProfile(username);
     if (!user) return error(reply, request, 404, 'NOT_FOUND', 'Profile not found.');
     return reply.send({
-      trips: [...demoStore.trips.values()].filter(
-        (trip) =>
-          trip.ownerUserId === user.id &&
-          trip.status === 'published' &&
-          trip.visibility !== 'private',
-      ),
+      trips: publicTripsFor(user),
     });
   });
 
@@ -223,10 +229,11 @@ export function buildApp() {
     const following = [...demoStore.follows]
       .filter((pair) => pair.startsWith(`${actor.tenantId}:${actor.id}:`))
       .map((pair) => pair.split(':')[2]);
-    const trips = [...demoStore.trips.values()]
+    const trips = demoStore
+      .listPublicTrips()
       .filter(
         (trip) =>
-          following.includes(trip.ownerUserId) &&
+          following.includes(demoStore.getTrip(trip.id)!.ownerUserId) &&
           trip.status === 'published' &&
           trip.visibility === 'public',
       )
@@ -236,21 +243,27 @@ export function buildApp() {
 
   app.get('/v1/discover/trips', async (request, reply) => {
     const q = String((request.query as { q?: string }).q ?? '').toLowerCase();
-    const trips = [...demoStore.trips.values()].filter(
-      (trip) =>
-        trip.status === 'published' &&
-        trip.visibility === 'public' &&
-        (!q || `${trip.title} ${trip.city} ${trip.country}`.toLowerCase().includes(q)),
-    );
+    const trips = demoStore
+      .listPublicTrips()
+      .filter(
+        (trip) =>
+          trip.status === 'published' &&
+          trip.visibility === 'public' &&
+          (!q || `${trip.title} ${trip.city} ${trip.country}`.toLowerCase().includes(q)),
+      );
     return reply.send({ items: trips, nextCursor: null });
   });
 
   app.get('/v1/discover/users', async (request, reply) => {
     const q = String((request.query as { q?: string }).q ?? '').toLowerCase();
     return reply.send({
-      items: [...demoStore.users.values()].filter(
-        (user) => !q || `${user.username} ${user.displayName}`.toLowerCase().includes(q),
-      ),
+      items: [...demoStore.users.values()]
+        .filter(
+          (user) =>
+            publicTripsFor(user).length > 0 &&
+            (!q || `${user.username} ${user.displayName}`.toLowerCase().includes(q)),
+        )
+        .map(publicProfile),
       nextCursor: null,
     });
   });
@@ -485,7 +498,7 @@ export function buildApp() {
         'Publication details need another look.',
       );
     return reply.send({
-      trip,
+      trip: publicTrip({ ...trip, ...payload.data }),
       publication: payload.data,
       warnings: trip.days.flatMap((day) =>
         day.stops
@@ -509,6 +522,17 @@ export function buildApp() {
         400,
         'VALIDATION_ERROR',
         'Publication details need another look.',
+      );
+    if (
+      parsed.data.visibility !== 'private' &&
+      (parsed.data.selectedMediaAssetIds.length || parsed.data.coverMediaAssetId)
+    )
+      return error(
+        reply,
+        request,
+        409,
+        'PUBLIC_MEDIA_UNAVAILABLE',
+        'Public sharing is text-only for now. Deselect photos; originals remain private.',
       );
     const knownAssetIds = new Set(
       demoStore.getJobPhotos(trip.id, user.tenantId).map((photo) => photo.mediaAssetId),
@@ -546,12 +570,16 @@ export function buildApp() {
     trip.summary = parsed.data.summary;
     trip.tags = parsed.data.tags;
     trip.visibility = parsed.data.visibility;
-    trip.selectedMediaAssetIds = parsed.data.selectedMediaAssetIds;
-    trip.coverMediaAssetId = parsed.data.coverMediaAssetId;
+    if (parsed.data.visibility === 'private') {
+      trip.selectedMediaAssetIds = parsed.data.selectedMediaAssetIds;
+      trip.coverMediaAssetId = parsed.data.coverMediaAssetId;
+    }
     trip.slug = `${slugify(trip.title)}-${trip.id.slice(-6)}`;
     trip.status = 'published';
     trip.publishedAt = new Date().toISOString();
     trip.version += 1;
+    if (trip.visibility !== 'private') demoStore.publications.set(trip.id, publicTrip(trip));
+    else demoStore.publications.delete(trip.id);
     const response = { trip };
     demoStore.idempotency.set(cacheKey, response);
     return reply.send(response);
@@ -573,7 +601,7 @@ export function buildApp() {
   app.post('/v1/trips/:id/clone', async (request, reply) => {
     const user = requireUser(request as unknown as RequestContext, reply);
     if (!user) return;
-    const source = demoStore.getTrip((request.params as { id: string }).id);
+    const source = demoStore.getPublicTrip((request.params as { id: string }).id);
     if (!source || source.status !== 'published' || source.visibility === 'private')
       return error(reply, request, 404, 'NOT_FOUND', 'That trip is not available.');
     return reply.code(201).send({ trip: demoStore.cloneTrip(source, user.id, user.tenantId) });
@@ -601,21 +629,17 @@ export function buildApp() {
     const trip = demoStore.getPublicTrip(slug);
     if (!trip)
       return error(reply, request, 404, 'NOT_FOUND', 'This trip is private or unavailable.');
-    const author = demoStore.users.get(trip.ownerUserId);
-    return reply.send({ trip, author: author ?? null });
+    const source = demoStore.getTrip(trip.id);
+    const author = source && demoStore.users.get(source.ownerUserId);
+    return reply.send({ trip, author: author ? publicProfile(author) : null });
   });
 
   app.get('/v1/public/users/:username', async (request, reply) => {
-    const user = demoStore.findUserByUsername((request.params as { username: string }).username);
+    const user = visibleProfile((request.params as { username: string }).username);
     if (!user) return error(reply, request, 404, 'NOT_FOUND', 'Profile not found.');
     return reply.send({
-      profile: user,
-      trips: [...demoStore.trips.values()].filter(
-        (trip) =>
-          trip.ownerUserId === user.id &&
-          trip.status === 'published' &&
-          trip.visibility === 'public',
-      ),
+      profile: publicProfile(user),
+      trips: publicTripsFor(user),
     });
   });
 
