@@ -86,6 +86,13 @@ async def queue_reply(coordinator, repo, envelope, reply, *, choices=None):
             and len(reply) <= 1024
             and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
         )
+        body, cta = reply, None
+        if not interactive and (
+            envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER
+        ):
+            from .plan_conversation import itinerary_button
+
+            body, cta = itinerary_button(reply, coordinator.itinerary_base_url)
         await enqueue(
             repo,
             provider,
@@ -95,10 +102,11 @@ async def queue_reply(coordinator, repo, envelope, reply, *, choices=None):
                 recipient=str(payload.get("recipient") or payload.get("sender") or envelope.sender),
                 thread_id=payload.get("thread_id") or envelope.external_thread_id,
                 reply_to_id=payload.get("reply_to_id"),
-                text=reply,
+                text=body,
                 metadata={
                     "idempotency_key": key,
                     **({"whatsapp_choices": choices} if interactive else {}),
+                    **({"whatsapp_cta": cta} if cta else {}),
                 },
             ),
             key=key,

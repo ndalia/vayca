@@ -68,9 +68,25 @@ Follow-up questions still use the remaining pending photo. The home-airport ques
 is marked asked only when it is displayed, and its source-bound prompt survives a
 restart before reply enqueue. No schema, queue or provider dependency was added.
 
+## Itinerary and recommendation replies
+
+Itinerary views now commit cleared conversation questions, editor-grant hashes and
+the matching reply together. Tomorrow's view and text-only itineraries use the same
+reply transaction. Research stays outside the conversation lock; its options and
+any editor grant then commit alongside the response. Interest answers remain pending
+until that response commits, including a clear provider-unavailable response.
+Concurrent preference changes or loss of trip ownership prevent saving stale results.
+
+The shared grant helper flushes pending caller changes before refreshing its locked
+conversation row, so issuing a link cannot discard newly saved options/preferences.
+The existing reply queue preserves the native “View my plan” CTA for WhatsApp and
+private-app responses. A recovered reply uses its original capability, not a new
+grant that invalidates the link it is about to deliver. These are short Postgres-only
+transactions; research calls are not retried automatically after uncertain interruption.
+
 ## Verification
 
-Passed: **211 Python tests**, focused Ruff/format checks and changed-document
+Passed: **230 Python tests**, focused Ruff/format checks and changed-document
 Prettier checks. `git diff --check` passes. The existing Starlette HTTP 422
 deprecation warning remains. Tests use fake channels and the disposable local
 database, never live recipient sends or model/provider calls.
@@ -106,6 +122,15 @@ preserve the next pending photo, committed timestamps/audits, peer data and one
 reply. Receipt aliases cannot repeat the assignment. A subsequent explicit decision
 handles the next photo and preserves the home prompt across another restart.
 
+`tests/integration/test_plan_reply_recovery.py` adds 19 real-Postgres cases. Eight
+paths cover reply-enqueue rollback and cancellation after commit: linked/text
+itineraries, empty/populated tomorrow views, linked/text recommendations, interest
+answers and provider-unavailable responses. Tests validate the actual grant scope,
+original-link retention on rollback, matching CTA and stored options, unchanged peer
+state, receipt aliases and one fake send/private response after restart. Additional
+cases reject concurrent preference/ownership changes and send uncertain research to
+review without calling the provider again. Research is a local stub, never a paid call.
+
 Migration `0008_inbound_source_identity` is tested for empty-schema
 downgrade/upgrade, legacy job/receipt backfill and refusal to merge ambiguous
 duplicate source jobs. It refuses downgrade once source identities or receipt
@@ -116,10 +141,10 @@ is attempted; an operator must review those outcomes first.
 
 This closes source-message aliasing, confirmed-plan decisions and the terminal
 conversation writes/prompts and photo assignment listed above, not all command
-recovery. Active-trip selection, interest-answer
-continuations and recommendation-result/editor-grant flows still have writes
-before their final reply. Those multi-step paths retain conservative interruption
-review rather than automatic replay. The subsequent
+recovery. Active-trip selection still has writes before its final reply. This path
+retains conservative interruption review rather than automatic replay. Research
+request/completion audits can also commit before the response; uncertain provider
+execution still requires review, not another automatic paid search. The subsequent
 [private intake slice](VAYCA_PRIVATE_INTAKE_VERIFICATION.md) now queues private
 messages and events with authenticated response retrieval and no external delivery
 authority. [Approval decisions](VAYCA_APPROVAL_VERIFICATION.md) now queue and resume

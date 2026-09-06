@@ -252,6 +252,8 @@ async def issue_grant(repo, envelope, trip_id):
     )
     if conversation is None or conversation.owner_user_id != envelope.user_id:
         raise TenantScopeError("conversation not available")
+    # Keep changes made by the caller in this transaction before refreshing the grant row.
+    await repo.session.flush()
     await repo.session.refresh(conversation, with_for_update=True)
     secret = secrets.token_urlsafe(32)
     conversation.metadata_json = {

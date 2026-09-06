@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 
 from .outbox import queue_reply
-from .plans import PlanInput, agenda, issue_grant, save_plan
+from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
 
 
 class DraftPlan(BaseModel):
@@ -112,12 +112,11 @@ def plan_request(text):
     ) or text.casefold().strip(".!?") in {"show my trip", "what am i doing tomorrow"}
 
 
-async def editor_reply(coordinator, envelope, view):
+async def editor_reply(coordinator, repo, envelope, view):
     if not coordinator.itinerary_base_url:
         return agenda_text(view)
     trip_id = UUID(view["trip"]["id"])
-    async with coordinator._unit_of_work() as uow:
-        token = await issue_grant(uow.repository, envelope, trip_id)
+    token = await issue_grant(repo, envelope, trip_id)
     flights = sum(item["kind"] == "flight" for item in view["items"])
     plans = sum(item["editable"] and item["status"] != "cancelled" for item in view["items"])
     return (
@@ -271,8 +270,7 @@ async def plan_reply(coordinator, envelope):
                     "source_message_id": str(envelope.envelope_id),
                 },
             }
-            metadata = {**metadata, "trip_interests": interests, "recommendation_question": None}
-            conversation.metadata_json = metadata
+            interest_revision = conversation.updated_at
         prior = metadata.get("plan_clarification")
         continuing = prior and (
             clicked.startswith("vayca:trip:")
@@ -322,6 +320,10 @@ async def plan_reply(coordinator, envelope):
         )
         revision = conversation.updated_at
         metadata = dict(conversation.metadata_json)
+        if answering_interests:
+            if revision != interest_revision:
+                return "Your trip preferences changed. Please send your preferences again."
+            metadata = {**metadata, "trip_interests": interests, "recommendation_question": None}
     lowered = text.casefold()
     intent = plan_intent(text)
     if intent == "recommend":
@@ -364,6 +366,7 @@ async def plan_reply(coordinator, envelope):
                         "I'll use your answer for this trip. You can also say “surprise me”."
                     )
                 return await queue_reply(coordinator, uow.repository, envelope, reply)
+        result = None
         try:
             result = await recommend(
                 coordinator,
@@ -372,7 +375,7 @@ async def plan_reply(coordinator, envelope):
                 interests=interests,
             )
         except ValueError as exc:
-            return str(exc)
+            reply = str(exc)
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,
@@ -381,6 +384,20 @@ async def plan_reply(coordinator, envelope):
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
             )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            await uow.repository.session.refresh(conversation, with_for_update=True)
+            if conversation.updated_at != revision:
+                return "Your trip preferences changed while I searched. Please ask again."
+            await owned_trip(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
+            if answering_interests:
+                conversation.metadata_json = {
+                    **conversation.metadata_json,
+                    "trip_interests": metadata["trip_interests"],
+                    "recommendation_question": None,
+                }
+            if result is None:
+                return await queue_reply(coordinator, uow.repository, envelope, reply)
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "plan_clarification": None,
@@ -390,27 +407,31 @@ async def plan_reply(coordinator, envelope):
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
             }
-        lines = [f"A few ideas for {view['trip']['name']}:"]
-        for index, option in enumerate(result["options"], 1):
-            lines.append(f"\n{index}. {option['title'][:80]}\n{option['reason'][:100]}")
-        if result["options"] and (coordinator.itinerary_base_url or "").startswith("https://"):
-            editor = await editor_reply(coordinator, envelope, view)
-            link = next(line for line in editor.splitlines() if line.startswith("https://"))
-            return (
-                "\n".join(lines)
-                + "\n\nView your plan for sources, Reserve links and Add as an idea. "
-                "Nothing is booked.\n" + link + "\nPrivate edit access · 2 hours. Don't forward it."
-            )
-        for option in result["options"]:
-            lines.append(option["source_url"])
-            if option.get("reservation_url"):
-                lines.append("Reserve: " + option["reservation_url"])
-        return (
-            "\n".join(lines)
-            + "\n\n"
-            + result["notice"]
-            + "\nTell me which idea to add, or ask for your plan anytime."
-        )
+            lines = [f"A few ideas for {view['trip']['name']}:"]
+            for index, option in enumerate(result["options"], 1):
+                lines.append(f"\n{index}. {option['title'][:80]}\n{option['reason'][:100]}")
+            if result["options"] and (coordinator.itinerary_base_url or "").startswith("https://"):
+                editor = await editor_reply(coordinator, uow.repository, envelope, view)
+                link = next(line for line in editor.splitlines() if line.startswith("https://"))
+                reply = (
+                    "\n".join(lines)
+                    + "\n\nView your plan for sources, Reserve links and Add as an idea. "
+                    "Nothing is booked.\n"
+                    + link
+                    + "\nPrivate edit access · 2 hours. Don't forward it."
+                )
+            else:
+                for option in result["options"]:
+                    lines.append(option["source_url"])
+                    if option.get("reservation_url"):
+                        lines.append("Reserve: " + option["reservation_url"])
+                reply = (
+                    "\n".join(lines)
+                    + "\n\n"
+                    + result["notice"]
+                    + "\nTell me which idea to add, or ask for your plan anytime."
+                )
+            return await queue_reply(coordinator, uow.repository, envelope, reply)
     if intent == "view":
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
@@ -420,30 +441,38 @@ async def plan_reply(coordinator, envelope):
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
             )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            await uow.repository.session.refresh(conversation, with_for_update=True)
+            if conversation.updated_at != revision:
+                return "Your trip context changed. Please ask for your itinerary again."
+            await owned_trip(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "plan_clarification": None,
                 "recommendation_question": None,
             }
-        if "tomorrow" in lowered:
-            day = (
-                (
-                    envelope.timestamp.astimezone(ZoneInfo(view["trip"]["timezone"]))
-                    + timedelta(days=1)
+            if "tomorrow" in lowered:
+                day = (
+                    (
+                        envelope.timestamp.astimezone(ZoneInfo(view["trip"]["timezone"]))
+                        + timedelta(days=1)
+                    )
+                    .date()
+                    .isoformat()
                 )
-                .date()
-                .isoformat()
-            )
-            view["items"] = [
-                item for item in view["items"] if (item["starts_local"] or "").startswith(day)
-            ]
-            if not view["items"]:
-                return (
-                    f"No dated plans for tomorrow ({day}) in this trip. "
+                view["items"] = [
+                    item for item in view["items"] if (item["starts_local"] or "").startswith(day)
+                ]
+                reply = (
+                    agenda_text(view)
+                    if view["items"]
+                    else f"No dated plans for tomorrow ({day}) in this trip. "
                     "Ask for the full itinerary to see other days."
                 )
-            return agenda_text(view)
-        return await editor_reply(coordinator, envelope, view)
+            else:
+                reply = await editor_reply(coordinator, uow.repository, envelope, view)
+            return await queue_reply(coordinator, uow.repository, envelope, reply)
     if coordinator.planning_model is None:
         return "Text planning isn't configured yet. Use the itinerary editor to add a plan."
     context = {
