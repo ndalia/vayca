@@ -194,6 +194,12 @@ def make_nodes(dependencies: ResolvedGraphDependencies) -> dict[str, Node]:
                     continue
                 idempotency_key = _execution_idempotency_key(request.request_id, action_id)
                 outcome = await dependencies.execute(request, action_id, idempotency_key)
+                if outcome.status == "review":
+                    return _error(
+                        "execution_requires_review",
+                        RuntimeError(outcome.detail),
+                        execution_status="review",
+                    )
                 if outcome.status != "succeeded":
                     raise RuntimeError(outcome.detail or f"execution status: {outcome.status}")
                 executed.add(action_id)

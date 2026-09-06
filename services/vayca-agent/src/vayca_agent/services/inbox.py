@@ -17,7 +17,7 @@ from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
 
 from . import photo_inbox
 from .outbox import enqueue
-from .private_intake import EVENT_PROVIDER
+from .private_intake import APPROVAL_PROVIDER, EVENT_PROVIDER
 
 
 async def receive(coordinator, envelope, provider, webhook_id, payload, thread_id):
@@ -118,7 +118,7 @@ def _set_receipt(receipt, work):
 
 
 async def _finish_receipt(uow, work):
-    if work.provider == EVENT_PROVIDER and work.result.get("event_id"):
+    if work.provider in {EVENT_PROVIDER, APPROVAL_PROVIDER} and work.result.get("event_id"):
         event = await uow.session.scalar(
             select(ExternalEvent).where(
                 ExternalEvent.tenant_id == work.tenant_id,
@@ -229,9 +229,10 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         if work.status not in {"pending", "running"}:
             return work.status
         now = datetime.now(UTC)
-        resumable = (
-            bool(work.envelope.get("attachments")) or work.provider == photo_inbox.SUMMARY_PROVIDER
-        )
+        resumable = bool(work.envelope.get("attachments")) or work.provider in {
+            photo_inbox.SUMMARY_PROVIDER,
+            APPROVAL_PROVIDER,
+        }
         if work.status == "running":
             if work.lease_expires_at > now:
                 return "running"
@@ -267,6 +268,7 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         thread_id = work.thread_id
         summary = work.provider == photo_inbox.SUMMARY_PROVIDER
         event_work = work.provider == EVENT_PROVIDER
+        approval_work = work.provider == APPROVAL_PROVIDER
     context_token = active_inbox.set(scope)
     try:
         async with asyncio.timeout(90):
@@ -276,21 +278,28 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
                     EventEnvelope.model_validate(envelope.metadata["event"]),
                     thread_id=thread_id,
                 )
-            elif not summary:
+            elif not summary and not approval_work:
                 message, _ = await runtime.coordinator.persist_message(
                     envelope, thread_id=thread_id
                 )
             async with runtime.coordinator._unit_of_work() as uow:
                 work = await check_inbox_claim(uow.session)
                 work.stage = "acting"
+                if approval_work and envelope.metadata.get("event_id"):
+                    work.result = {**work.result, "event_id": envelope.metadata["event_id"]}
             if summary:
                 await photo_inbox.summarize(runtime, envelope)
             else:
-                result = (
-                    await runtime._process_inbox_event(envelope, message)
-                    if event_work
-                    else await runtime._process_inbox_message(envelope, message)
-                )
+                if approval_work:
+                    from .approval_inbox import process as process_approval
+
+                    result = await process_approval(runtime, envelope)
+                else:
+                    result = (
+                        await runtime._process_inbox_event(envelope, message)
+                        if event_work
+                        else await runtime._process_inbox_message(envelope, message)
+                    )
                 if envelope.provider == "private-api" and isinstance(result, dict):
                     from .private_intake import graph_outcome
 

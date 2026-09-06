@@ -212,6 +212,10 @@ class Runtime:
         approval_id: UUID,
         resume: Command,
     ) -> Mapping[str, object]:
+        if isinstance(self.coordinator, ApplicationCoordinator):
+            from .approval_inbox import accept
+
+            return await accept(self, tenant_id, user_id, approval_id, resume)
         thread_id = await self.coordinator.approval_thread(tenant_id, user_id, approval_id)
         result = await self.graph.ainvoke(resume, config=thread_config(thread_id))
         return _with_identity(result, approval_id=approval_id, thread_id=thread_id)

@@ -22,11 +22,12 @@ from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
 
 PROVIDER = "private-api"
 EVENT_PROVIDER = "private-event"
+APPROVAL_PROVIDER = "private-approval"
 
 
 def private_work(work):
     return work is not None and (
-        work.provider in {PROVIDER, EVENT_PROVIDER}
+        work.provider in {PROVIDER, EVENT_PROVIDER, APPROVAL_PROVIDER}
         or (work.provider == "internal-photo-summary" and work.envelope.get("provider") == PROVIDER)
     )
 
@@ -188,7 +189,7 @@ async def status(coordinator, tenant_id, user_id, work_id):
                 InboundWork.tenant_id == tenant_id,
                 InboundWork.user_id == user_id,
                 InboundWork.id == work_id,
-                InboundWork.provider.in_((PROVIDER, EVENT_PROVIDER)),
+                InboundWork.provider.in_((PROVIDER, EVENT_PROVIDER, APPROVAL_PROVIDER)),
             )
         )
         if work is None:
@@ -288,7 +289,7 @@ async def status(coordinator, tenant_id, user_id, work_id):
         )
         outcome = "awaiting_approval" if approvals else work.status
         if error and outcome == "completed":
-            outcome = "failed"
+            outcome = "review" if error == "execution_requires_review" else "failed"
         return {
             "work_id": str(source.id),
             "status": outcome,

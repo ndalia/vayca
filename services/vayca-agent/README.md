@@ -75,6 +75,11 @@ use a new ID for a new observation. Event trip references must be owned. See
 [private intake verification](../../docs/VAYCA_PRIVATE_INTAKE_VERIFICATION.md)
 for the contract and unshipped rollout gates.
 
+Approval responses also return `202` and a private job URL. Identical decisions
+share a job; conflicting answers return `409`. The worker resumes the owner's
+persisted graph checkpoint, and uncertain execution is surfaced for review rather
+than retried. See [approval recovery verification](../../docs/VAYCA_APPROVAL_VERIFICATION.md).
+
 With the live selectors and server-side keys configured, exercise the provider
 seams with:
 

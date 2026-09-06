@@ -81,8 +81,8 @@ Confirmed decisions retain their existing atomic mutation/acknowledgement
 behavior. Graph approval prompts use a distinct key from final responses so
 the existing authenticated approval endpoint can produce a new retrievable
 result. Returned approval references are checked against owned trips. This is
-response-storage integration, not a claim that approval-resume execution is
-already fully restart-safe.
+response-storage integration; subsequent [approval recovery proof](VAYCA_APPROVAL_VERIFICATION.md)
+covers queued decisions and PostgreSQL checkpoint recovery.
 
 ## Verification
 
@@ -117,8 +117,9 @@ the worker rechecks access and produces a retrievable failure after bounded retr
 The real graph also processes a seeded flight delay affecting dinner, returns an
 owned readable action preview, rejects a peer's approval attempt, and accepts the
 owner's rejection. The final private reply and event ledger then show completion.
-This approval handoff uses an in-memory checkpointer; durable approval-resume
-recovery across process failure remains a separate gate.
+This approval handoff uses an in-memory checkpointer; the separate
+[approval recovery suite](VAYCA_APPROVAL_VERIFICATION.md) now tests PostgreSQL
+checkpoints across fresh saver connections and worker failure.
 
 The Postgres skill guided scoped primary/unique-index lookups and short
 transactions; no provider I/O is held inside a database lock. Existing private
@@ -134,6 +135,6 @@ API clients must consume the queued/polling contract before rollout. No native
 or separate web UI was added, and native/device QA remains unverified.
 
 Task 3 remains open for other trip/conversation mutation gaps, interrupted actions,
-approval-resume recovery, media backup/restore and uncertain external delivery
+media backup/restore and uncertain external delivery
 acceptance. Release, screenshot-accuracy, proactive-alert and native gates under
 tasks 4–8 remain part of the unchanged roadmap.

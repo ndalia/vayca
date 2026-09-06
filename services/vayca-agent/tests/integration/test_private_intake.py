@@ -292,7 +292,14 @@ async def test_private_approval_response_remains_retrievable(engine):  # noqa: F
         )
         return {"status": "completed", "response_text": "Approved; the private response is ready."}
 
-    runtime.graph = SimpleNamespace(ainvoke=graph)
+    async def snapshot(config):
+        return SimpleNamespace(
+            values={**saved_state, "approval_ids": [str(approvals[0].id)]},
+            next=("approval",),
+            tasks=(SimpleNamespace(interrupts=("test",)),),
+        )
+
+    runtime.graph = SimpleNamespace(ainvoke=graph, aget_state=snapshot)
     app = application(runtime)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
@@ -325,7 +332,8 @@ async def test_private_approval_response_remains_retrievable(engine):  # noqa: F
             headers=headers(tenant, owner),
             json={"approved": True},
         )
-        assert response.status_code == 200
+        assert response.status_code == 202
+        assert await process(runtime, tenant, UUID(response.json()["work_id"])) == "completed"
         done = (await client.get(job["status_url"], headers=headers(tenant, owner))).json()
         assert done["status"] == "completed" and done["response"]["text"].startswith("Approved;")
         assert done["approvals"] == []

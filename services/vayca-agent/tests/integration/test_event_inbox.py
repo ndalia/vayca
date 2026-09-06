@@ -274,7 +274,8 @@ async def test_delay_event_produces_owned_approval_preview_and_rejection_reply(e
             headers=headers(tenant, owner),
             json={"approved": False},
         )
-        assert resolved.status_code == 200
+        assert resolved.status_code == 202
+        assert await process(runtime, tenant, UUID(resolved.json()["work_id"])) == "completed"
         done = (await client.get(job["status_url"], headers=headers(tenant, owner))).json()
         assert done["status"] == "completed" and done["approvals"] == []
         assert "No changes were made" in done["response"]["text"]

@@ -641,6 +641,12 @@ def create_app(
             approval_id,
             command,
         )
+        if isinstance(result, Mapping) and result.get("delivery") == "private":
+            return JSONResponse(
+                content=_jsonable(result),
+                status_code=202 if result["status"] in {"queued", "pending", "running"} else 200,
+                headers={"Cache-Control": "no-store", "Location": result["status_url"]},
+            )
         return _response(result)
 
     @app.post("/webhooks/loopmessage", tags=["webhooks"])

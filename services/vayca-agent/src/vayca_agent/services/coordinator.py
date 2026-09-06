@@ -403,6 +403,9 @@ class ApplicationCoordinator:
             existing = await repo.get_approval(tenant_id, approval_uuid)
             if existing is None:
                 raise NotFoundError(f"approval {approval_uuid} is not in tenant scope")
+            await self._assert_trip_access(repo, request, existing.trip_id)
+            if existing.requested_by_user_id != _request_user_id(request):
+                raise TenantScopeError("approval response is outside requesting owner scope")
             if existing.status is not ApprovalStatus.PENDING:
                 if existing.status is status:
                     return
@@ -443,11 +446,18 @@ class ApplicationCoordinator:
                 proposed_action_id=action.id,
                 idempotency_key=idempotency_key,
             )
+            await self._assert_trip_access(repo, request, action.trip_id)
             if not inserted and execution.status is ExecutionStatus.SUCCEEDED:
                 return ExecutionOutcome(
                     status="succeeded",
                     execution_id=str(execution.id),
                     detail="Idempotent execution already succeeded.",
+                )
+            if not inserted:
+                return ExecutionOutcome(
+                    status="review",
+                    execution_id=str(execution.id),
+                    detail="Execution outcome requires review before any retry.",
                 )
             await repo.update_execution(
                 tenant_id,
@@ -586,7 +596,12 @@ class ApplicationCoordinator:
     async def respond(self, state: Mapping[str, object]) -> str:
         error = state.get("error_code")
         if error:
-            text = f"I couldn't complete this request ({error})."
+            text = (
+                "I saved your approval, but the action outcome is uncertain. "
+                "Please check your itinerary before trying again."
+                if error == "execution_requires_review"
+                else f"I couldn't complete this request ({error})."
+            )
             await self._send_response(state, text)
             return text
         if state.get("approval_response") == "rejected":
@@ -2171,6 +2186,8 @@ class ApplicationCoordinator:
         tenant_id: UUID,
         user_id: UUID,
         approval_id: UUID,
+        *,
+        require_pending: bool = True,
     ) -> str:
         """Validate a pending approval and return its persisted graph thread."""
 
@@ -2195,7 +2212,7 @@ class ApplicationCoordinator:
             )
             await self._assert_user_access(repo, request, trip)
             status = getattr(approval.status, "value", approval.status)
-            if str(status) != ApprovalStatus.PENDING.value:
+            if require_pending and str(status) != ApprovalStatus.PENDING.value:
                 raise ApprovalAlreadyResolvedError(f"approval {approval_id} is already {status}")
             thread_id = str(getattr(approval, "graph_thread_id", "") or "").strip()
             thread_id = thread_id or self._approval_threads.get((tenant_id, approval_id), "")
@@ -2218,6 +2235,8 @@ class ApplicationCoordinator:
             if not thread_id:
                 raise NotFoundError(f"approval {approval_id} has no graph thread")
             expected_prefix = f"v2:{tenant_id}:{approval.requested_by_user_id or 'system'}:"
+            if approval.requested_by_user_id != user_id or trip.owner_user_id != user_id:
+                raise TenantScopeError("approval must be answered by its requesting owner")
             if not thread_id.startswith(expected_prefix):
                 raise TenantScopeError(
                     "legacy or mismatched approval checkpoint; request a new approval"
