@@ -306,8 +306,19 @@ async def test_legacy_receipts_and_migration_are_nondestructive(engine):  # noqa
 
     async with engine.begin() as connection:
         await connection.run_sync(migrate, "upgrade")
+        # Reverse the newer receipt FK before exercising the older table migration.
+        source_migration = importlib.import_module(
+            "migrations.versions.0008_inbound_source_identity"
+        )
+
+        def source_upgrade(connection, direction):
+            with Operations.context(MigrationContext.configure(connection)):
+                getattr(source_migration, direction)()
+
+        await connection.run_sync(source_upgrade, "downgrade")
         await connection.run_sync(migrate, "downgrade")
         await connection.run_sync(migrate, "upgrade")
+        await connection.run_sync(source_upgrade, "upgrade")
         indexes = await connection.run_sync(lambda conn: inspect(conn).get_indexes("inbound_work"))
         assert {"ix_inbound_work_owner", "ix_inbound_work_due"} <= {row["name"] for row in indexes}
     factory, tenant, _, owner, _ = await setup(engine)

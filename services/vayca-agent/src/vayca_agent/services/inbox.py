@@ -2,13 +2,14 @@
 
 import asyncio
 import hashlib
+import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 from sqlalchemy import and_, exists, or_, select, text
 from sqlalchemy.orm import aliased
 
-from vayca_agent.db.models import InboundWork
+from vayca_agent.db.models import InboundWork, WebhookEvent
 from vayca_agent.db.session import InboxLeaseLost, UnitOfWork, active_inbox, check_inbox_claim
 from vayca_agent.domain.enums import EventProcessingStatus
 from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
@@ -22,7 +23,20 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
         raise ValueError("internal photo summaries cannot be received externally")
     if envelope.user_id is None:
         raise ValueError("inbox requires a resolved owner")
+    source_key = hashlib.sha256(
+        json.dumps(
+            [
+                provider,
+                envelope.provider,
+                envelope.channel.value,
+                envelope.external_message_id,
+            ]
+        ).encode()
+    ).hexdigest()
     async with coordinator._unit_of_work() as uow:
+        await photo_inbox._lock(
+            uow.session, f"source:{envelope.tenant_id}:{envelope.user_id}:{source_key}"
+        )
         receipt, inserted = await uow.repo.record_webhook_event(
             envelope.tenant_id,
             provider=provider,
@@ -31,25 +45,48 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
             payload=payload,
         )
         previous = await uow.session.scalar(
-            select(InboundWork).where(
+            select(InboundWork)
+            .where(
                 InboundWork.tenant_id == envelope.tenant_id,
-                InboundWork.provider == provider,
-                InboundWork.webhook_id == webhook_id,
+                or_(
+                    InboundWork.id == receipt.work_id,
+                    and_(
+                        InboundWork.provider == provider,
+                        InboundWork.webhook_id == webhook_id,
+                    ),
+                ),
             )
+            .with_for_update()
         )
         if previous is not None:
             if previous.user_id != envelope.user_id:
                 raise ValueError("webhook belongs to another owner")
+            receipt.work_id = previous.id
+            _set_receipt(receipt, previous)
             return {"status": previous.status, "work_id": str(previous.id)}
         if not inserted:
             # No safe reconstruction of whether a pre-migration receipt already mutated state.
             return {"status": "review", "reason": "legacy_receipt_without_work"}
+        previous = await uow.session.scalar(
+            select(InboundWork)
+            .where(
+                InboundWork.tenant_id == envelope.tenant_id,
+                InboundWork.user_id == envelope.user_id,
+                InboundWork.source_key == source_key,
+            )
+            .with_for_update()
+        )
+        if previous is not None:
+            receipt.work_id = previous.id
+            _set_receipt(receipt, previous)
+            return {"status": previous.status, "work_id": str(previous.id)}
         work = InboundWork(
             id=uuid4(),
             tenant_id=envelope.tenant_id,
             user_id=envelope.user_id,
             provider=provider,
             webhook_id=webhook_id,
+            source_key=source_key,
             envelope=envelope.model_dump(mode="json"),
             thread_id=thread_id,
             status="pending",
@@ -59,26 +96,40 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
             result={},
         )
         uow.session.add(work)
+        await uow.session.flush()
+        receipt.work_id = work.id
         if envelope.attachments:
             await photo_inbox.join_batch(uow, work, envelope)
         receipt.processing_status = EventProcessingStatus.RECEIVED
         return {"status": "queued", "work_id": str(work.id)}
 
 
-async def _finish_receipt(uow, work):
-    receipt = await uow.repo.get_webhook_event(
-        work.tenant_id,
-        provider=work.provider,
-        webhook_id=work.webhook_id,
-    )
-    if receipt is not None:
+def _set_receipt(receipt, work):
+    if work.status not in {"pending", "running"}:
         receipt.processing_status = (
             EventProcessingStatus.PROCESSED
             if work.status == "completed"
             else EventProcessingStatus.FAILED
         )
-        receipt.processed_at = datetime.now(UTC)
+        receipt.processed_at = receipt.processed_at or datetime.now(UTC)
         receipt.error = work.error_code
+
+
+async def _finish_receipt(uow, work):
+    receipts = await uow.session.scalars(
+        select(WebhookEvent).where(
+            WebhookEvent.tenant_id == work.tenant_id,
+            or_(
+                WebhookEvent.work_id == work.id,
+                and_(
+                    WebhookEvent.provider == work.provider,
+                    WebhookEvent.webhook_id == work.webhook_id,
+                ),
+            ),
+        )
+    )
+    for receipt in receipts:
+        _set_receipt(receipt, work)
 
 
 async def _interrupted(uow, work):

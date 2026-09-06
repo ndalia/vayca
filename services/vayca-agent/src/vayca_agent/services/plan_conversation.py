@@ -10,6 +10,10 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from vayca_agent.db.session import active_inbox
+from vayca_agent.domain.messages import OutboundMessage
+
+from .outbox import enqueue
 from .plans import PlanInput, agenda, issue_grant, save_plan
 
 
@@ -181,6 +185,32 @@ def agenda_text(view):
     return "\n".join(lines)[:3300]
 
 
+async def _decision_reply(coordinator, repo, envelope, reply):
+    """A confirmed/discarded plan and its plain acknowledgement share one commit."""
+    if active_inbox.get() is not None:
+        payload = envelope.metadata
+        provider = str(payload.get("channel_adapter") or envelope.provider)
+        if coordinator.channel_registry.get(provider) is None:
+            provider = "console" if coordinator.channel_registry.get("console") else provider
+        key = f"response:{payload.get('request_id') or envelope.external_message_id}"
+        await enqueue(
+            repo,
+            provider,
+            OutboundMessage(
+                tenant_id=envelope.tenant_id,
+                channel=envelope.channel,
+                recipient=str(payload.get("recipient") or payload.get("sender") or envelope.sender),
+                thread_id=payload.get("thread_id") or envelope.external_thread_id,
+                reply_to_id=payload.get("reply_to_id"),
+                text=reply,
+                metadata={"idempotency_key": key},
+            ),
+            key=key,
+            user_id=envelope.user_id,
+        )
+    return reply
+
+
 async def plan_reply(coordinator, envelope):
     clicked = str(envelope.metadata.get("interactive_reply_id") or "")
     async with coordinator._unit_of_work() as uow:
@@ -209,7 +239,12 @@ async def plan_reply(coordinator, envelope):
                 return "That plan option expired. Send the plan again for fresh options."
             conversation.metadata_json = {**metadata, "pending_plan": None}
             if parts[3] == "discard":
-                return "Discarded the suggestion. Your itinerary hasn't changed."
+                return await _decision_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    "Discarded the suggestion. Your itinerary hasn't changed.",
+                )
             try:
                 item = await save_plan(
                     repo,
@@ -222,9 +257,10 @@ async def plan_reply(coordinator, envelope):
                     if pending.get("revision")
                     else None,
                     source_message_id=UUID(pending["source_message_id"]),
+                    request_id=pending["id"] if not pending["item_id"] else None,
                 )
             except ValueError as exc:
-                return str(exc)
+                return await _decision_reply(coordinator, repo, envelope, str(exc))
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "recent_plan": {
@@ -233,9 +269,12 @@ async def plan_reply(coordinator, envelope):
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
             }
-            return (
+            return await _decision_reply(
+                coordinator,
+                repo,
+                envelope,
                 f"Saved: {item['title']} — {item['status']}. "
-                "Your existing itinerary link includes this plan. Return to it or tap Refresh."
+                "Your existing itinerary link includes this plan. Return to it or tap Refresh.",
             )
         question = metadata.get("recommendation_question")
         from .runtime import _query_intent

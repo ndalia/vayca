@@ -83,9 +83,10 @@ Obtain approval and verify a backup/restore before touching live trip data.
 
 Task 3 is not complete: private direct intake still uses its legacy inline
 path; full trip/plan command idempotency, media backup/restore and uncertain
-provider acceptance reconciliation remain open. Receipt dedupe is keyed to the
-provider delivery ID; different delivery IDs for the same source message need
-the command-identity follow-up. Batch membership uses JSON for short quiet-window
+provider acceptance reconciliation remain open. The subsequent
+[source-identity slice](VAYCA_COMMAND_VERIFICATION.md) also deduplicates different
+delivery IDs for the same owned source message and requires migration `0008`.
+Batch membership uses JSON for short quiet-window
 batches; bulk imports should use normalized membership. The supported screenshot
 accuracy corpus, deployed proof and native-device checks remain separate gates.
 Tasks 4–8 and the full roadmap goal remain active.

@@ -543,6 +543,8 @@ class InboundWork(UUIDMixin, TenantMixin, Base):
     __tablename__ = "inbound_work"
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", "webhook_id"),
+        UniqueConstraint("tenant_id", "id", name="uq_inbound_work_tenant_id"),
+        UniqueConstraint("tenant_id", "user_id", "source_key", name="uq_inbound_work_source"),
         ForeignKeyConstraint(
             ["tenant_id", "user_id"], ["users.tenant_id", "users.id"], ondelete="RESTRICT"
         ),
@@ -555,6 +557,7 @@ class InboundWork(UUIDMixin, TenantMixin, Base):
     user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     provider: Mapped[str] = mapped_column(String(100), nullable=False)
     webhook_id: Mapped[str] = mapped_column(String(300), nullable=False)
+    source_key: Mapped[str | None] = mapped_column(String(64))
     envelope: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, nullable=False)
     thread_id: Mapped[str] = mapped_column(String(300), nullable=False)
     status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
@@ -600,9 +603,17 @@ class WebhookEvent(UUIDMixin, TenantMixin, Base):
     __table_args__ = (
         UniqueConstraint("tenant_id", "provider", "webhook_id", name="uq_webhook_events_delivery"),
         Index("ix_webhook_events_status", "tenant_id", "processing_status"),
+        ForeignKeyConstraint(
+            ["tenant_id", "work_id"],
+            ["inbound_work.tenant_id", "inbound_work.id"],
+            ondelete="RESTRICT",
+            name="fk_webhook_events_work_tenant",
+        ),
+        Index("ix_webhook_events_work", "tenant_id", "work_id"),
     )
 
     provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    work_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True))
     webhook_id: Mapped[str] = mapped_column(String(300), nullable=False)
     event_type: Mapped[str | None] = mapped_column(String(200), nullable=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)

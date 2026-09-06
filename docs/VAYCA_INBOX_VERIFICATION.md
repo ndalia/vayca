@@ -89,3 +89,7 @@ verification document. Still open: fully idempotent trip/plan command mutations,
 ambiguous provider-acceptance reconciliation, real media backup/restore,
 deployment/readiness/secret-loader proof and the native/live roadmap gates.
 Tasks 4–8 and the full goal remain active.
+
+The subsequent [command recovery slice](VAYCA_COMMAND_VERIFICATION.md) adds
+owned source-message uniqueness, receipt aliases and atomic plan-decision
+acknowledgements. It requires the additional, unapplied migration `0008`.

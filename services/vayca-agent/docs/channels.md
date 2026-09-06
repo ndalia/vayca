@@ -64,8 +64,10 @@ For the persistence-backed runtime, verified channel messages commit a durable
 inbox job and return queued status; the inbox worker processes them separately.
 Photos join a persisted owner/channel/thread batch with a five-second quiet
 window, saved extraction checkpoints, and one summary outbox intent. All member
-jobs must finish or fail before the summary is queued. Migration `0007` and the
-matching worker are required; neither has been rolled out to live data here.
+jobs must finish or fail before the summary is queued. Different provider
+delivery IDs for the same owned source message share one job and do not add
+another photo to the batch. Migrations through `0008` and the matching worker
+are required; neither has been rolled out to live data here.
 Private `/v1/messages` remains inline. A receipt alone must not be interpreted
 as completed work.
 
