@@ -1,4 +1,4 @@
-# Source identity and plan decision recovery — 2026-09-06
+# Source identity and conversation command recovery — 2026-09-06
 
 ## Implemented
 
@@ -29,9 +29,29 @@ The Postgres skill guided unique constraints, the tenant-composite foreign key
 and short database-only locks. Existing inbox/outbox services were reused; no
 new queue service, transport or model dependency was added.
 
+## Conversation acknowledgements
+
+The plan-decision acknowledgement helper now lives in the existing outbox service
+and is also used for explicit memory changes/deletion, memory save/reject choices,
+home-airport answers, reminder opt-out, valid onboarding Flow submissions and
+feedback. Each terminal command commits its state and reply intent together.
+No provider call occurs inside that transaction. Flow invitation/token creation
+keeps its existing separate path; it was not replaced by a plain-text greeting.
+
+Model-generated memory suggestions and plan proposals now commit their pending
+choice alongside its exact Save/Discard buttons. Plan clarification and initial
+recommendation-interest questions commit alongside their conversation context.
+Trip-selection clarification keeps the existing owned trip choices. Recovery
+returns the saved prompt without regenerating its ID or calling a model again.
+Only supported WhatsApp/private responses include these interactive choices.
+
+An acknowledgement failure rolls back these command writes, while the durable
+inbox retains an actionable review outcome. This does not make every multi-step
+conversation flow replayable; the remaining boundaries are listed below.
+
 ## Verification
 
-Passed: **145 Python tests**, focused Ruff/format checks and changed-document
+Passed: **186 Python tests**, focused Ruff/format checks and changed-document
 Prettier checks. `git diff --check` passes. The existing Starlette HTTP 422
 deprecation warning remains. Tests use fake channels and the disposable local
 database, never live recipient sends or model/provider calls.
@@ -48,6 +68,16 @@ edit and discard it tests actual cancellation after the decision transaction,
 fresh-worker completion, one outbox/send, unchanged revision/audit counts, and
 rollback when acknowledgement enqueue fails.
 
+`tests/integration/test_conversation_recovery.py` adds 24 real-Postgres cases:
+12 commands, each tested with worker cancellation after the state/reply commit
+and with injected acknowledgement failure. Commands cover explicit seat memory,
+forget-home, stop reminders, Flow submission, feedback, memory accept/reject,
+learned memory review, plan review/clarification, recommendation preferences and
+trip clarification. The tests verify unchanged peer data, exact rollback,
+stable pending IDs/buttons and audit records, one fake channel send where
+appropriate, and no repeated model call after a fresh worker takes over. Model
+responses are explicit local stubs; no live AI/provider service is invoked.
+
 Migration `0008_inbound_source_identity` is tested for empty-schema
 downgrade/upgrade, legacy job/receipt backfill and refusal to merge ambiguous
 duplicate source jobs. It refuses downgrade once source identities or receipt
@@ -56,10 +86,12 @@ is attempted; an operator must review those outcomes first.
 
 ## Remaining work and rollout boundary
 
-This closes source-message aliasing and the confirmed-plan decision gap, not
-all command recovery. Other trip/intake/conversation mutations can still
-commit before their reply is queued; interruption is conservatively reported
-for review rather than automatically replayed. The subsequent
+This closes source-message aliasing, confirmed-plan decisions and the terminal
+conversation writes/prompts listed above, not all command recovery. Photo-to-trip
+assignment, greeting/home-prompt state, active-trip selection, interest-answer
+continuations and recommendation-result/editor-grant flows still have writes
+before their final reply. Those multi-step paths retain conservative interruption
+review rather than automatic replay. The subsequent
 [private intake slice](VAYCA_PRIVATE_INTAKE_VERIFICATION.md) now queues private
 messages and events with authenticated response retrieval and no external delivery
 authority. [Approval decisions](VAYCA_APPROVAL_VERIFICATION.md) now queue and resume

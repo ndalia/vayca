@@ -62,6 +62,7 @@ from vayca_agent.providers.registry import ProviderRegistry, build_provider_regi
 from .flight import FlightService
 from .impact_analysis import ImpactAnalysis, ImpactAnalysisService
 from .messaging import MessagingFormatter
+from .outbox import queue_reply
 from .policy_engine import PolicyEngine
 from .reservation_extractor import (
     ReservationExtraction,
@@ -1318,7 +1319,16 @@ class ApplicationCoordinator:
                 **conversation.metadata_json,
                 "pending_memory": suggestion,
             }
-        return memory_question(suggestion)
+            return await queue_reply(
+                self,
+                repo,
+                envelope,
+                memory_question(suggestion),
+                choices=[
+                    {"id": f"vayca:memory:{suggestion['id']}:yes", "title": "Save"},
+                    {"id": f"vayca:memory:{suggestion['id']}:no", "title": "Don't save"},
+                ],
+            )
 
     async def send_message_text(self, envelope: Any, text: str) -> None:
         started = monotonic()
@@ -1820,7 +1830,7 @@ class ApplicationCoordinator:
             metadata = dict(conversation.metadata_json or {})
             remembered = await memory_reply(repo, envelope, conversation)
             if remembered is not None:
-                return remembered
+                return await queue_reply(self, repo, envelope, remembered)
             if text.strip().casefold().rstrip(".!?") in {"helpful", "not helpful", "wrong"}:
                 previous = (
                     await repo.session.execute(
@@ -1846,8 +1856,12 @@ class ApplicationCoordinator:
                         "source_message_id": str(previous.entity_id) if previous else None,
                     },
                 )
-                return "Thanks, I've recorded your feedback." + (
-                    "" if helpful else " What should I correct?"
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    "Thanks, I've recorded your feedback."
+                    + ("" if helpful else " What should I correct?"),
                 )
             if isinstance(clicked, str) and clicked.startswith("vayca:trip:"):
                 try:
@@ -1865,7 +1879,12 @@ class ApplicationCoordinator:
             if text.casefold() in {"stop", "stop reminders", "unsubscribe"}:
                 metadata.update(reminders_opt_in=False, reminder_delivery_enabled=False)
                 conversation.metadata_json = metadata
-                return "Trip reminders are off. You can still ask me about your trips."
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    "Trip reminders are off. You can still ask me about your trips.",
+                )
             if "flow_response" in envelope.metadata:
                 response = envelope.metadata["flow_response"]
                 if (
@@ -1909,7 +1928,7 @@ class ApplicationCoordinator:
                 metadata.pop("onboarding_flow_token", None)
                 metadata.pop("onboarding_flow_expires_at", None)
                 conversation.metadata_json = metadata
-                return (
+                reply = (
                     "Preferences saved."
                     + (f" Your home airport is {airport}." if airport else "")
                     + (
@@ -1918,6 +1937,7 @@ class ApplicationCoordinator:
                         else " Reminders are off."
                     )
                 )
+                return await queue_reply(self, repo, envelope, reply)
             if re.search(r"\bhome(?: base| airport)?\b", text, re.I) or (
                 metadata.get("awaiting_home_base")
                 and not metadata.get("recommendation_question")
@@ -1932,9 +1952,12 @@ class ApplicationCoordinator:
                     home_base_asked=True, awaiting_home_base=False, home_base_confirmed=True
                 )
                 conversation.metadata_json = metadata
-                return (
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
                     f"Saved {airport} as your home airport. "
-                    "I'll use it as context and ask before grouping an uncertain flight."
+                    "I'll use it as context and ask before grouping an uncertain flight.",
                 )
             # Photo assignment must not consume another feature's interactive buttons.
             if clicked and not str(clicked).startswith(("vayca:new:", "vayca:join:")):

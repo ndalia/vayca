@@ -11,7 +11,7 @@ import httpx
 from sqlalchemy import and_, or_, select, text
 
 from vayca_agent.db.models import OutboundDelivery, WebhookEvent
-from vayca_agent.db.session import UnitOfWork, check_inbox_claim
+from vayca_agent.db.session import UnitOfWork, active_inbox, check_inbox_claim
 from vayca_agent.domain.enums import Channel, EventProcessingStatus
 from vayca_agent.domain.messages import OutboundMessage
 
@@ -71,6 +71,40 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
             work.result = {**work.result, "graph_error_code": error}
         await complete_batch(repo.session, work)
     return delivery, inserted
+
+
+async def queue_reply(coordinator, repo, envelope, reply, *, choices=None):
+    """Commit a command's acknowledgement in the same transaction as its state."""
+    if active_inbox.get() is not None:
+        payload = envelope.metadata
+        provider = str(payload.get("channel_adapter") or envelope.provider)
+        if coordinator.channel_registry.get(provider) is None:
+            provider = "console" if coordinator.channel_registry.get("console") else provider
+        key = f"response:{payload.get('request_id') or envelope.external_message_id}"
+        interactive = (
+            choices
+            and len(reply) <= 1024
+            and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
+        )
+        await enqueue(
+            repo,
+            provider,
+            OutboundMessage(
+                tenant_id=envelope.tenant_id,
+                channel=envelope.channel,
+                recipient=str(payload.get("recipient") or payload.get("sender") or envelope.sender),
+                thread_id=payload.get("thread_id") or envelope.external_thread_id,
+                reply_to_id=payload.get("reply_to_id"),
+                text=reply,
+                metadata={
+                    "idempotency_key": key,
+                    **({"whatsapp_choices": choices} if interactive else {}),
+                },
+            ),
+            key=key,
+            user_id=envelope.user_id,
+        )
+    return reply
 
 
 async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str:

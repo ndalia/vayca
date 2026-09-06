@@ -10,10 +10,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
-from vayca_agent.db.session import active_inbox
-from vayca_agent.domain.messages import OutboundMessage
-
-from .outbox import enqueue
+from .outbox import queue_reply
 from .plans import PlanInput, agenda, issue_grant, save_plan
 
 
@@ -185,32 +182,6 @@ def agenda_text(view):
     return "\n".join(lines)[:3300]
 
 
-async def _decision_reply(coordinator, repo, envelope, reply):
-    """A confirmed/discarded plan and its plain acknowledgement share one commit."""
-    if active_inbox.get() is not None:
-        payload = envelope.metadata
-        provider = str(payload.get("channel_adapter") or envelope.provider)
-        if coordinator.channel_registry.get(provider) is None:
-            provider = "console" if coordinator.channel_registry.get("console") else provider
-        key = f"response:{payload.get('request_id') or envelope.external_message_id}"
-        await enqueue(
-            repo,
-            provider,
-            OutboundMessage(
-                tenant_id=envelope.tenant_id,
-                channel=envelope.channel,
-                recipient=str(payload.get("recipient") or payload.get("sender") or envelope.sender),
-                thread_id=payload.get("thread_id") or envelope.external_thread_id,
-                reply_to_id=payload.get("reply_to_id"),
-                text=reply,
-                metadata={"idempotency_key": key},
-            ),
-            key=key,
-            user_id=envelope.user_id,
-        )
-    return reply
-
-
 async def plan_reply(coordinator, envelope):
     clicked = str(envelope.metadata.get("interactive_reply_id") or "")
     async with coordinator._unit_of_work() as uow:
@@ -239,7 +210,7 @@ async def plan_reply(coordinator, envelope):
                 return "That plan option expired. Send the plan again for fresh options."
             conversation.metadata_json = {**metadata, "pending_plan": None}
             if parts[3] == "discard":
-                return await _decision_reply(
+                return await queue_reply(
                     coordinator,
                     repo,
                     envelope,
@@ -260,7 +231,7 @@ async def plan_reply(coordinator, envelope):
                     request_id=pending["id"] if not pending["item_id"] else None,
                 )
             except ValueError as exc:
-                return await _decision_reply(coordinator, repo, envelope, str(exc))
+                return await queue_reply(coordinator, repo, envelope, str(exc))
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "recent_plan": {
@@ -269,7 +240,7 @@ async def plan_reply(coordinator, envelope):
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
             }
-            return await _decision_reply(
+            return await queue_reply(
                 coordinator,
                 repo,
                 envelope,
@@ -320,6 +291,8 @@ async def plan_reply(coordinator, envelope):
         else await coordinator.get_query_trip(envelope)
     )
     if isinstance(selected, str) or selected is None:
+        reply = selected or "Send your trip's flight details first so I can attach plans to a trip."
+        choices = await coordinator._whatsapp_choices(envelope, reply)
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,
@@ -333,7 +306,10 @@ async def plan_reply(coordinator, envelope):
                     **conversation.metadata_json,
                     "plan_clarification": text,
                 }
-        return selected or "Send your trip's flight details first so I can attach plans to a trip."
+                return await queue_reply(
+                    coordinator, uow.repository, envelope, reply, choices=choices
+                )
+        return reply
     trip_id = UUID(selected["trip"]["id"])
     async with coordinator._unit_of_work() as uow:
         view = await agenda(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
@@ -370,22 +346,24 @@ async def plan_reply(coordinator, envelope):
                         "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                     },
                 }
-            if re.search(
-                r"\b(?:eat|dine|dining|food|restaurants?|table|dinner|lunch|breakfast)\b",
-                text,
-                re.I,
-            ):
-                return (
-                    f"For {view['trip']['name']}, any dining preferences or dietary needs "
-                    "beyond what you already mentioned? Cuisine, budget, neighborhood and party "
-                    "size help. You can say “use my request”.\n"
-                    "I'll find options and booking links; you complete the reservation."
-                )
-            return (
-                f"For {view['trip']['name']}, what sounds fun—food, outdoors, museums, "
-                "shopping, or something else? Any budget or things to avoid?\n"
-                "I'll use your answer for this trip. You can also say “surprise me”."
-            )
+                if re.search(
+                    r"\b(?:eat|dine|dining|food|restaurants?|table|dinner|lunch|breakfast)\b",
+                    text,
+                    re.I,
+                ):
+                    reply = (
+                        f"For {view['trip']['name']}, any dining preferences or dietary needs "
+                        "beyond what you already mentioned? Cuisine, budget, neighborhood and "
+                        "party size help. You can say “use my request”.\n"
+                        "I'll find options and booking links; you complete the reservation."
+                    )
+                else:
+                    reply = (
+                        f"For {view['trip']['name']}, what sounds fun—food, outdoors, museums, "
+                        "shopping, or something else? Any budget or things to avoid?\n"
+                        "I'll use your answer for this trip. You can also say “surprise me”."
+                    )
+                return await queue_reply(coordinator, uow.repository, envelope, reply)
         try:
             result = await recommend(
                 coordinator,
@@ -537,7 +515,12 @@ async def plan_reply(coordinator, envelope):
                 "plan_clarification": text,
                 "pending_plan": None,
             }
-            return proposal.question or "What date and local time should I put this on your trip?"
+            return await queue_reply(
+                coordinator,
+                repo,
+                envelope,
+                proposal.question or "What date and local time should I put this on your trip?",
+            )
         if proposal.plan is None:
             return "What would you like to add to this trip?"
         target = next(
@@ -564,4 +547,13 @@ async def plan_reply(coordinator, envelope):
             "pending_plan": pending,
             "plan_clarification": None,
         }
-    return proposal_text(pending)
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            proposal_text(pending),
+            choices=[
+                {"id": f"vayca:plan:{pending['id']}:save", "title": "Save plan"},
+                {"id": f"vayca:plan:{pending['id']}:discard", "title": "Discard"},
+            ],
+        )

@@ -23,9 +23,9 @@ from vayca_agent.db.models import (
     TripItem,
     WebhookEvent,
 )
-from vayca_agent.db.session import UnitOfWork
+from vayca_agent.db.session import UnitOfWork, active_inbox
 from vayca_agent.domain.messages import MessageAttachment
-from vayca_agent.services import plan_conversation
+from vayca_agent.services import outbox, plan_conversation
 from vayca_agent.services.inbox import process, receive
 from vayca_agent.services.outbox import drain_once as drain_replies
 from vayca_agent.services.plans import PlanInput, save_plan
@@ -168,12 +168,15 @@ async def test_plan_decision_and_reply_commit_together_before_worker_crash(
         runtime.coordinator, source, "whatsapp", "confirm-one", {}, source.external_thread_id
     )
     if fail_enqueue:
+        original_enqueue = outbox.enqueue
 
         async def unavailable(*args, **kwargs):
-            raise RuntimeError("simulated outbox failure")
+            if active_inbox.get() is not None:
+                raise RuntimeError("simulated outbox failure")
+            return await original_enqueue(*args, **kwargs)
 
         with monkeypatch.context() as patch:
-            patch.setattr(plan_conversation, "enqueue", unavailable)
+            patch.setattr(outbox, "enqueue", unavailable)
             await process(runtime, tenant, UUID(result["work_id"]))
         async with factory() as session:
             conversation = await session.scalar(select(Conversation))
