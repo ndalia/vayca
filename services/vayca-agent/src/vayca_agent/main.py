@@ -349,6 +349,9 @@ def _runtime_factory() -> Callable[..., Any] | None:
 
 
 async def _default_container(settings: Any) -> AppContainer:
+    from vayca_agent.config import validate_runtime_settings
+
+    validate_runtime_settings(settings, private_api=True)
     factory = _runtime_factory()
     if factory is None:
         return AppContainer(

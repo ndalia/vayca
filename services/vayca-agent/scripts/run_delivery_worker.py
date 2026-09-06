@@ -5,13 +5,14 @@ import asyncio
 from uuid import UUID
 
 from vayca_agent.channels.registry import build_channel_registry
-from vayca_agent.config import get_settings
+from vayca_agent.config import get_settings, validate_runtime_settings
 from vayca_agent.db.session import create_engine, create_session_factory
 from vayca_agent.services.outbox import drain_once
 
 
 async def run(tenant_id: UUID, once: bool):
     settings = get_settings()
+    validate_runtime_settings(settings)
     engine = create_engine(settings.database_url)
     registry = build_channel_registry(settings)
     try:

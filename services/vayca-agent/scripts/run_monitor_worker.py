@@ -7,7 +7,7 @@ import asyncio
 import os
 from uuid import UUID
 
-from vayca_agent.config import get_settings
+from vayca_agent.config import get_settings, validate_runtime_settings
 from vayca_agent.db.session import create_engine, create_session_factory
 from vayca_agent.providers.registry import build_provider_registry
 from vayca_agent.workers.monitor import MonitorWorker, run_monitor_worker
@@ -25,6 +25,7 @@ def _tenant_id() -> UUID:
 
 async def _run(once: bool) -> None:
     settings = get_settings()
+    validate_runtime_settings(settings, providers=True)
     engine = create_engine(settings.database_url)
     try:
         worker = MonitorWorker(

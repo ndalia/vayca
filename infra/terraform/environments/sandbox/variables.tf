@@ -24,6 +24,7 @@ variable "secret_names" {
   type        = set(string)
   default = [
     "vk-database-url",
+    "vk-internal-api-key",
     "vk-openai-api-key",
     "vk-weatherapi-api-key",
     "vk-aerodatabox-api-key",

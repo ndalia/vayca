@@ -40,6 +40,15 @@ def test_deployed_command_keeps_secret_entrypoint(tmp_path, manifest, expected):
     ]
     provider = next(row for row in providers if row["metadata"]["name"] == provider_name)
     mounted = yaml.safe_load(provider["spec"]["parameters"]["secrets"])
+    paths = {item["path"] for item in mounted}
+    if provider_name == "vk-agent-secrets":
+        assert "internal-api-key" in paths
+        assert (
+            '"vk-internal-api-key"'
+            in (ROOT / "infra/terraform/environments/sandbox/variables.tf").read_text()
+        )
+    else:
+        assert "internal-api-key" not in paths  # The monitor does not need private API authority.
     script = SERVICE / "docker/entrypoint.sh"
     mapping = {
         filename: name

@@ -49,7 +49,8 @@ def build_channel_registry(settings: Any | None = None) -> ChannelRegistry:
 
     from .console import ConsoleChannelAdapter
 
-    registry = ChannelRegistry({"console": ConsoleChannelAdapter()})
+    local = getattr(settings, "app_env", "development") in {"development", "test"}
+    registry = ChannelRegistry({"console": ConsoleChannelAdapter()} if local else {})
     if settings is None:
         return registry
 
@@ -71,6 +72,14 @@ def build_channel_registry(settings: Any | None = None) -> ChannelRegistry:
     whatsapp_phone_id = getattr(settings, "whatsapp_phone_number_id", None)
     whatsapp_secret = getattr(settings, "whatsapp_app_secret", None)
     whatsapp_verify = getattr(settings, "whatsapp_verify_token", None)
+    if not local and any((whatsapp_access, whatsapp_phone_id, whatsapp_secret, whatsapp_verify)):
+        if not all(
+            str(value.get_secret_value() if isinstance(value, SecretStr) else value or "").strip()
+            for value in (whatsapp_access, whatsapp_phone_id, whatsapp_secret, whatsapp_verify)
+        ):
+            raise ValueError(
+                "All four WhatsApp credentials are required when WhatsApp is configured"
+            )
     if all((whatsapp_access, whatsapp_phone_id, whatsapp_secret, whatsapp_verify)):
         from .whatsapp import WhatsAppChannelAdapter
 

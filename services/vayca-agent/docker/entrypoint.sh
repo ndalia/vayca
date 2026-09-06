@@ -14,6 +14,7 @@ load_secret() {
 
 # GKE Secret Manager CSI mounts files; local Compose can continue using env vars.
 load_secret DATABASE_URL database-url
+load_secret INTERNAL_API_KEY internal-api-key
 load_secret OPENAI_API_KEY openai-api-key
 load_secret WEATHERAPI_API_KEY weatherapi-api-key
 load_secret AERODATABOX_API_KEY aerodatabox-api-key

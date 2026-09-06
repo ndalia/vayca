@@ -100,12 +100,17 @@ class ProviderRegistry:
 def build_provider_registry(
     settings: Any | None = None, *, storage_root: str | None = None
 ) -> ProviderRegistry:
-    """Construct the supported fake/local/simulated provider set."""
+    """Construct configured providers; fixtures and simulated actions are local-only."""
 
     root = storage_root or getattr(settings, "local_storage_path", None) or "./var/storage"
-    registry = ProviderRegistry()
-    registry.register("flight", "fake", FakeFlightProvider())
+    local = getattr(settings, "app_env", "development") in {"development", "test"}
     configured_flight = getattr(settings, "flight_provider", "fake")
+    configured_weather = getattr(settings, "weather_provider", "fake")
+    if not local and (configured_flight == "fake" or configured_weather == "fake"):
+        raise ValueError("Fake flight/weather providers are forbidden outside development/test")
+    registry = ProviderRegistry()
+    if local:
+        registry.register("flight", "fake", FakeFlightProvider())
     if configured_flight == "flightaware":
         api_key = getattr(settings, "flightaware_api_key", None)
         if not api_key:
@@ -132,7 +137,8 @@ def build_provider_registry(
             ),
         )
     registry.register("flight", "default", registry.require("flight", configured_flight))
-    registry.register("weather", "fake", FakeWeatherProvider())
+    if local:
+        registry.register("weather", "fake", FakeWeatherProvider())
     if getattr(settings, "weather_provider", "fake") == "open-meteo":
         registry.register("weather", "open-meteo", OpenMeteoWeatherProvider())
     if getattr(settings, "weather_provider", "fake") == "weatherapi":
@@ -140,19 +146,20 @@ def build_provider_registry(
         if not api_key:
             raise ValueError("WEATHERAPI_API_KEY is required for the weatherapi provider")
         registry.register("weather", "weatherapi", WeatherAPIProvider(api_key))
-    configured_weather = getattr(settings, "weather_provider", "fake")
     registry.register("weather", "default", registry.require("weather", configured_weather))
-    registry.register("search", "fake", FakeSearchProvider())
-    registry.register("maps", "fake", FakeMapsProvider())
+    if local:
+        registry.register("search", "fake", FakeSearchProvider())
+        registry.register("maps", "fake", FakeMapsProvider())
+        registry.register("executor", "simulated", SimulatedActionExecutor())
     registry.register("storage", "local", LocalFilesystemStorage(root))
-    registry.register("executor", "simulated", SimulatedActionExecutor())
-    # The service currently configures fake/local providers; aliases keep callers
-    # independent from the registry's internal provider key format.
     for kind, configured in (
         ("weather", getattr(settings, "weather_provider", "fake")),
         ("search", getattr(settings, "search_provider", "fake")),
         ("storage", getattr(settings, "storage_provider", "local")),
     ):
+        if kind == "search" and not local:
+            # Research uses its separate source-checked service in production.
+            continue
         if registry.get(kind, configured) is None:
             raise ValueError(f"unsupported {kind} provider: {configured}")
     return registry

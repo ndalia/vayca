@@ -9,9 +9,16 @@ set -eu
 : "${MONITOR_TENANT_ID:=}"
 : "${WHATSAPP_TENANT_ID:=}"
 : "${WHATSAPP_USER_ID:=}"
-: "${FLIGHT_PROVIDER:=fake}"
+: "${FLIGHT_PROVIDER:?Choose a real FLIGHT_PROVIDER before deployment}"
 : "${WEATHER_PROVIDER:=open-meteo}"
 : "${WHATSAPP_API_VERSION:=v21.0}"
+
+if [ "$FLIGHT_PROVIDER" = fake ] || [ "$WEATHER_PROVIDER" = fake ]; then
+  echo "Fake flight/weather providers are not permitted in this deployment" >&2
+  exit 1
+fi
+export PROJECT_ID REGION ARTIFACT_REPOSITORY IMAGE_TAG NAMESPACE MONITOR_TENANT_ID
+export WHATSAPP_TENANT_ID WHATSAPP_USER_ID FLIGHT_PROVIDER WEATHER_PROVIDER WHATSAPP_API_VERSION
 
 root_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 render_dir=$(mktemp -d "${TMPDIR:-/tmp}/vayca-k8s.XXXXXX")

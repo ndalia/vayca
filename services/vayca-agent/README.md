@@ -127,6 +127,12 @@ Required for the durable local path: `DATABASE_URL` (or the Compose default).
 Optional settings include `INTERNAL_API_KEY`, `LOOPMESSAGE_*`, `WHATSAPP_*`, `RESEND_*`,
 `OPENAI_API_KEY`, `LANGSMITH_*`, `LANGGRAPH_AES_KEY`, provider selectors, and
 `LOCAL_STORAGE_PATH`. Fake/local/simulated defaults require no credentials.
+Those defaults are development/test-only. Staging/production runtimes require an
+explicit PostgreSQL URL and real flight/weather providers with their selected keys;
+API/inbox processes also require `INTERNAL_API_KEY`. Partial WhatsApp configuration
+fails startup instead of silently falling back to Console. Production does not
+register fake search/maps or a simulated action executor; unsupported actions fail
+rather than report simulated success. Source-checked research remains separate.
 Keep every secret server-side. See [architecture](docs/architecture.md),
 [graph](docs/graph.md), [data model](docs/data-model.md),
 [channels](docs/channels.md), [providers](docs/providers.md), and
@@ -142,6 +148,12 @@ for the existing alternatives. Set `WEATHER_PROVIDER=weatherapi` plus
 `WEATHER_PROVIDER=open-meteo` for no-key global weather. LoopMessage, Meta WhatsApp, and Resend adapters are enabled only when their server-side credentials are supplied. Planner,
 fast, extraction, and research model IDs are independently configurable with
 `VAYCA_*_MODEL`; tests and the disruption demo make no paid model calls.
+
+The sandbox gateway secret is `vk-internal-api-key`, mounted as `internal-api-key`.
+Terraform declares its container only; provision a value explicitly before deploying.
+The deployment script requires an explicit non-fake `FLIGHT_PROVIDER` and exports
+its chosen/default values to manifest rendering. No deployment is implied by editing
+these settings.
 
 PostgreSQL is canonical application state. LangGraph checkpoint tables store
 bounded workflow state and stable thread IDs for restart-safe approval resume.

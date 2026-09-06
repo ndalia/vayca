@@ -101,6 +101,40 @@ def get_settings() -> Settings:
     return Settings()
 
 
+def validate_runtime_settings(
+    settings: Any, *, private_api: bool = False, providers: bool = False
+) -> None:
+    """Reject implicit development authority before a real process opens resources."""
+    if getattr(settings, "app_env", "development") in {"development", "test"}:
+        return
+    from sqlalchemy.engine import make_url
+
+    value = getattr(settings, "database_url", None)
+    if not value or value == Settings.model_fields["database_url"].default:
+        raise ValueError("DATABASE_URL must be explicitly configured outside development/test")
+    try:
+        url = make_url(value)
+        valid = url.get_backend_name() in {"postgres", "postgresql"} and bool(url.database)
+    except Exception:
+        valid = False
+    if not valid:
+        raise ValueError("DATABASE_URL must identify a PostgreSQL database")
+    required = ["internal_api_key"] if private_api else []
+    if private_api or providers:
+        flight = getattr(settings, "flight_provider", "fake")
+        weather = getattr(settings, "weather_provider", "fake")
+        if flight == "fake" or weather == "fake":
+            raise ValueError("Fake flight/weather providers are forbidden outside development/test")
+        required.append(f"{flight}_api_key")
+        if weather == "weatherapi":
+            required.append("weatherapi_api_key")
+    for name in required:
+        key = getattr(settings, name, None)
+        key = key.get_secret_value() if isinstance(key, SecretStr) else key
+        if not key or not str(key).strip():
+            raise ValueError(f"{name.upper()} is required for the configured runtime")
+
+
 class ModelFactory:
     """Create role-configured LangChain models without coupling graph logic."""
 

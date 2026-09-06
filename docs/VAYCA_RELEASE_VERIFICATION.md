@@ -45,6 +45,29 @@ These tests prove process argument/environment forwarding, not cloud CSI mountin
 
 ## Open rollout and operational gates
 
+### Runtime configuration follow-up
+
+Staging/production API and inbox startup now validates the explicit Postgres URL,
+gateway key, and selected observation-provider keys before opening database
+resources. Monitor and delivery entrypoints validate their narrower configuration
+without requiring the private API key. Real provider registries reject fake
+flight/weather selections and do not register fake search/maps, a simulated
+executor, or a Console channel fallback. Partial/blank WhatsApp credentials raise
+a configuration error; development/test fixture behavior is preserved.
+
+The gateway key is now wired through the existing secret loader, agent CSI mount
+and Terraform secret-container declaration. Monitor IAM/mounts do not gain that
+authority. The deployment script rejects an implicit/fake flight provider and
+exports its variables so `envsubst` can actually use the defaults it declares.
+No external settings or Secret Manager values were changed.
+
+Local follow-up proof: 291 Python tests pass, including 33 runtime-configuration
+cases for redacted startup errors before resource creation, both real environments,
+missing/blank channel credentials, supported DSN aliases, fixture compatibility and
+deployment rejection before any cloud command. Existing dummy-secret loader tests
+now check gateway-key mount coverage and its absence from monitor scope. Full Python
+lint/format and changed-file formatting pass. Readiness itself is not yet fixed.
+
 The workflow and manifests are local source changes only. GitHub execution and
 branch protection are not verified; an authorized maintainer must require the
 `checks`, `agent`, and `secrets` jobs before claiming that merges are blocked.
@@ -55,6 +78,11 @@ complete process-secret coverage, DB/worker/storage readiness, identifier-only
 telemetry checks, backup/restore, media durability, and unknown-delivery
 reconciliation remain open. The source changes do not authorize applying the
 unapplied migrations, restarting live services, or sending to recipients.
+
+Before deploying these changes, provision a version of `vk-internal-api-key` with
+explicit authorization. Remaining secret coverage includes optional provider choices
+outside the current AeroDataBox/Open-Meteo monitor combination; the shared monitor
+registry currently needs WeatherAPI credentials if that provider is selected.
 
 Continue tasks 4–8 from [the unchanged roadmap](VAYCA_NEXT_ACTIONS.md); this is
 release-check progress, not a production-readiness sign-off.
