@@ -22,7 +22,40 @@ from vayca_agent.services.impact_analysis import ImpactAnalysisService, ImpactSt
 from vayca_agent.services.local_extraction import AnyDocTextModel, RapidOCRTextModel
 from vayca_agent.services.messaging import MessagingFormatter
 from vayca_agent.services.policy_engine import PolicyEngine
-from vayca_agent.services.reservation_extractor import ReservationExtraction, ReservationExtractor
+from vayca_agent.services.reservation_extractor import (
+    ReservationExtraction,
+    ReservationExtractor,
+    local_airport_datetime_for_clock,
+)
+
+
+def test_local_clock_accepts_24_hour_times_without_relaxing_invalid_times():
+    day = date(2026, 9, 12)
+    for clock, hour in (("00:00", 4), ("12:00 AM", 4), ("15:00", 19), ("3:00 PM", 19)):
+        assert local_airport_datetime_for_clock(day, clock, "ATL") == datetime(
+            2026, 9, 12, hour, tzinfo=UTC
+        )
+    for clock in ("24:00", "15:60", "00:00 AM", "13:00 PM", "15:00 garbage"):
+        assert local_airport_datetime_for_clock(day, clock, "ATL") is None
+
+
+@pytest.mark.asyncio
+async def test_private_storage_failed_replace_preserves_previous_bytes(tmp_path, monkeypatch):
+    from vayca_agent.providers import storage as module
+
+    storage = LocalFilesystemStorage(tmp_path)
+    await storage.put("owner/photo.jpg", b"original", content_type="image/jpeg")
+    assert (tmp_path / "owner/photo.jpg").stat().st_mode & 0o777 == 0o600
+
+    def fail(*args):
+        raise OSError("simulated interrupted replacement")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module.os, "replace", fail)
+        with pytest.raises(OSError):
+            await storage.put("owner/photo.jpg", b"replacement", content_type="image/jpeg")
+    assert await storage.get("owner/photo.jpg") == b"original"
+    assert [path.name for path in (tmp_path / "owner").iterdir()] == ["photo.jpg"]
 
 
 def _item(tenant_id, trip_id, kind, title, starts_at, *, ends_at=None):

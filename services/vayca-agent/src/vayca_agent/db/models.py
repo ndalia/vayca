@@ -515,6 +515,30 @@ class TravelPolicy(UUIDMixin, TenantMixin, Base):
     version: Mapped[int] = mapped_column(Integer, nullable=False, default=1)
 
 
+class PhotoBatch(UUIDMixin, TenantMixin, Base):
+    __tablename__ = "photo_batches"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"], ["users.tenant_id", "users.id"], ondelete="RESTRICT"
+        ),
+        CheckConstraint("status IN ('open','queued','completed')"),
+        Index("ix_photo_batches_due", "tenant_id", "status", "ready_at"),
+        Index(
+            "uq_photo_batches_open",
+            "batch_key",
+            unique=True,
+            postgresql_where=text("status = 'open'"),
+        ),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    batch_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="open", nullable=False)
+    ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    # ponytail: short quiet-window batches use JSON membership; normalize for bulk imports.
+    work_ids: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+
+
 class InboundWork(UUIDMixin, TenantMixin, Base):
     __tablename__ = "inbound_work"
     __table_args__ = (

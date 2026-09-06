@@ -14,6 +14,8 @@ from vayca_agent.db.session import UnitOfWork, check_inbox_claim
 from vayca_agent.domain.enums import EventProcessingStatus
 from vayca_agent.domain.messages import OutboundMessage
 
+from .photo_inbox import complete_batch
+
 MAX_ATTEMPTS = 5
 
 
@@ -47,6 +49,7 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     if work is not None:
         work.stage = "reply_queued"
         work.result = {"delivery_id": str(delivery.id)}
+        await complete_batch(repo.session, work)
     return delivery, inserted
 
 

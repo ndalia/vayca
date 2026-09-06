@@ -1,4 +1,4 @@
-"""Durable non-photo webhook work, owner ordering, and fenced recovery."""
+"""Durable webhook work, owner ordering, and fenced recovery."""
 
 import asyncio
 import hashlib
@@ -13,12 +13,13 @@ from vayca_agent.db.session import InboxLeaseLost, UnitOfWork, active_inbox, che
 from vayca_agent.domain.enums import EventProcessingStatus
 from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
 
+from . import photo_inbox
 from .outbox import enqueue
 
 
 async def receive(coordinator, envelope, provider, webhook_id, payload, thread_id):
-    if envelope.attachments:
-        raise ValueError("photo messages require durable batch processing")
+    if provider == photo_inbox.SUMMARY_PROVIDER:
+        raise ValueError("internal photo summaries cannot be received externally")
     if envelope.user_id is None:
         raise ValueError("inbox requires a resolved owner")
     async with coordinator._unit_of_work() as uow:
@@ -58,6 +59,8 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
             result={},
         )
         uow.session.add(work)
+        if envelope.attachments:
+            await photo_inbox.join_batch(uow, work, envelope)
         receipt.processing_status = EventProcessingStatus.RECEIVED
         return {"status": "queued", "work_id": str(work.id)}
 
@@ -80,7 +83,17 @@ async def _finish_receipt(uow, work):
 
 async def _interrupted(uow, work):
     envelope = IncomingEnvelope.model_validate(work.envelope)
-    if work.stage == "received":
+    if envelope.attachments:
+        work.status, work.error_code = "failed", "PHOTO_PROCESSING_FAILED"
+        await _finish_receipt(uow, work)
+        return  # The batch summary accounts for failed photos, without one reply per image.
+    if work.provider == photo_inbox.SUMMARY_PROVIDER:
+        work.status, work.error_code = "failed", "PHOTO_SUMMARY_FAILED"
+        reply = (
+            "I received your photo messages, but couldn't prepare their summary. "
+            "Ask me to show your itinerary to check the saved flight details."
+        )
+    elif work.stage == "received":
         work.status, work.error_code = "failed", "INBOX_PREPARATION_FAILED"
         reply = "I saved your message, but couldn't start processing it. Please send it again."
     else:
@@ -102,6 +115,7 @@ async def _interrupted(uow, work):
         key=f"response:{envelope.metadata.get('request_id') or envelope.external_message_id}",
         user_id=work.user_id,
     )
+    await photo_inbox.complete_batch(uow.session, work)
     await _finish_receipt(uow, work)
 
 
@@ -138,14 +152,17 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         if work.status not in {"pending", "running"}:
             return work.status
         now = datetime.now(UTC)
+        resumable = (
+            bool(work.envelope.get("attachments")) or work.provider == photo_inbox.SUMMARY_PROVIDER
+        )
         if work.status == "running":
             if work.lease_expires_at > now:
                 return "running"
-            if work.stage == "reply_queued":
+            if work.stage == "reply_queued" or work.result.get("media_done"):
                 work.status = "completed"
                 await _finish_receipt(uow, work)
                 return work.status
-            if work.stage == "acting":
+            if work.stage == "acting" and not resumable:
                 # ponytail: uncheckpointed mutations need command-level idempotency before replay.
                 await _interrupted(uow, work)
                 return work.status
@@ -171,14 +188,22 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         scope = (tenant_id, work.user_id, work.id, work.claim_token)
         envelope = IncomingEnvelope.model_validate(work.envelope)
         thread_id = work.thread_id
+        summary = work.provider == photo_inbox.SUMMARY_PROVIDER
     context_token = active_inbox.set(scope)
     try:
         async with asyncio.timeout(90):
-            message, _ = await runtime.coordinator.persist_message(envelope, thread_id=thread_id)
+            message = None
+            if not summary:
+                message, _ = await runtime.coordinator.persist_message(
+                    envelope, thread_id=thread_id
+                )
             async with runtime.coordinator._unit_of_work() as uow:
                 work = await check_inbox_claim(uow.session)
                 work.stage = "acting"
-            await runtime._process_inbox_message(envelope, message)
+            if summary:
+                await photo_inbox.summarize(runtime, envelope)
+            else:
+                await runtime._process_inbox_message(envelope, message)
     except InboxLeaseLost:
         return "lease_lost"
     except Exception:
@@ -196,10 +221,10 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         )
         if work.status != "running" or work.claim_token != scope[3]:
             return "lease_lost"
-        if work.stage == "reply_queued":
+        if work.stage == "reply_queued" or work.result.get("media_done"):
             work.status = "completed"
             await _finish_receipt(uow, work)
-        elif work.stage == "acting" or work.attempts >= 3:
+        elif (work.stage == "acting" and not resumable) or work.attempts >= 3:
             await _interrupted(uow, work)
         else:
             work.status, work.error_code = "pending", "INBOX_PREPARATION_FAILED"
@@ -210,6 +235,7 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
 async def drain_once(runtime, tenant_id: UUID, limit=50):
     if not 1 <= limit <= 100:
         raise ValueError("inbox limit must be 1–100")
+    await photo_inbox.schedule(runtime, tenant_id)
     async with UnitOfWork(runtime.coordinator.session_factory) as uow:
         older = aliased(InboundWork)
         predecessor = exists(

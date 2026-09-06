@@ -73,7 +73,12 @@ async def expire(factory, work_id, **values):
 
 
 @pytest.mark.asyncio
-async def test_signed_receipt_queues_and_fresh_worker_replies_once(engine):  # noqa: F811
+@pytest.mark.parametrize("message_type", ["text", "image"])
+async def test_signed_receipt_queues_and_fresh_worker_replies_once(
+    engine,  # noqa: F811
+    message_type,
+    tmp_path,
+):
     factory, tenant, _, owner, _ = await setup(engine)
     sent = []
     runtime = runtime_for(factory, sent)
@@ -104,9 +109,10 @@ async def test_signed_receipt_queues_and_fresh_worker_replies_once(engine):  # n
                                     {
                                         "id": "inbox-http",
                                         "from": "15550000001",
-                                        "type": "text",
+                                        "type": message_type,
                                         "timestamp": "1788444000",
                                         "text": {"body": "Hi Vayca"},
+                                        "image": {"id": "flight", "mime_type": "image/jpeg"},
                                     }
                                 ],
                             },
@@ -138,12 +144,24 @@ async def test_signed_receipt_queues_and_fresh_worker_replies_once(engine):  # n
         work = await session.scalar(select(InboundWork))
         assert work.user_id != owner  # No configured bootstrap takeover.
     restarted = runtime_for(create_session_factory(engine), sent)
+    if message_type == "image":
+        from tests.integration.test_photo_inbox import photo_runtime, ready
+
+        restarted = photo_runtime(factory, sent, tmp_path, [])
     assert await drain_once(restarted, tenant) == {"completed": 1}
+    if message_type == "image":
+        assert sent == []
+        await ready(factory)
+        assert await drain_once(restarted, tenant) == {"completed": 1}
+        await restarted.attachment_service.aclose()
     assert await drain_once(restarted, tenant) == {}
-    assert len(sent) == 1 and "Hi, I'm Vayca" in sent[0].text
+    assert len(sent) == 1
+    assert ("Hi, I'm Vayca" if message_type == "text" else "Photos received: 1") in sent[0].text
     async with factory() as session:
         assert await session.scalar(select(func.count()).select_from(Message)) == 1
-        assert (await session.get(InboundWork, work.id)).stage == "reply_queued"
+        assert (await session.get(InboundWork, work.id)).stage == (
+            "reply_queued" if message_type == "text" else "acting"
+        )
 
 
 @pytest.mark.asyncio

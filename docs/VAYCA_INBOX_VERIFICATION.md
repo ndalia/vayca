@@ -2,12 +2,12 @@
 
 ## Status
 
-Task 3 has a working non-photo inbox slice, **not full ingestion/batch closure**.
-Signed non-photo webhook inputs now commit a receipt and normalized queued job
-before returning. Private `/v1/messages` remains inline; photo messages still
-use the existing extraction/batch path until the next slice makes those stages
-durable. No live migration, worker, provider/model invocation or recipient send
-was performed during implementation.
+This document records the non-photo inbox slice, **not full task 3 closure**.
+Signed webhook inputs commit a receipt and normalized queued job before
+returning. The subsequent [photo slice](VAYCA_PHOTO_VERIFICATION.md) also makes
+verified channel photo batches durable. Private `/v1/messages` remains inline.
+No live migration, worker, provider/model invocation or recipient send was
+performed during implementation.
 
 ## Implemented boundary
 
@@ -83,9 +83,9 @@ The existing delivery-only worker can also run; outbox claims prevent parallel
 sends. Do not restart the API onto this schema-dependent source without the
 approved migration and worker rollout.
 
-Next: durable photo membership, private capture/extraction checkpoints, retained
-pending-leg reconciliation, and one summary intent committed with batch
-completion. Also still open: fully idempotent trip/plan command mutations,
+Photo membership, private capture/extraction checkpoints, pending-leg
+reconciliation, and atomic batch-summary intents are now covered by the photo
+verification document. Still open: fully idempotent trip/plan command mutations,
 ambiguous provider-acceptance reconciliation, real media backup/restore,
 deployment/readiness/secret-loader proof and the native/live roadmap gates.
 Tasks 4–8 and the full goal remain active.

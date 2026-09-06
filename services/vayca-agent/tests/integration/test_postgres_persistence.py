@@ -1084,7 +1084,7 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
         await session.commit()
 
     class FakeAttachmentService:
-        async def capture(self, attachment, *, storage_key):
+        async def capture(self, attachment, *, storage_key, content=None):
             return attachment.model_copy(update={"url": None, "storage_key": storage_key})
 
         async def aclose(self):
@@ -1168,15 +1168,21 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
             timestamp=datetime(2026, 9, 3, 12, index, tzinfo=UTC),
             metadata={"channel_adapter": "loopmessage"},
         )
-        results.append(
-            await runtime.process_webhook(
-                provider="loopmessage",
-                webhook_id=f"delivery-{index}",
-                payload={"event": "message_inbound"},
-                envelope=envelope,
-                thread_id=envelope.external_thread_id,
-            )
+        queued = await runtime.process_webhook(
+            provider="loopmessage",
+            webhook_id=f"delivery-{index}",
+            payload={"event": "message_inbound"},
+            envelope=envelope,
+            thread_id=envelope.external_thread_id,
         )
+        from vayca_agent.db.models import InboundWork
+        from vayca_agent.services.inbox import process
+
+        assert queued["status"] == "queued"
+        assert await process(runtime, tenant.id, UUID(queued["work_id"])) == "completed"
+        async with factory() as session:
+            work = await session.get(InboundWork, UUID(queued["work_id"]))
+            results.append({"attachments": [work.result["media"]["0"]["segments"]["0"]["result"]]})
 
     assert results[1]["attachments"][0]["needs_confirmation"] is True
     assert "separate trip" in await coordinator.pending_trip_question(envelope)

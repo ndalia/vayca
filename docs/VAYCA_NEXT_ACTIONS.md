@@ -22,7 +22,7 @@
 
 ## 3. Make ingestion and replies restart-safe
 
-- **Status (2026-09-06):** Postgres outbox and non-photo inbox implemented and tested locally, with owner-ordered fenced processing, safe retries, signed delivery reconciliation and scoped telemetry. Linking/onboarding intents and inbox reply stages commit atomically. Durable photo/batch processing, trip/plan command idempotency, private media recovery and ambiguous acceptance reconciliation remain open. Migrations `0005`–`0006` and worker rollout are not applied. See [delivery verification](VAYCA_DELIVERY_VERIFICATION.md) and [inbox verification](VAYCA_INBOX_VERIFICATION.md).
+- **Status (2026-09-06):** Postgres outbox, owner-ordered inbox and durable webhook photo batches are implemented and tested locally. Photo capture/document/segment checkpoints survive fresh workers; segment application is replay-safe; batch completion and one summary intent commit together. Linking/onboarding intents and inbox reply stages also commit atomically. Private inline intake, full trip/plan command idempotency, media backup/restore and ambiguous provider acceptance remain open. Migrations `0005`–`0007` and worker rollout are not applied. See [delivery verification](VAYCA_DELIVERY_VERIFICATION.md), [inbox verification](VAYCA_INBOX_VERIFICATION.md) and [photo verification](VAYCA_PHOTO_VERIFICATION.md).
 - **Priority:** P0
 - **Goal:** every accepted message/batch reaches a visible outcome, once.
 - **Why:** current durable receipt dedupe skips unfinished work; attachment reply timers are in memory.

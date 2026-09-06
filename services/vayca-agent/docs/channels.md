@@ -60,10 +60,14 @@ must be approved/verified before enabling user-facing linking.
 `POST /webhooks/resend` verifies the exact raw body with Svix headers through
 Resend's verifier and requires `svix-id`. Both routes normalize an envelope,
 persist the delivery before graph work, and deduplicate provider delivery IDs.
-For the persistence-backed runtime, non-photo messages commit a durable inbox
-job and return queued status; the inbox worker processes them separately.
-Photo extraction/batching remains inline/in-memory until its durable batch
-slice is complete. A receipt alone must not be interpreted as completed work.
+For the persistence-backed runtime, verified channel messages commit a durable
+inbox job and return queued status; the inbox worker processes them separately.
+Photos join a persisted owner/channel/thread batch with a five-second quiet
+window, saved extraction checkpoints, and one summary outbox intent. All member
+jobs must finish or fail before the summary is queued. Migration `0007` and the
+matching worker are required; neither has been rolled out to live data here.
+Private `/v1/messages` remains inline. A receipt alone must not be interpreted
+as completed work.
 
 Private `/v1/*` routes additionally require the configured
 `X-Internal-API-Key`; outside development/test a missing key fails closed.

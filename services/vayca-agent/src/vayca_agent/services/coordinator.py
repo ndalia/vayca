@@ -768,17 +768,57 @@ class ApplicationCoordinator:
         tenant_id = _uuid(envelope.tenant_id, "tenant_id")
         user_id = _uuid(envelope.user_id, "user_id")
         extraction_json = extraction.model_dump(mode="json")
+        if attachment_index < 0 or segment_index < 0:
+            raise ValueError("attachment and segment indexes must be non-negative")
+        receipt_key = f"{attachment_index}:{segment_index}"
+        request = {
+            "extraction": extraction_json,
+            "attachment": attachment.model_dump(mode="json"),
+            "passengers": list(document_passenger_names),
+            "journey": [
+                journey_origin_airport,
+                journey_destination_airport,
+                str(journey_starts_on),
+                str(journey_ends_on),
+            ],
+            "selected_trip_id": str(selected_trip_id),
+            "separate_trip": separate_trip,
+            "provider_observation": provider_observation.model_dump(mode="json")
+            if provider_observation
+            else None,
+            "enrichment_status": enrichment_status,
+        }
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
             message = (
                 await _session(uow).execute(
-                    select(Message).where(
+                    select(Message)
+                    .where(
                         Message.tenant_id == tenant_id,
                         Message.id == message_id,
                         Message.sender_user_id == user_id,
                     )
+                    .with_for_update()
                 )
             ).scalar_one()
+            previous = (message.metadata_json or {}).get("extraction_receipts", {}).get(receipt_key)
+            if (
+                previous
+                and previous["request"] == request
+                and (
+                    previous["result"].get("trip_id") or extraction.kind is not TripItemKind.FLIGHT
+                )
+            ):
+                return previous["result"]
+
+            def finish(result):
+                metadata = dict(message.metadata_json or {})
+                receipts = dict(metadata.get("extraction_receipts") or {})
+                receipts[receipt_key] = {"request": request, "result": result, "position": position}
+                metadata["extraction_receipts"] = receipts
+                message.metadata_json = metadata
+                return result
+
             attachments = list(message.attachments or [])
             while len(attachments) <= attachment_index:
                 attachments.append({})
@@ -809,12 +849,16 @@ class ApplicationCoordinator:
                 "journey_ends_on": journey_ends_on.isoformat() if journey_ends_on else None,
             }
             extractions = list(metadata.get("reservation_extractions") or [])
-            extractions.append(extraction_json)
+            position = previous["position"] if previous else len(extractions)
+            if position == len(extractions):
+                extractions.append(extraction_json)
+            else:
+                extractions[position] = extraction_json
             metadata["reservation_extractions"] = extractions
             message.metadata_json = metadata
 
             if extraction.kind is not TripItemKind.FLIGHT:
-                return {"stored": True, "trip_id": None, "trip_item_id": None}
+                return finish({"stored": True, "trip_id": None, "trip_item_id": None})
 
             travel_date = (
                 journey_starts_on
@@ -852,12 +896,14 @@ class ApplicationCoordinator:
                         "candidate_ids": [str(candidate.id) for candidate in trips],
                     }
                     message.metadata_json = metadata
-                    return {
-                        "stored": True,
-                        "trip_id": None,
-                        "trip_item_id": None,
-                        "needs_confirmation": True,
-                    }
+                    return finish(
+                        {
+                            "stored": True,
+                            "trip_id": None,
+                            "trip_item_id": None,
+                            "needs_confirmation": True,
+                        }
+                    )
             inference_reason: str | None = None
             if (
                 trip is not None
@@ -871,7 +917,7 @@ class ApplicationCoordinator:
                 if extraction.departure_date is not None:
                     travel_date = extraction.departure_date
                 if inference_reason:
-                    extractions[-1] = extraction.model_dump(mode="json")
+                    extractions[position] = extraction.model_dump(mode="json")
                     message.metadata_json = metadata
             if trip is None:
                 if travel_date is None:
@@ -883,7 +929,7 @@ class ApplicationCoordinator:
                         "candidate_ids": [],
                     }
                     message.metadata_json = metadata
-                    return {"stored": True, "trip_id": None, "trip_item_id": None}
+                    return finish({"stored": True, "trip_id": None, "trip_item_id": None})
                 end_date = journey_ends_on or (
                     local_airport_date(extraction.ends_at, extraction.arrival_airport)
                     if extraction.ends_at is not None
@@ -899,7 +945,7 @@ class ApplicationCoordinator:
                 )
                 trip_id = uuid5(
                     NAMESPACE_URL,
-                    f"vayca:attachment-trip:{tenant_id}:{message_id}:{segment_index}",
+                    f"vayca:attachment-trip:{tenant_id}:{message_id}:{attachment_index}:{segment_index}",
                 )
                 trip = await repo.create_trip(
                     tenant_id,
@@ -1110,7 +1156,7 @@ class ApplicationCoordinator:
             metadata.pop("pending_trip_assignment", None)
             message.metadata_json = metadata
             await _reconcile_trip_connections(repo, tenant_id, trip)
-            return {"stored": True, "trip_id": str(trip.id), "trip_item_id": str(item.id)}
+            return finish({"stored": True, "trip_id": str(trip.id), "trip_item_id": str(item.id)})
 
     async def record_telemetry(self, envelope, event, **details):
         # Operational telemetry must not turn a successful user reply into a retry.
@@ -1686,7 +1732,7 @@ class ApplicationCoordinator:
                 + "\nReply “new trip” or “trip 1” (using the list above)."
             )
 
-    async def home_base_prompt(self, envelope: Any) -> str | None:
+    async def home_base_prompt(self, envelope: Any, *, source_id: str | None = None) -> str | None:
         async with self._unit_of_work() as uow:
             conversation = await _repo(uow).find_conversation_by_thread(
                 envelope.tenant_id,
@@ -1698,9 +1744,15 @@ class ApplicationCoordinator:
             if conversation is None or conversation.owner_user_id != envelope.user_id:
                 return None
             metadata = dict(conversation.metadata_json or {})
-            if metadata.get("home_base_asked"):
+            if metadata.get("home_base_asked") and (
+                source_id is None
+                or metadata.get("home_base_prompt_source") != source_id
+                or not metadata.get("awaiting_home_base")
+            ):
                 return None
             metadata.update(home_base_asked=True, awaiting_home_base=True)
+            if source_id is not None:
+                metadata["home_base_prompt_source"] = source_id
             conversation.metadata_json = metadata
             return (
                 "What's your home airport? Reply with its code, for example “home SFO”. "

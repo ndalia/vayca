@@ -705,11 +705,14 @@ def _clock_parts(value: str | None) -> tuple[int, int] | None:
         return None
     match = _BARE_TIME.fullmatch(value.strip())
     if match is None:
+        clock_24 = re.fullmatch(r"([01]?\d|2[0-3]):([0-5]\d)", value.strip())
+        if clock_24:
+            return int(clock_24[1]), int(clock_24[2])
         return None
     hour = int(match.group("hour"))
     minute = int(match.group("minute"))
     ampm = match.group("ampm").replace(".", "").upper()
-    if hour > 12 or minute > 59:
+    if not 1 <= hour <= 12 or minute > 59:
         return None
     if ampm == "PM" and hour < 12:
         hour += 12

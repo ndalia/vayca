@@ -37,8 +37,8 @@ from .reservation_extractor import (
     local_airport_datetime,
 )
 
-# ponytail: fixed in-memory quiet window; use a durable per-thread queue when multi-instance
-# delivery or longer model jobs require stronger batching guarantees.
+# Direct private intake and coordinator-less demos retain the legacy timer;
+# verified channel webhooks use the durable photo inbox.
 _WHATSAPP_BATCH_QUIET_SECONDS = 5.0
 
 
@@ -221,7 +221,7 @@ class Runtime:
                 )
             return result
         payload = redact_link_codes(dict(payload))
-        if isinstance(self.coordinator, ApplicationCoordinator) and not envelope.attachments:
+        if isinstance(self.coordinator, ApplicationCoordinator):
             from .inbox import receive
 
             envelope = await self._resolve_sender(envelope)
@@ -275,6 +275,11 @@ class Runtime:
         )
 
     async def _process_inbox_message(self, envelope, row):
+        if envelope.attachments:
+            from .photo_inbox import extract
+
+            await extract(self, envelope, row)
+            return
         if envelope.metadata.get("message_type") == "unsupported":
             await self.coordinator.send_message_text(
                 envelope, "I couldn't read that message type. Please send text or a booking photo."
