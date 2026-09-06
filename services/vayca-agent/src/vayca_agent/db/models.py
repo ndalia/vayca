@@ -121,6 +121,23 @@ class User(UUIDMixin, TenantMixin, Base):
     home_airport: Mapped[str | None] = mapped_column(String(3), nullable=True)
 
 
+class ChannelLinkChallenge(UUIDMixin, TenantMixin, Base):
+    __tablename__ = "channel_link_challenges"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+        ),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    expected_phone: Mapped[str] = mapped_column(String(15), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    consumed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 class ChannelIdentity(UUIDMixin, TenantMixin, Base):
     __tablename__ = "channel_identities"
     __table_args__ = (

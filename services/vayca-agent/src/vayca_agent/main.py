@@ -13,7 +13,7 @@ from typing import Any, NoReturn
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from langgraph.types import Command
 
 from vayca_agent.api.dependencies import (
@@ -24,7 +24,12 @@ from vayca_agent.api.dependencies import (
     RequestScope,
     get_container,
 )
-from vayca_agent.api.schemas import ApprovalResponse, EventRequest, MessageRequest
+from vayca_agent.api.schemas import (
+    ApprovalResponse,
+    EventRequest,
+    MessageRequest,
+    WhatsAppLinkRequest,
+)
 from vayca_agent.channels.loopmessage import (
     LoopMessageWebhookAuthError,
     normalize_loopmessage_inbound,
@@ -471,6 +476,22 @@ def create_app(
             "status": "ready",
             "service": str(getattr(settings, "app_name", "vayca-agent")),
         }
+
+    @app.post("/v1/channel-links/whatsapp", tags=["agent"])
+    async def create_whatsapp_link(
+        body: WhatsAppLinkRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        if not (_secret_value(active.settings.internal_api_key) or "").strip():
+            raise HTTPException(
+                status_code=503, detail="account linking requires private authentication"
+            )
+        scope = await _authorize(request, active)
+        result = await _call(
+            active, "create_whatsapp_link", scope.tenant_id, scope.user_id, body.expected_phone
+        )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
 
     @app.post("/v1/messages", tags=["agent"])
     async def post_message(

@@ -22,6 +22,10 @@ class APIRequestModel(BaseModel):
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
 
+class WhatsAppLinkRequest(APIRequestModel):
+    expected_phone: str = Field(pattern=r"^\+?[1-9][0-9]{6,14}$")
+
+
 class MessageRequest(APIRequestModel):
     """Message input normalized into an ``IncomingEnvelope``."""
 

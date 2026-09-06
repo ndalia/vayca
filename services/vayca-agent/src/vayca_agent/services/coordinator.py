@@ -1426,19 +1426,17 @@ class ApplicationCoordinator:
         if envelope.channel is not Channel.WHATSAPP and envelope.provider.casefold() != "whatsapp":
             return envelope
         tenant_id = _uuid(envelope.tenant_id, "tenant_id")
-        external_identity = _normalize_phone(envelope.sender)
-        if not external_identity:
-            raise ValueError("WhatsApp sender phone number is required")
+        from .channel_linking import phone_identities, phone_number
+
+        external_identity = phone_number(envelope.sender)
         raw_metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
         sender_name = str(raw_metadata.get("sender_name") or "").strip() or external_identity
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
-            identity = await repo.find_channel_identity(
-                tenant_id,
-                provider="whatsapp",
-                channel=Channel.WHATSAPP,
-                external_identity=external_identity,
-            )
+            identities = await phone_identities(uow.session, tenant_id, external_identity)
+            if len(identities) > 1:
+                raise ValueError("Ambiguous legacy phone identities require review")
+            identity = identities[0] if identities else None
             user_id = identity.user_id if identity is not None else None
             if user_id is None:
                 user_id = uuid5(

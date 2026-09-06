@@ -22,14 +22,38 @@ delivery ID (`webhook_id`, `delivery_id`, or `message_id`).
 `GET /webhooks/whatsapp` handles Meta's verification challenge. Signed events
 arrive at `POST /webhooks/whatsapp`; configure `WHATSAPP_ACCESS_TOKEN`,
 `WHATSAPP_PHONE_NUMBER_ID`, `WHATSAPP_APP_SECRET`, `WHATSAPP_VERIFY_TOKEN`,
-`WHATSAPP_TENANT_ID`, and `WHATSAPP_USER_ID`. The last two are trusted
-server-side ownership, never values accepted from Meta's request body.
+`WHATSAPP_TENANT_ID`, and `WHATSAPP_USER_ID`. The tenant is server-configured;
+the user setting is retained for compatibility, not sender ownership.
 
 After signature verification, the adapter uses Meta's sender phone (`from`) as
 the external identity. The service creates or reuses one `ChannelIdentity` and
 tenant-scoped `User` for that number before persisting the message, so a second
-WhatsApp sender cannot read the first sender's trips. Keep the configured
-`WHATSAPP_USER_ID` only as the bootstrap owner for the first sender.
+WhatsApp sender cannot read the first sender's trips. Unknown senders receive
+dedicated users; they never inherit `WHATSAPP_USER_ID` or its trips.
+
+### Explicit account linking (source implemented; rollout pending)
+
+After migration `0004_channel_link_challenges`, a trusted authenticated gateway
+can call `POST /v1/channel-links/whatsapp` with `{"expected_phone":"+15555550123"}`,
+the internal API key, and authenticated tenant/user headers. The internal key
+is mandatory even in development. Never expose it in mobile clients. The user
+must already exist in this Python service's tenant; mobile/Fastify account IDs
+must not be silently mapped into it.
+
+The response contains a `message` to send from that phone to the configured
+WhatsApp number. It expires after ten minutes and is single-use. Only the signed
+Meta webhook redeems it; `/v1/messages` cannot. Store only its hash, never log or
+share the command, and do not cache the response (`Cache-Control: no-store`).
+Linking receipts redact the code, including copies in multi-message payloads.
+
+Existing foreign or ownerless bindings, and ambiguous legacy `+` aliases, are
+refused. Sending an ordinary message first creates a dedicated WhatsApp account;
+linking that number to another existing account then requires a separately
+reviewed transfer workflow. This endpoint does not merge accounts or move trips.
+Successful redemption and its receipt commit atomically. Reply sends happen
+after commit and report provider acceptance, not delivery. Until task 3 adds the
+durable outbox, a crash after commit may lose the confirmation reply; do not
+enable user-facing linking before that release gate is met.
 
 `POST /webhooks/resend` verifies the exact raw body with Svix headers through
 Resend's verifier and requires `svix-id`. Both routes normalize an envelope,
@@ -37,6 +61,7 @@ persist the delivery before graph work, and return a normal duplicate result
 for a previously accepted delivery.
 
 Private `/v1/*` routes additionally require the configured
-`X-Internal-API-Key` when one is set. Webhook authentication is independent of
+`X-Internal-API-Key`; outside development/test a missing key fails closed.
+Webhook authentication is independent of
 that internal key. Production identity comes from authenticated request
 headers/claims, not a body-supplied owner.

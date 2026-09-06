@@ -19,7 +19,7 @@ from langgraph.types import Command
 from vayca_agent.channels.registry import ChannelRegistry, build_channel_registry
 from vayca_agent.domain.enums import Channel, TripItemKind
 from vayca_agent.domain.events import ExternalEvent
-from vayca_agent.domain.messages import IncomingEnvelope
+from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
 from vayca_agent.domain.providers import FlightObservation, WeatherForecast
 from vayca_agent.graph import build_graph, thread_config
 from vayca_agent.graph.builder import scoped_thread_id
@@ -75,6 +75,11 @@ class Runtime:
         resolver = getattr(self.coordinator, "resolve_whatsapp_sender", None)
         return await resolver(envelope) if callable(resolver) else envelope
 
+    async def create_whatsapp_link(self, tenant_id: UUID, user_id: UUID, expected_phone: str):
+        from .channel_linking import issue_challenge
+
+        return await issue_challenge(self.coordinator, tenant_id, user_id, expected_phone)
+
     async def get_latest_trip(self, tenant_id: UUID, user_id: UUID) -> Mapping[str, object] | None:
         getter = getattr(self.coordinator, "get_latest_trip", None)
         return await getter(tenant_id, user_id) if callable(getter) else None
@@ -116,6 +121,10 @@ class Runtime:
         envelope: IncomingEnvelope,
         thread_id: str,
     ) -> Mapping[str, object]:
+        from .channel_linking import is_link_command
+
+        if is_link_command(envelope.text):
+            raise ValueError("Linking codes must be sent from the expected phone on WhatsApp")
         if any(
             item.storage_key is not None or item.external_id is not None
             for item in envelope.attachments
@@ -185,6 +194,30 @@ class Runtime:
         envelope: IncomingEnvelope,
         thread_id: str,
     ) -> Mapping[str, object]:
+        from .channel_linking import is_link_command, redact_link_codes, redeem_challenge
+
+        if (
+            provider == "whatsapp"
+            and envelope.provider == "whatsapp"
+            and envelope.channel is Channel.WHATSAPP
+            and is_link_command(envelope.text)
+        ):
+            result = await redeem_challenge(self.coordinator, envelope, webhook_id)
+            if result.get("response_text"):
+                delivery = await self.channel_registry.send(
+                    "whatsapp",
+                    OutboundMessage(
+                        tenant_id=envelope.tenant_id,
+                        channel=Channel.WHATSAPP,
+                        recipient=envelope.sender,
+                        text=result["response_text"],
+                    ),
+                )
+                result["delivery_status"] = (
+                    "provider_accepted" if delivery.accepted else "provider_rejected"
+                )
+            return result
+        payload = redact_link_codes(dict(payload))
         webhook, inserted = await self.coordinator.persist_webhook(
             tenant_id=envelope.tenant_id,
             provider=provider,
