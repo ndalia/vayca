@@ -45,6 +45,29 @@ These tests prove process argument/environment forwarding, not cloud CSI mountin
 
 ## Open rollout and operational gates
 
+### Ordered deployment follow-up
+
+The sandbox deploy script now applies labeled bootstrap resources, replaces and
+waits for the migration Job, then applies workloads and waits for API/monitor rollout.
+Failure in any phase prevents later phases. A mismatched namespace or unsupported
+argument is rejected before invoking kubectl. `--render-only` performs local Kustomize
+rendering with no authentication, apply, delete or wait operation.
+
+Shell subprocess tests use a fake kubectl to verify success order and failure at
+each of seven phases, render-only behavior and invalid-scope rejection. A manifest
+inventory asserts that every resource has its intended stage. Actual local Kustomize
+rendering verifies six bootstrap resources, one migration Job and three workload
+resources in the sandbox namespace. No cluster was contacted by these checks.
+The full Python suite passes 334 tests (two existing deprecation warnings); the
+13 deployment cases were rerun after tightening exact wait/delete/rollout arguments.
+Python lint/format, changed-file formatting, shell syntax and Actionlint pass locally.
+
+This ordering is not rollback, and it does not stop an existing deployment's writers.
+The approved maintenance/backup procedure still applies; bootstrap changes persist
+if migration fails. Current missing inbox/delivery deployment and durable-media
+configuration can correctly prevent the API rollout from becoming ready. Live rollout,
+remaining secret parity and provider connectivity remain unverified.
+
 ### Local recovery follow-up
 
 Native Postgres dump/restore plus private media recovery is now exercised on the

@@ -103,12 +103,31 @@ make deploy PROJECT_ID=YOUR_PROJECT_ID IMAGE_TAG=dev \
 make status
 ```
 
-`make deploy` authenticates `kubectl`, deletes the prior migration Job so the
-new image migrates exactly once, applies the Kustomize overlay, and waits for
-the migration to complete. Set `MONITOR_TENANT_ID` in
+After explicit deployment/migration approval, `make deploy` authenticates `kubectl`,
+applies bootstrap resources, replaces the prior migration Job and waits for successful
+migration completion before applying API/monitor workloads. It then waits for both
+Deployment rollouts. Any failed phase exits nonzero without applying later phases.
+The script supports only `vk-sandbox`, matching the manifests and Workload Identity
+bindings; another namespace requires a separately reviewed deployment configuration.
+Set `MONITOR_TENANT_ID` in
 `infra/kubernetes/base/configmap.yaml` (or pass the values to `make deploy` as
 shown above) before using the monitor deployment. The monitor has no Service
 or public port.
+
+To inspect the fully substituted manifests without authentication or cluster writes:
+
+```sh
+PROJECT_ID=YOUR_PROJECT_ID FLIGHT_PROVIDER=aerodatabox \
+  infra/kubernetes/deploy.sh --render-only
+```
+
+Do not apply the complete overlay directly: that bypasses the migration/workload
+ordering. Staging is not a maintenance-window or rollback system. Before migrating
+existing data, approve and verify backup/restore and quiesce existing intake/workers.
+Bootstrap resources and an old running image are not rolled back automatically if
+migration fails. Inspect the redacted failure and use the approved recovery plan.
+The current manifests still lack inbox/delivery workers and durable shared media;
+readiness may remain unhealthy until those rollout gates are completed.
 
 The agent Service is `ClusterIP`: it does not expose an internet address.
 Use an explicitly route-restricted HTTPS gateway for WhatsApp callbacks; never

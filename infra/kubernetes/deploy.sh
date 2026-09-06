@@ -1,6 +1,12 @@
 #!/bin/sh
 set -eu
 
+case "${1:-}" in
+  ""|--render-only) ;;
+  *) echo "Usage: deploy.sh [--render-only]" >&2; exit 1 ;;
+esac
+[ "$#" -le 1 ] || { echo "Usage: deploy.sh [--render-only]" >&2; exit 1; }
+
 : "${PROJECT_ID:?PROJECT_ID is required}"
 : "${REGION:=us-west1}"
 : "${ARTIFACT_REPOSITORY:=vayca}"
@@ -12,6 +18,12 @@ set -eu
 : "${FLIGHT_PROVIDER:?Choose a real FLIGHT_PROVIDER before deployment}"
 : "${WEATHER_PROVIDER:=open-meteo}"
 : "${WHATSAPP_API_VERSION:=v21.0}"
+
+# The manifests and Workload Identity bindings are sandbox-scoped, not parameterized.
+if [ "$NAMESPACE" != vk-sandbox ]; then
+  echo "This deployment supports only NAMESPACE=vk-sandbox" >&2
+  exit 1
+fi
 
 if [ "$FLIGHT_PROVIDER" = fake ] || [ "$WEATHER_PROVIDER" = fake ]; then
   echo "Fake flight/weather providers are not permitted in this deployment" >&2
@@ -35,8 +47,16 @@ find "$render_dir" -type f -name '*.yaml' -exec sh -c '
   done
 ' sh {} +
 
-if kubectl get namespace "$NAMESPACE" >/dev/null 2>&1; then
-  kubectl -n "$NAMESPACE" delete job vk-agent-migrate --ignore-not-found
+if [ "${1:-}" = --render-only ]; then
+  kubectl kustomize "$render_dir/overlays/sandbox"
+  exit 0
 fi
-kubectl apply -k "$render_dir/overlays/sandbox"
+
+# Never launch matching code before its migration has completed successfully.
+kubectl apply -k "$render_dir/overlays/sandbox" -l vayca.io/deploy-stage=bootstrap
+kubectl -n "$NAMESPACE" delete job vk-agent-migrate --ignore-not-found --wait=true
+kubectl apply -k "$render_dir/overlays/sandbox" -l vayca.io/deploy-stage=migration
 kubectl -n "$NAMESPACE" wait --for=condition=complete job/vk-agent-migrate --timeout=180s
+kubectl apply -k "$render_dir/overlays/sandbox" -l vayca.io/deploy-stage=workload
+kubectl -n "$NAMESPACE" rollout status deployment/vk-agent --timeout=180s
+kubectl -n "$NAMESPACE" rollout status deployment/vk-monitor --timeout=180s

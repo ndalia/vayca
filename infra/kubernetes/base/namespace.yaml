@@ -3,5 +3,6 @@ kind: Namespace
 metadata:
   name: vk-sandbox
   labels:
+    vayca.io/deploy-stage: bootstrap
     app.kubernetes.io/part-of: vayca
     app.kubernetes.io/managed-by: kustomize

@@ -4,6 +4,7 @@ metadata:
   name: vk-monitor
   namespace: vk-sandbox
   labels:
+    vayca.io/deploy-stage: workload
     app.kubernetes.io/name: vk-monitor
     app.kubernetes.io/part-of: vayca
 spec:

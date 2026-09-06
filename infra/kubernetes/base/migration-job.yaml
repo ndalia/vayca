@@ -4,6 +4,7 @@ metadata:
   name: vk-agent-migrate
   namespace: vk-sandbox
   labels:
+    vayca.io/deploy-stage: migration
     app.kubernetes.io/name: vk-agent-migrate
     app.kubernetes.io/part-of: vayca
 spec:

@@ -4,6 +4,7 @@ metadata:
   name: vk-agent
   namespace: vk-sandbox
   labels:
+    vayca.io/deploy-stage: workload
     app.kubernetes.io/name: vk-agent
     app.kubernetes.io/part-of: vayca
 spec:
@@ -33,7 +34,7 @@ spec:
                 name: vk-agent-config
           env:
             - name: PORT
-              value: "8000"
+              value: '8000'
             - name: VAYCA_SECRET_DIR
               value: /var/secrets
           volumeMounts:

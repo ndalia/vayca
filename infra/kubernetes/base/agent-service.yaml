@@ -4,6 +4,7 @@ metadata:
   name: vk-agent
   namespace: vk-sandbox
   labels:
+    vayca.io/deploy-stage: workload
     app.kubernetes.io/name: vk-agent
 spec:
   # Private origin. Expose only verified webhook/editor routes through a TLS gateway.
