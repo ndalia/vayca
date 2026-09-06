@@ -96,7 +96,7 @@ def _attachment(value: Any, index: int) -> MessageAttachment:
         content_type=str(
             value.get("content_type") or value.get("mime_type") or "application/octet-stream"
         ),
-        storage_key=str(attachment_id) if attachment_id else None,
+        external_id=str(attachment_id) if attachment_id else None,
         url=str(url) if url else None,
         size_bytes=int(value["size_bytes"]) if value.get("size_bytes") is not None else None,
     )

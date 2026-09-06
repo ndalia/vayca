@@ -45,6 +45,17 @@ class MessageRequest(APIRequestModel):
     metadata: dict[str, Any] = Field(default_factory=dict)
     payload: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("attachments")
+    @classmethod
+    def reject_storage_keys(cls, value: list[MessageAttachment]) -> list[MessageAttachment]:
+        if any(attachment.storage_key is not None for attachment in value):
+            raise ValueError("storage_key is internal; use an owned attachment_id")
+        if any(attachment.external_id is not None for attachment in value):
+            raise ValueError(
+                "provider media IDs require a verified webhook; use an owned attachment_id"
+            )
+        return value
+
     @field_validator("timestamp")
     @classmethod
     def require_aware_timestamp(cls, value: datetime) -> datetime:

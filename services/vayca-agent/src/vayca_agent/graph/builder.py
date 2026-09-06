@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from hashlib import sha256
 from typing import Any, cast
 
 from langchain_core.runnables import RunnableConfig
@@ -102,14 +103,29 @@ def thread_config(thread_id: str) -> RunnableConfig:
     return {"configurable": {"thread_id": thread_id}}
 
 
+def scoped_thread_id(tenant_id: object, user_id: object, conversation_id: object) -> str:
+    """New namespace deliberately never loads legacy caller-selected checkpoints."""
+    from uuid import UUID
+
+    tenant = str(UUID(str(tenant_id)))
+    user = str(UUID(str(user_id))) if user_id else "system"
+    if not conversation_id:
+        raise ValueError("authorized conversation or event identity is required")
+    digest = sha256(str(conversation_id).encode()).hexdigest()
+    return f"v2:{tenant}:{user}:{digest}"
+
+
 async def invoke_graph(
     graph: CompiledStateGraph[GraphState, None, GraphInput, GraphState],
     request: GraphInput | Command,
     *,
-    thread_id: str,
+    tenant_id: object,
+    user_id: object,
+    conversation_id: object,
 ) -> Mapping[str, object]:
-    """Invoke or resume a graph using the caller-owned stable thread ID."""
+    """Invoke with an authorized principal and conversation supplied by the service."""
 
+    thread_id = scoped_thread_id(tenant_id, user_id, conversation_id)
     return await graph.ainvoke(request, config=thread_config(thread_id))
 
 

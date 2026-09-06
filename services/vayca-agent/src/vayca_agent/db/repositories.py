@@ -340,6 +340,7 @@ class Repository:
         self,
         tenant_id: UUID,
         *,
+        owner_user_id: UUID,
         provider: str,
         channel: Channel,
         external_thread_id: str,
@@ -347,6 +348,7 @@ class Repository:
         result = await self.session.execute(
             select(Conversation).where(
                 Conversation.tenant_id == tenant_id,
+                Conversation.owner_user_id == owner_user_id,
                 Conversation.provider == provider,
                 Conversation.channel == channel,
                 Conversation.external_thread_id == external_thread_id,

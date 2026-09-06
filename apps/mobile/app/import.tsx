@@ -14,7 +14,6 @@ export default function ImportScreen() {
   const account = useWorkflowStore((state) => state.account);
   const setAccount = useWorkflowStore((state) => state.setAccount);
   const setCameraRoll = useWorkflowStore((state) => state.setCameraRoll);
-  const setPhotoCount = useWorkflowStore((state) => state.setPhotoCount);
   const [busy, setBusy] = useState(false);
   const [activeAction, setActiveAction] = useState<'scan' | 'manual' | null>(null);
   const [status, setStatus] = useState<string | null>(null);
@@ -65,9 +64,11 @@ export default function ImportScreen() {
   }
 
   async function currentAccount() {
+    const revision = useWorkflowStore.getState().sessionRevision;
     if (account) return account;
     try {
       const user = await getCurrentUser();
+      if (revision !== useWorkflowStore.getState().sessionRevision) return null;
       setAccount(user);
       return user;
     } catch {
@@ -77,6 +78,7 @@ export default function ImportScreen() {
   }
 
   async function findPastTrip() {
+    const revision = useWorkflowStore.getState().sessionRevision;
     const dateRange = readDateRange();
     setBusy(true);
     setActiveAction('scan');
@@ -84,7 +86,7 @@ export default function ImportScreen() {
     setStatus('Reading your camera roll…');
     try {
       const user = await currentAccount();
-      if (!user) return;
+      if (!user || revision !== useWorkflowStore.getState().sessionRevision) return;
       if (Platform.OS === 'web')
         throw new Error('Camera-roll scanning is available in the iPhone app.');
       const result = await scanCameraRoll(
@@ -95,8 +97,7 @@ export default function ImportScreen() {
         },
         dateRange,
       );
-      setCameraRoll(result.photos, result.candidates);
-      setPhotoCount(result.photos.length);
+      if (!setCameraRoll(result.photos, result.candidates, revision)) return;
       if (!result.photos.length) {
         setErrorMessage('No photos were found in that date range.');
         return;
@@ -118,6 +119,7 @@ export default function ImportScreen() {
   }
 
   async function chooseManually() {
+    const revision = useWorkflowStore.getState().sessionRevision;
     const dateRange = readDateRange();
     setBusy(true);
     setActiveAction('manual');
@@ -125,7 +127,7 @@ export default function ImportScreen() {
     setStatus('Choose the photos for one trip…');
     try {
       const user = await currentAccount();
-      if (!user) return;
+      if (!user || revision !== useWorkflowStore.getState().sessionRevision) return;
       const result = await pickPhotoEvidence(user.tenantId, user.id, dateRange);
       if (!result.photos.length) {
         setErrorMessage(
@@ -139,8 +141,7 @@ export default function ImportScreen() {
         setErrorMessage('No trip-sized group was found in those photos.');
         return;
       }
-      setCameraRoll(result.photos, result.candidates);
-      setPhotoCount(result.photos.length);
+      if (!setCameraRoll(result.photos, result.candidates, revision)) return;
       router.push('/candidates');
     } catch (error) {
       setErrorMessage(error instanceof Error ? error.message : 'Could not choose photos.');

@@ -3,7 +3,6 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { Screen } from '../components/Screen';
 import { Wordmark } from '../components/Wordmark';
 import { logout } from '../lib/api';
-import { useWorkflowStore } from '../lib/store';
 
 const rows = [
   ['Photo permissions', 'Manage what VAYCA can see on this device.'],
@@ -13,11 +12,8 @@ const rows = [
 ];
 
 export default function SettingsScreen() {
-  const reset = useWorkflowStore((state) => state.reset);
-
   async function signOut() {
-    await logout().catch(() => undefined);
-    reset();
+    if (!(await logout())) return;
     router.replace('/');
   }
 

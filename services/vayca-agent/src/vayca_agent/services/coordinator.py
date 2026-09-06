@@ -12,11 +12,13 @@ from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import JSONB
 
 from vayca_agent.channels.registry import ChannelRegistry, build_channel_registry
 from vayca_agent.db.models import (
     Approval,
     AuditLog,
+    Conversation,
     ExecutionRecord,
     Message,
     ProposedAction,
@@ -641,6 +643,8 @@ class ApplicationCoordinator:
             )
             existing = existing_result.scalar_one_or_none()
             if existing is not None:
+                if existing.sender_user_id != envelope.user_id:
+                    raise TenantScopeError("message is not in user scope")
                 return existing, False
             metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
             conversation_id = _maybe_uuid(metadata.get("conversation_id"))
@@ -649,10 +653,15 @@ class ApplicationCoordinator:
                 if conversation_id is not None
                 else None
             )
+            if conversation_id is not None and (
+                conversation is None or conversation.owner_user_id != envelope.user_id
+            ):
+                raise TenantScopeError("conversation is not in user scope")
             external_thread_id = envelope.external_thread_id or thread_id
             if conversation is None and external_thread_id:
                 conversation = await repo.find_conversation_by_thread(
                     tenant_id,
+                    owner_user_id=envelope.user_id,
                     provider=envelope.provider,
                     channel=envelope.channel,
                     external_thread_id=external_thread_id,
@@ -672,8 +681,8 @@ class ApplicationCoordinator:
                     external_thread_id=external_thread_id,
                     metadata={"graph_thread_id": thread_id},
                 )
-            elif conversation.owner_user_id is None and envelope.user_id is not None:
-                conversation.owner_user_id = envelope.user_id
+            elif conversation.owner_user_id != envelope.user_id:
+                raise TenantScopeError("conversation is not in user scope")
             if conversation.channel_identity_id is None:
                 if channel_identity_id is not None:
                     conversation.channel_identity_id = channel_identity_id
@@ -698,6 +707,41 @@ class ApplicationCoordinator:
                 message_id=envelope.envelope_id,
             )
             return row, True
+
+    async def owned_attachment(
+        self, tenant_id: UUID, user_id: UUID, attachment_id: UUID
+    ) -> MessageAttachment:
+        """Resolve only server-captured attachments owned by this principal."""
+        async with self._unit_of_work() as uow:
+            messages = (
+                (
+                    await _session(uow).execute(
+                        select(Message)
+                        .join(
+                            Conversation,
+                            (Conversation.id == Message.conversation_id)
+                            & (Conversation.tenant_id == Message.tenant_id),
+                        )
+                        .where(
+                            Message.tenant_id == tenant_id,
+                            Message.sender_user_id == user_id,
+                            Conversation.owner_user_id == user_id,
+                            Message.attachments.cast(JSONB).contains(
+                                [{"attachment_id": str(attachment_id)}]
+                            ),
+                        )
+                    )
+                )
+                .scalars()
+                .all()
+            )
+            for message in messages:
+                for value in message.attachments:
+                    if value.get("attachment_id") == str(attachment_id) and value.get(
+                        "storage_key"
+                    ):
+                        return MessageAttachment.model_validate(value)
+        raise NotFoundError("attachment is not in user scope")
 
     async def record_attachment_extraction(
         self,
@@ -730,6 +774,7 @@ class ApplicationCoordinator:
                     select(Message).where(
                         Message.tenant_id == tenant_id,
                         Message.id == message_id,
+                        Message.sender_user_id == user_id,
                     )
                 )
             ).scalar_one()
@@ -1124,6 +1169,7 @@ class ApplicationCoordinator:
         async with self._unit_of_work() as uow:
             conversation = await _repo(uow).find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -1155,6 +1201,7 @@ class ApplicationCoordinator:
             repo = _repo(uow)
             conversation = await repo.find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -1208,6 +1255,7 @@ class ApplicationCoordinator:
             async with self._unit_of_work() as uow:
                 conversation = await _repo(uow).find_conversation_by_thread(
                     envelope.tenant_id,
+                    owner_user_id=envelope.user_id,
                     provider=envelope.provider,
                     channel=envelope.channel,
                     external_thread_id=envelope.external_thread_id,
@@ -1269,6 +1317,7 @@ class ApplicationCoordinator:
             async with self._unit_of_work() as uow:
                 conversation = await _repo(uow).find_conversation_by_thread(
                     envelope.tenant_id,
+                    owner_user_id=envelope.user_id,
                     provider=envelope.provider,
                     channel=envelope.channel,
                     external_thread_id=envelope.external_thread_id,
@@ -1287,6 +1336,7 @@ class ApplicationCoordinator:
             async with self._unit_of_work() as uow:
                 conversation = await _repo(uow).find_conversation_by_thread(
                     envelope.tenant_id,
+                    owner_user_id=envelope.user_id,
                     provider=envelope.provider,
                     channel=envelope.channel,
                     external_thread_id=envelope.external_thread_id,
@@ -1391,32 +1441,15 @@ class ApplicationCoordinator:
             )
             user_id = identity.user_id if identity is not None else None
             if user_id is None:
-                candidate = envelope.user_id
-                if candidate is not None and await repo.get_user(tenant_id, candidate) is None:
-                    await repo.get_or_create_user(
-                        tenant_id,
-                        user_id=candidate,
-                        display_name=sender_name,
-                    )
-                if candidate is not None:
-                    bound = await repo.find_channel_identity_for_user(
-                        tenant_id,
-                        provider="whatsapp",
-                        channel=Channel.WHATSAPP,
-                        user_id=candidate,
-                    )
-                    if bound is None:
-                        user_id = candidate
-                if user_id is None:
-                    user_id = uuid5(
-                        NAMESPACE_URL,
-                        f"vayca:whatsapp-user:{tenant_id}:{external_identity}",
-                    )
-                    await repo.get_or_create_user(
-                        tenant_id,
-                        user_id=user_id,
-                        display_name=sender_name,
-                    )
+                user_id = uuid5(
+                    NAMESPACE_URL,
+                    f"vayca:whatsapp-user:{tenant_id}:{external_identity}",
+                )
+                await repo.get_or_create_user(
+                    tenant_id,
+                    user_id=user_id,
+                    display_name=sender_name,
+                )
             if identity is None:
                 identity, _ = await repo.get_or_create_channel_identity(
                     tenant_id,
@@ -1579,6 +1612,7 @@ class ApplicationCoordinator:
             user = await _repo(uow).get_user(envelope.tenant_id, envelope.user_id)
             conversation = await _repo(uow).find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -1605,6 +1639,7 @@ class ApplicationCoordinator:
         async with self._unit_of_work() as uow:
             conversation = await _repo(uow).find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -1638,6 +1673,7 @@ class ApplicationCoordinator:
             repo = _repo(uow)
             conversation = await repo.find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -1878,6 +1914,7 @@ class ApplicationCoordinator:
             number = trip_number(envelope.text)
             conversation = await repo.find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -2061,6 +2098,11 @@ class ApplicationCoordinator:
                         break
             if not thread_id:
                 raise NotFoundError(f"approval {approval_id} has no graph thread")
+            expected_prefix = f"v2:{tenant_id}:{approval.requested_by_user_id or 'system'}:"
+            if not thread_id.startswith(expected_prefix):
+                raise TenantScopeError(
+                    "legacy or mismatched approval checkpoint; request a new approval"
+                )
             self._approval_threads[(tenant_id, approval_id)] = thread_id
             return thread_id
 

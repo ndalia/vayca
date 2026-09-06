@@ -184,6 +184,7 @@ async def test_named_itinerary_overrides_active_trip(engine):
     async with coordinator._unit_of_work() as uow:
         conversation = await uow.repository.find_conversation_by_thread(
             tenant.id,
+            owner_user_id=user.id,
             provider="whatsapp",
             channel=Channel.WHATSAPP,
             external_thread_id="route-thread",
@@ -1073,6 +1074,13 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
         repo = Repository(session)
         tenant = await repo.create_tenant("whatsapp-test", "WhatsApp Test")
         user = await repo.create_user(tenant.id, display_name="Traveler")
+        await repo.create_channel_identity(
+            tenant.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15555550123",
+            user_id=user.id,
+        )
         await session.commit()
 
     class FakeAttachmentService:

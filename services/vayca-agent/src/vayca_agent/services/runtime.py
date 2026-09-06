@@ -22,6 +22,7 @@ from vayca_agent.domain.events import ExternalEvent
 from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.domain.providers import FlightObservation, WeatherForecast
 from vayca_agent.graph import build_graph, thread_config
+from vayca_agent.graph.builder import scoped_thread_id
 from vayca_agent.graph.dependencies import GraphDependencies
 from vayca_agent.providers.errors import ProviderError
 from vayca_agent.providers.registry import ProviderRegistry, build_provider_registry
@@ -115,7 +116,13 @@ class Runtime:
         envelope: IncomingEnvelope,
         thread_id: str,
     ) -> Mapping[str, object]:
-        envelope = await self._resolve_sender(envelope)
+        if any(
+            item.storage_key is not None or item.external_id is not None
+            for item in envelope.attachments
+        ):
+            raise ValueError(
+                "direct messages must use owned attachment IDs, not storage/provider keys"
+            )
         row, inserted = await self.coordinator.persist_message(envelope, thread_id=thread_id)
         if not inserted:
             return _duplicate_result("message", row, thread_id)
@@ -129,6 +136,7 @@ class Runtime:
                 "message_id": str(getattr(row, "id", envelope.envelope_id)),
                 "response_text": query_reply,
             }
+        thread_id = scoped_thread_id(envelope.tenant_id, envelope.user_id, row.conversation_id)
         state = _message_input(envelope, row, thread_id=thread_id)
         result = await self.graph.ainvoke(state, config=thread_config(thread_id))
         return _with_identity(result, message_id=getattr(row, "id", envelope.envelope_id))
@@ -141,6 +149,7 @@ class Runtime:
         row, inserted = await self.coordinator.persist_event(event, thread_id=thread_id)
         if not inserted:
             return _duplicate_result("event", row, thread_id)
+        thread_id = scoped_thread_id(event.tenant_id, event.user_id, f"event:{row.id}")
         state = _event_input(event, row, thread_id=thread_id)
         result = await self.graph.ainvoke(state, config=thread_config(thread_id))
         return _with_identity(result, event_id=getattr(row, "id", event.id))
@@ -204,6 +213,7 @@ class Runtime:
                 "response_text": query_reply,
                 "webhook_id": webhook_id,
             }
+        thread_id = scoped_thread_id(envelope.tenant_id, envelope.user_id, row.conversation_id)
         state = _message_input(
             envelope,
             row,
@@ -502,8 +512,14 @@ class Runtime:
         for index, incoming in enumerate(envelope.attachments):
             try:
                 safe_name = PurePath(incoming.filename).name or f"attachment-{index + 1}"
+                if incoming.storage_key is not None:
+                    raise ValueError("external storage keys are not accepted")
                 content = None
-                if incoming.external_id:
+                if incoming.attachment_id is not None:
+                    incoming = await self.coordinator.owned_attachment(
+                        envelope.tenant_id, envelope.user_id, incoming.attachment_id
+                    )
+                elif incoming.external_id:
                     registry = getattr(self.coordinator, "channel_registry", None)
                     adapter_name = str(
                         envelope.metadata.get("channel_adapter") or envelope.provider
@@ -520,7 +536,9 @@ class Runtime:
                             }
                         )
                 storage_key = f"{envelope.tenant_id}/messages/{row.id}/{index}-{safe_name}"
-                if content is None:
+                if incoming.attachment_id is not None and incoming.storage_key is not None:
+                    stored = incoming
+                elif content is None:
                     stored = await self.attachment_service.capture(
                         incoming,
                         storage_key=storage_key,
@@ -1341,9 +1359,7 @@ def _message_input(
         "request_id": str(metadata.get("request_id") or envelope.external_message_id),
         "tenant_id": str(envelope.tenant_id),
         "user_id": str(envelope.user_id) if envelope.user_id else "",
-        "conversation_id": str(
-            metadata.get("conversation_id") or getattr(row, "conversation_id", "") or ""
-        ),
+        "conversation_id": str(getattr(row, "conversation_id", "") or ""),
         "trip_id": str(metadata.get("trip_id") or values.get("trip_id") or ""),
         "message_id": str(getattr(row, "id", envelope.envelope_id)),
         "entrypoint": "message",
@@ -1394,7 +1410,11 @@ def _duplicate_result(
 
 def _with_identity(result: Any, **values: object) -> Mapping[str, object]:
     if isinstance(result, Mapping):
-        output = dict(result)
+        output = {
+            key: result[key]
+            for key in ("status", "response_text", "approval_id", "approval_ids", "error_code")
+            if key in result
+        }
     else:
         output = {"result": result}
     for key, value in values.items():

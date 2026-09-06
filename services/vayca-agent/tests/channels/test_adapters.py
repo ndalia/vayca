@@ -425,4 +425,5 @@ def test_resend_received_event_is_metadata_only_until_retrieval() -> None:
     assert envelope.channel is Channel.EMAIL
     assert envelope.text == ""
     assert envelope.metadata["delivery_id"] == "svix-1"
-    assert envelope.attachments[0].storage_key == "att-1"
+    assert envelope.attachments[0].external_id == "att-1"
+    assert envelope.attachments[0].storage_key is None

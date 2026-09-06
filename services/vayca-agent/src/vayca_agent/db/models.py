@@ -158,6 +158,7 @@ class Conversation(UUIDMixin, TenantMixin, Base):
             "tenant_id",
             "provider",
             "channel",
+            "owner_user_id",
             "external_thread_id",
             name="uq_conversations_external_thread",
         ),

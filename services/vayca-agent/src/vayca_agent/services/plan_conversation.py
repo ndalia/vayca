@@ -187,6 +187,7 @@ async def plan_reply(coordinator, envelope):
         repo = uow.repository
         conversation = await repo.find_conversation_by_thread(
             envelope.tenant_id,
+            owner_user_id=envelope.user_id,
             provider=envelope.provider,
             channel=envelope.channel,
             external_thread_id=envelope.external_thread_id,
@@ -283,6 +284,7 @@ async def plan_reply(coordinator, envelope):
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -298,6 +300,7 @@ async def plan_reply(coordinator, envelope):
         view = await agenda(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
         conversation = await uow.repository.find_conversation_by_thread(
             envelope.tenant_id,
+            owner_user_id=envelope.user_id,
             provider=envelope.provider,
             channel=envelope.channel,
             external_thread_id=envelope.external_thread_id,
@@ -314,6 +317,7 @@ async def plan_reply(coordinator, envelope):
             async with coordinator._unit_of_work() as uow:
                 conversation = await uow.repository.find_conversation_by_thread(
                     envelope.tenant_id,
+                    owner_user_id=envelope.user_id,
                     provider=envelope.provider,
                     channel=envelope.channel,
                     external_thread_id=envelope.external_thread_id,
@@ -355,6 +359,7 @@ async def plan_reply(coordinator, envelope):
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -393,6 +398,7 @@ async def plan_reply(coordinator, envelope):
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,
+                owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
                 external_thread_id=envelope.external_thread_id,
@@ -478,6 +484,7 @@ async def plan_reply(coordinator, envelope):
         repo = uow.repository
         conversation = await repo.find_conversation_by_thread(
             envelope.tenant_id,
+            owner_user_id=envelope.user_id,
             provider=envelope.provider,
             channel=envelope.channel,
             external_thread_id=envelope.external_thread_id,

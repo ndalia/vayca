@@ -3,6 +3,7 @@ import type { CandidateTrip, PhotoEvidence } from '@vayca/domain';
 import type { AccountIdentity } from './api';
 
 interface WorkflowState {
+  sessionRevision: number;
   account: AccountIdentity | null;
   cameraRollPhotos: PhotoEvidence[];
   candidateTrips: CandidateTrip[];
@@ -11,7 +12,11 @@ interface WorkflowState {
   selectedPhotoAssetIds: string[];
   coverMediaAssetId: string | null;
   setAccount: (account: AccountIdentity | null) => void;
-  setCameraRoll: (photos: PhotoEvidence[], candidates: CandidateTrip[]) => void;
+  setCameraRoll: (
+    photos: PhotoEvidence[],
+    candidates: CandidateTrip[],
+    sessionRevision: number,
+  ) => boolean;
   setCandidateTripId: (candidateId: string, tripId: string) => void;
   reorderCandidates: (candidateIds: string[]) => void;
   setCandidate: (candidateId: string) => void;
@@ -23,6 +28,7 @@ interface WorkflowState {
 }
 
 export const useWorkflowStore = create<WorkflowState>((set) => ({
+  sessionRevision: 0,
   account: null,
   cameraRollPhotos: [],
   candidateTrips: [],
@@ -31,14 +37,22 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
   selectedPhotoAssetIds: [],
   coverMediaAssetId: null,
   setAccount: (account) => set({ account }),
-  setCameraRoll: (cameraRollPhotos, candidateTrips) =>
-    set({
-      cameraRollPhotos,
-      candidateTrips,
-      selectedCandidateId: candidateTrips[0]?.id ?? null,
-      selectedPhotoAssetIds: [],
-      coverMediaAssetId: null,
-    }),
+  setCameraRoll: (cameraRollPhotos, candidateTrips, sessionRevision) => {
+    let accepted = false;
+    set((state) => {
+      if (state.sessionRevision !== sessionRevision) return state;
+      accepted = true;
+      return {
+        cameraRollPhotos,
+        candidateTrips,
+        selectedPhotoCount: cameraRollPhotos.length,
+        selectedCandidateId: candidateTrips[0]?.id ?? null,
+        selectedPhotoAssetIds: [],
+        coverMediaAssetId: null,
+      };
+    });
+    return accepted;
+  },
   setCandidateTripId: (candidateId, tripId) =>
     set((state) => ({
       candidateTrips: state.candidateTrips.map((candidate) =>
@@ -82,7 +96,8 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
     }),
   setCoverMediaAssetId: (coverMediaAssetId) => set({ coverMediaAssetId }),
   reset: () =>
-    set({
+    set((state) => ({
+      sessionRevision: state.sessionRevision + 1,
       account: null,
       cameraRollPhotos: [],
       candidateTrips: [],
@@ -90,5 +105,5 @@ export const useWorkflowStore = create<WorkflowState>((set) => ({
       selectedPhotoCount: 0,
       selectedPhotoAssetIds: [],
       coverMediaAssetId: null,
-    }),
+    })),
 }));

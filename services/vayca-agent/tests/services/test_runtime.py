@@ -95,6 +95,55 @@ class _CountingGraph:
 
 
 @pytest.mark.asyncio
+async def test_private_api_message_cannot_rebind_authenticated_user():
+    class Coordinator(_MemoryCoordinator):
+        async def resolve_whatsapp_sender(self, envelope):
+            raise AssertionError("Only verified webhooks may resolve sender identity")
+
+    envelope = _envelope(uuid4()).model_copy(
+        update={"channel": Channel.WHATSAPP, "provider": "whatsapp", "text": "test"}
+    )
+    runtime = Runtime(Coordinator(), _CountingGraph())
+    await runtime.process_message(envelope, thread_id="shared")
+
+    media = envelope.model_copy(
+        update={
+            "attachments": [
+                MessageAttachment(
+                    filename="photo.jpg",
+                    content_type="image/jpeg",
+                    external_id="other-users-provider-media",
+                )
+            ]
+        }
+    )
+    with pytest.raises(ValueError, match="provider keys"):
+        await runtime.process_message(media, thread_id="shared")
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_key_isolates_users_tenants_and_conversations():
+    class Graph:
+        configs = []
+
+        async def ainvoke(self, state, *, config):
+            self.configs.append(config["configurable"]["thread_id"])
+            return {"status": "completed"}
+
+    graph = Graph()
+    runtime = Runtime(_MemoryCoordinator(), graph)
+    first = _envelope(uuid4())
+    for envelope in (
+        first,
+        first.model_copy(update={"user_id": uuid4(), "external_message_id": "second"}),
+        first.model_copy(update={"tenant_id": uuid4()}),
+    ):
+        await runtime.process_message(envelope, thread_id="shared")
+    assert len(set(graph.configs)) == 3
+    assert all(key.startswith("v2:") for key in graph.configs)
+
+
+@pytest.mark.asyncio
 async def test_greeting_and_unsupported_media_do_not_run_disruption_graph():
     coordinator = _MemoryCoordinator()
     graph = _CountingGraph()

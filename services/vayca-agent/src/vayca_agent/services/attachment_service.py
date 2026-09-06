@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import PurePath
 from typing import Any, Protocol
 from urllib.parse import urlparse
+from uuid import uuid4
 
 import httpx
 
@@ -93,7 +94,7 @@ class AttachmentService:
         """Download one authenticated-provider attachment into private storage."""
 
         if attachment.storage_key:
-            return attachment
+            raise UnsupportedAttachmentError("external storage keys are not accepted")
         if self.storage is None:
             raise MissingEvidenceError("attachment storage is unavailable")
         if attachment.size_bytes and attachment.size_bytes > self.max_download_bytes:
@@ -137,6 +138,7 @@ class AttachmentService:
             raise UnsupportedAttachmentError("attachment type is not supported")
         await self.storage.put(storage_key, content, content_type=content_type)
         return MessageAttachment(
+            attachment_id=uuid4(),
             filename=safe_name,
             content_type=content_type,
             external_id=attachment.external_id,

@@ -1,6 +1,6 @@
 ## 1. Contain exposed authority and publication
 
-- **Status (2026-09-06):** code implemented and API regressions pass; native QA and deployed-origin verification remain blocked/unverified. Public sharing is text-only until trusted media derivatives exist. See [implementation verification](VAYCA_IMPLEMENTATION_VERIFICATION.md). Tasks 2–8 below remain unimplemented by this change.
+- **Status (2026-09-06):** code implemented and API regressions pass; native QA and deployed-origin verification remain blocked/unverified. Public sharing is text-only until trusted media derivatives exist. See [implementation verification](VAYCA_IMPLEMENTATION_VERIFICATION.md).
 - **Priority:** P0
 - **Goal:** no caller-selected identity or unintended public data access.
 - **Why:** security findings S1, S5, S6 and S7 block real-user trust.
@@ -11,6 +11,7 @@
 
 ## 2. Bind identities, checkpoints and attachments to their owner
 
+- **Status (2026-09-06):** isolation containment implemented and regression-tested. Migration `0003_conversation_owner_scope` is tested on the disposable database but not applied to live trip data. Existing-account linking challenges, legacy binding review and native-device verification remain open; no automatic account relinking is allowed. See [isolation verification](VAYCA_IDENTITY_VERIFICATION.md).
 - **Priority:** P0
 - **Goal:** isolate WhatsApp users and all retained agent/media state.
 - **Why:** S2–S4 permit bootstrap takeover or cross-scope state/object use.

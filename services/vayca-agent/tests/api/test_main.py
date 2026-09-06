@@ -27,6 +27,29 @@ TENANT_ID = UUID("11111111-1111-1111-1111-111111111111")
 USER_ID = UUID("22222222-2222-2222-2222-222222222222")
 
 
+@pytest.mark.parametrize("key", ["other-tenant/private.txt", "../private.txt", ""])
+def test_message_request_rejects_external_storage_keys(key):
+    with pytest.raises(ValueError, match="storage_key is internal"):
+        MessageRequest(
+            attachments=[{"filename": "file.txt", "content_type": "text/plain", "storage_key": key}]
+        )
+
+
+def test_message_request_rejects_unverified_provider_media_ids():
+    with pytest.raises(ValueError, match="verified webhook"):
+        MessageRequest(
+            provider="whatsapp",
+            metadata={"channel_adapter": "whatsapp"},
+            attachments=[
+                {
+                    "filename": "file.jpg",
+                    "content_type": "image/jpeg",
+                    "external_id": "victim-media-id",
+                }
+            ],
+        )
+
+
 class FakeCoordinator:
     def __init__(self) -> None:
         self.messages: list[tuple[IncomingEnvelope, str]] = []

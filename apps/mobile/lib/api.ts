@@ -1,31 +1,51 @@
 import * as SecureStore from 'expo-secure-store';
+import { queryClient } from './query-client';
+import { useWorkflowStore } from './store';
 
 export const API_URL = process.env.EXPO_PUBLIC_API_URL ?? 'http://localhost:4000';
 const SESSION_KEY = 'vayca.session';
 let memoryToken: string | null = null;
+let sessionLoaded = false;
+let sessionRevision = 0;
+let sessionWrite: Promise<void> = Promise.resolve();
 
 export async function getSessionToken(): Promise<string | null> {
-  if (memoryToken) return memoryToken;
+  if (sessionLoaded) return memoryToken;
+  const revision = sessionRevision;
   try {
-    memoryToken = await SecureStore.getItemAsync(SESSION_KEY);
+    const stored = await SecureStore.getItemAsync(SESSION_KEY);
+    if (revision === sessionRevision) memoryToken = stored;
   } catch {
-    memoryToken = null;
+    if (revision === sessionRevision) memoryToken = null;
   }
+  sessionLoaded = true;
   return memoryToken;
 }
 
 export async function setSessionToken(token: string | null): Promise<void> {
-  memoryToken = token;
-  try {
-    if (token) await SecureStore.setItemAsync(SESSION_KEY, token);
-    else await SecureStore.deleteItemAsync(SESSION_KEY);
-  } catch {
-    // Web preview and restricted devices can fall back to this process-local token.
+  if (token !== memoryToken || token === null) {
+    sessionRevision += 1;
+    void queryClient.cancelQueries();
+    queryClient.clear();
+    useWorkflowStore.getState().reset();
   }
+  memoryToken = token;
+  sessionLoaded = true;
+  sessionWrite = sessionWrite.then(async () => {
+    try {
+      if (token) await SecureStore.setItemAsync(SESSION_KEY, token);
+      else await SecureStore.deleteItemAsync(SESSION_KEY);
+    } catch {
+      // Restricted previews remain process-local; never reload an old token this session.
+    }
+  });
+  await sessionWrite;
 }
 
 export async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const revision = sessionRevision;
   const token = await getSessionToken();
+  if (revision !== sessionRevision) throw new Error('Session changed; please try again.');
   let response: Response;
   try {
     response = await fetch(`${API_URL}${path}`, {
@@ -44,6 +64,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     );
   }
   const body = (await response.json().catch(() => ({}))) as T & { error?: { message?: string } };
+  if (revision !== sessionRevision) throw new Error('Session changed; please try again.');
   if (response.status === 401) await setSessionToken(null);
   if (!response.ok) throw new Error(body.error?.message ?? `Request failed (${response.status})`);
   return body;
@@ -86,12 +107,16 @@ export async function loginLocalAccount(input: {
   return result;
 }
 
-export async function logout(): Promise<void> {
+export async function logout(): Promise<boolean> {
+  const revision = sessionRevision;
   try {
     await apiRequest('/v1/auth/logout', { method: 'POST' });
-  } finally {
-    await setSessionToken(null);
+  } catch {
+    // Local logout must also work offline; never clear a newer session.
   }
+  if (revision !== sessionRevision) return memoryToken === null;
+  await setSessionToken(null);
+  return true;
 }
 
 export async function getCurrentUser(): Promise<AccountIdentity> {

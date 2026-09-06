@@ -245,6 +245,7 @@ async def issue_grant(repo, envelope, trip_id):
     await owned_trip(repo, envelope.tenant_id, envelope.user_id, trip_id)
     conversation = await repo.find_conversation_by_thread(
         envelope.tenant_id,
+        owner_user_id=envelope.user_id,
         provider=envelope.provider,
         channel=envelope.channel,
         external_thread_id=envelope.external_thread_id,

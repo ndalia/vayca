@@ -1,16 +1,15 @@
 import { Stack } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-
-const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000, retry: 1 } },
-});
+import { QueryClientProvider } from '@tanstack/react-query';
+import { queryClient } from '../lib/query-client';
+import { useWorkflowStore } from '../lib/store';
 
 export default function RootLayout() {
+  const revision = useWorkflowStore((state) => state.sessionRevision);
   return (
     <QueryClientProvider client={queryClient}>
       <StatusBar style="dark" />
-      <Stack screenOptions={{ headerShown: false, animation: 'fade' }} />
+      <Stack key={revision} screenOptions={{ headerShown: false, animation: 'fade' }} />
     </QueryClientProvider>
   );
 }

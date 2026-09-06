@@ -10,6 +10,7 @@ from .enums import Channel
 
 
 class MessageAttachment(DomainModel):
+    attachment_id: UUID | None = None
     filename: str = Field(min_length=1, max_length=255)
     content_type: str = Field(min_length=1, max_length=200)
     external_id: str | None = Field(default=None, max_length=500)
