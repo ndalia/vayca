@@ -1,3 +1,8 @@
+Local rollout checkpoint (2026-09-07): migrations 0003–0009 and the updated WhatsApp
+message path are now running on the local Mac. See [local rollout verification](VAYCA_LOCAL_ROLLOUT.md)
+for evidence and remaining monitor/live-message gates. Earlier migration status below
+is historical and remains applicable to cloud deployment, not this local database.
+
 ## 1. Contain exposed authority and publication
 
 - **Status (2026-09-06):** code implemented and API regressions pass; native QA and deployed-origin verification remain blocked/unverified. Public sharing is text-only until trusted media derivatives exist. See [implementation verification](VAYCA_IMPLEMENTATION_VERIFICATION.md).
