@@ -53,6 +53,7 @@
 
 ## 5. Make the trip canonical and evidence-complete
 
+- **Timezone follow-up (2026-09-07):** airport wall clocks now require one valid UTC instant; DST gaps/overlaps stay unresolved unless the source supplies an explicit offset. Extraction preserves departure/arrival positions and 24-hour clock evidence, and a model cannot replace an ambiguous visible departure with a guessed instant/date. Local regression coverage is added; screenshot-corpus accuracy, broader connection/date inference and live WhatsApp verification remain open.
 - **Priority:** P1
 - **Goal:** one correct trip across text, attachments and the itinerary link.
 - **Why:** missing dates/legs and wrong selected trip destroy confidence before recommendations matter.

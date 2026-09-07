@@ -476,11 +476,17 @@ def _extract_local_flight(evidence: AttachmentEvidence) -> ReservationExtraction
         _parse_timestamp(match, departure if index == 0 else arrival)
         for index, match in enumerate(timestamp_matches)
     ]
-    timestamps = [value for value in timestamps if value is not None]
     clock_matches = list(_BARE_TIME.finditer(text))
     if departure_clock and arrival_clock:
         clock_values = [departure_clock, arrival_clock]
-    elif len(clock_matches) >= 2:
+    elif timestamp_matches and len(timestamp_matches) >= len(clock_matches):
+        clock_values = [
+            _normalise_clock(f"{match.group('hour')}:{match.group('minute')} {match.group('ampm')}")
+            if match.group("ampm")
+            else f"{match.group('hour')}:{match.group('minute')}"
+            for match in timestamp_matches[:2]
+        ]
+    elif clock_matches:
         clock_values = [_clock_text(match) for match in clock_matches[:2]]
     else:
         clock_values = []
@@ -627,9 +633,9 @@ def _merge_local_flight(
         starts_at = _local_datetime_for_clock(
             local.departure_date, local.departure_time_local, departure
         )
-    if starts_at is None and result.starts_at and local.departure_time_local:
+    elif starts_at is None and result.starts_at and local.departure_time_local:
         starts_at = _replace_local_clock(result.starts_at, local.departure_time_local, departure)
-    if starts_at is not None:
+    if starts_at is not None or local.departure_time_local:
         updates["starts_at"] = starts_at
 
     ends_at = local.ends_at
@@ -644,7 +650,7 @@ def _merge_local_flight(
             arrival,
         )
         ends_at = _local_datetime_for_clock(arrival_date, local.arrival_time_local, arrival)
-    if ends_at is not None:
+    if ends_at is not None or local.arrival_time_local:
         updates["ends_at"] = ends_at
     return result.model_copy(update=updates)
 
@@ -655,7 +661,17 @@ def _local_datetime_for_clock(day: date, clock: str, airport_code: str | None) -
     if parsed is None or zone is None:
         return None
     hour, minute = parsed
-    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=zone).astimezone(UTC)
+    return _unique_local_instant(datetime(day.year, day.month, day.day, hour, minute), zone)
+
+
+def _unique_local_instant(local: datetime, zone: timezone | ZoneInfo) -> datetime | None:
+    """A wall clock must round-trip and identify exactly one instant, unless offset-explicit."""
+    candidates = set()
+    for fold in (0, 1):
+        candidate = local.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+        if candidate.astimezone(zone).replace(tzinfo=None, fold=0) == local:
+            candidates.add(candidate)
+    return candidates.pop() if len(candidates) == 1 else None
 
 
 def local_airport_datetime_for_clock(
@@ -667,12 +683,7 @@ def local_airport_datetime_for_clock(
 
 
 def _replace_local_clock(value: datetime, clock: str, airport_code: str | None) -> datetime | None:
-    parsed = _clock_parts(clock)
-    if parsed is None:
-        return value
-    hour, minute = parsed
-    local = local_airport_datetime(value, airport_code).replace(hour=hour, minute=minute)
-    return local.astimezone(UTC)
+    return _local_datetime_for_clock(local_airport_date(value, airport_code), clock, airport_code)
 
 
 def _arrival_date(
@@ -766,9 +777,8 @@ def _parse_timestamp(match: re.Match[str], airport_code: str | None) -> datetime
         int(match.group("day")),
         hour,
         int(match.group("minute")),
-        tzinfo=zone,
     )
-    return value.astimezone(UTC)
+    return _unique_local_instant(value, zone)
 
 
 def _timezone(value: str | None, airport_code: str | None) -> timezone | ZoneInfo | None:
