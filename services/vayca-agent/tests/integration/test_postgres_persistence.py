@@ -690,6 +690,110 @@ async def test_conversation_learning_confirmation_isolation_and_telemetry(engine
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["undated-number", "different-route", "ambiguous-dates", "unique-connection"]
+)
+async def test_uncertain_photo_does_not_overwrite_or_silently_join_trip(engine, case):
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("matching", "Matching")
+        user = await repo.create_user(tenant.id, display_name="Traveler")
+        other = await repo.create_user(tenant.id, display_name="Other traveler")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="Atlanta",
+            destination="ATL",
+            starts_on=date(2026, 9, 24),
+            ends_on=date(2026, 9, 26),
+        )
+        other_trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=other.id,
+            name="Private",
+            destination="ATL",
+            starts_on=date(2026, 9, 24),
+            ends_on=date(2026, 9, 26),
+        )
+        for target in (trip, other_trip):
+            for day in [25, 26] if case == "ambiguous-dates" and target.id == trip.id else [25]:
+                await repo.create_trip_item(
+                    tenant.id,
+                    trip_id=target.id,
+                    kind=TripItemKind.FLIGHT,
+                    title="DL681",
+                    external_id="DL681",
+                    starts_at=datetime(2026, 9, day, 6, 30, tzinfo=UTC),
+                    ends_at=datetime(2026, 9, day, 11, 5, tzinfo=UTC),
+                    metadata={"departure_airport": "SFO", "arrival_airport": "ATL"},
+                )
+        await session.commit()
+    coordinator = ApplicationCoordinator(factory)
+    envelope = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="matching-photo",
+        external_thread_id="matching-owner",
+        sender="15555550123",
+        timestamp=datetime(2026, 9, 1, tzinfo=UTC),
+        text="",
+    )
+    row, _ = await coordinator.persist_message(envelope, thread_id="matching-owner")
+    extraction = ReservationExtraction(
+        kind=TripItemKind.FLIGHT,
+        external_id="DL1571",
+        departure_airport="ATL",
+        arrival_airport="STL",
+        departure_time_local="8:20 AM",
+        arrival_time_local="9:00 AM",
+    )
+    if case in {"undated-number", "different-route"}:
+        extraction = ReservationExtraction(
+            kind=TripItemKind.FLIGHT,
+            external_id="DL681",
+            departure_airport="SFO",
+            arrival_airport="SEA" if case == "different-route" else "ATL",
+            departure_date=date(2026, 9, 24) if case == "different-route" else None,
+        )
+    result = await coordinator.record_attachment_extraction(
+        envelope,
+        row.id,
+        0,
+        MessageAttachment(filename="flight.jpg", content_type="image/jpeg"),
+        extraction,
+    )
+    restarted = ApplicationCoordinator(factory)
+    if case == "unique-connection":
+        assert result["trip_id"] == str(trip.id)
+        assert not result.get("needs_confirmation")
+    else:
+        assert result["needs_confirmation"]
+        assert result["trip_id"] is None
+        question = await restarted.pending_trip_question(envelope)
+        assert ("separate trip" if case == "different-route" else "What date") in question
+        assert "Private" not in question
+        assert (
+            await restarted.pending_trip_question(envelope.model_copy(update={"user_id": other.id}))
+            is None
+        )
+    async with factory() as session:
+        repo = Repository(session)
+        items = await repo.list_trip_items(tenant.id, trip.id)
+        assert len(items) == (2 if case in {"unique-connection", "ambiguous-dates"} else 1)
+        originals = [item for item in items if item.external_id == "DL681"]
+        assert all(item.metadata_json["arrival_airport"] == "ATL" for item in originals)
+        assert all(item.starts_at is not None for item in originals)
+        assert len(await repo.list_trip_items(tenant.id, other_trip.id)) == 1
+        if case == "unique-connection":
+            connection = next(item for item in items if item.external_id == "DL1571")
+            assert connection.starts_at == datetime(2026, 9, 25, 12, 20, tzinfo=UTC)
+            assert connection.metadata_json["date_inferred"] is True
+
+
+@pytest.mark.asyncio
 async def test_trip_assignment_requires_confirmation_and_queries_remember_selection(engine):
     factory = create_session_factory(engine)
     async with factory() as session:

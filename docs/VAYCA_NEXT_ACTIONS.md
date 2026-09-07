@@ -54,6 +54,7 @@
 ## 5. Make the trip canonical and evidence-complete
 
 - **Timezone follow-up (2026-09-07):** airport wall clocks now require one valid UTC instant; DST gaps/overlaps stay unresolved unless the source supplies an explicit offset. Extraction preserves departure/arrival positions and 24-hour clock evidence, and a model cannot replace an ambiguous visible departure with a guessed instant/date. Local regression coverage is added; screenshot-corpus accuracy, broader connection/date inference and live WhatsApp verification remain open.
+- **Connection/grouping follow-up (2026-09-07):** undated legs require one matching prior flight with a positive connection gap no longer than 24 hours; competing candidates and unresolved DST clocks remain pending. Explicit arrival instants are preserved; otherwise only a unique positive flight duration under 24 hours supplies an inferred arrival date, including date-line crossings. Flight-number reuse no longer deduplicates without a segment date, and conflicting routes are distinct. Owned persistence tests cover unchanged existing records, restart-safe date/trip questions and cross-user isolation. These remain bounded inferences, not confirmed bookings; live WhatsApp and the approved screenshot corpus are still unverified.
 - **Priority:** P1
 - **Goal:** one correct trip across text, attachments and the itinerary link.
 - **Why:** missing dates/legs and wrong selected trip destroy confidence before recommendations matter.

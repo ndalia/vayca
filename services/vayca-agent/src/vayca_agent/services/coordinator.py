@@ -909,9 +909,9 @@ class ApplicationCoordinator:
                 for candidate in trips:
                     items = await repo.list_trip_items(tenant_id, candidate.id)
                     inferred, reason = _infer_continuation_flight(extraction, items)
-                    if any(
-                        _same_flight_item(item, extraction, travel_date) for item in items
-                    ) or any(connected(inferred if reason else extraction, item) for item in items):
+                    if any(_same_flight_item(item, extraction) for item in items) or any(
+                        connected(inferred if reason else extraction, item) for item in items
+                    ):
                         matches.append(candidate)
                 if len(matches) == 1:
                     trip = matches[0]
@@ -1014,7 +1014,7 @@ class ApplicationCoordinator:
                     (
                         candidate
                         for candidate in existing_items
-                        if _same_flight_item(candidate, extraction, travel_date)
+                        if _same_flight_item(candidate, extraction)
                     ),
                     None,
                 )
@@ -2699,9 +2699,7 @@ def _projection_value(value: Any) -> object:
     return str(value)
 
 
-def _same_flight_item(
-    candidate: Any, extraction: ReservationExtraction, travel_date: date | None
-) -> bool:
+def _same_flight_item(candidate: Any, extraction: ReservationExtraction) -> bool:
     identifier = (extraction.external_id or "").casefold()
     if not identifier or getattr(candidate, "kind", None) is not TripItemKind.FLIGHT:
         return False
@@ -2712,11 +2710,29 @@ def _same_flight_item(
     }
     if identifier not in values:
         return False
-    if travel_date is None or getattr(candidate, "starts_at", None) is None:
-        return True
     metadata = getattr(candidate, "metadata_json", {}) or {}
-    departure = metadata.get("departure_airport") if isinstance(metadata, Mapping) else None
-    return local_airport_date(candidate.starts_at, departure) == travel_date
+    if not isinstance(metadata, Mapping):
+        return False
+    for field_name in ("departure_airport", "arrival_airport"):
+        old, new = metadata.get(field_name), getattr(extraction, field_name)
+        if old and new and str(old).upper() != new:
+            return False
+    travel_date = extraction.departure_date or (
+        local_airport_date(extraction.starts_at, extraction.departure_airport)
+        if extraction.starts_at is not None
+        else None
+    )
+    candidate_date = (
+        local_airport_date(candidate.starts_at, metadata.get("departure_airport"))
+        if getattr(candidate, "starts_at", None) is not None
+        else None
+    )
+    if candidate_date is None and metadata.get("departure_date"):
+        try:
+            candidate_date = date.fromisoformat(str(metadata["departure_date"]))
+        except ValueError:
+            return False
+    return travel_date is not None and candidate_date == travel_date
 
 
 def _infer_continuation_flight(
@@ -2727,7 +2743,7 @@ def _infer_continuation_flight(
     if extraction.departure_date is not None or extraction.starts_at is not None:
         return extraction, None
     departure = extraction.departure_airport
-    if not departure or not (extraction.departure_time_local or extraction.arrival_time_local):
+    if not departure or not extraction.departure_time_local:
         return extraction, None
 
     def route(item: Any) -> tuple[str | None, str | None]:
@@ -2747,16 +2763,21 @@ def _infer_continuation_flight(
             if extraction.departure_time_local
             else None
         )
-        ends_at = (
-            local_airport_datetime_for_clock(day, arrival_clock, arrival_airport)
-            if arrival_clock and arrival_airport
-            else None
-        )
-        if starts_at is not None and ends_at is not None and ends_at <= starts_at:
-            assert arrival_clock is not None and arrival_airport is not None
-            ends_at = local_airport_datetime_for_clock(
-                day + timedelta(days=1), arrival_clock, arrival_airport
-            )
+        ends_at = extraction.ends_at
+        if ends_at is None and starts_at is not None and arrival_clock and arrival_airport:
+            # ponytail: infer only a unique sub-24-hour flight; longer/ambiguous legs need evidence.
+            arrivals = [
+                value
+                for offset in (-1, 0, 1, 2)
+                if (
+                    value := local_airport_datetime_for_clock(
+                        day + timedelta(days=offset), arrival_clock, arrival_airport
+                    )
+                )
+                is not None
+                and timedelta(0) < value - starts_at < timedelta(hours=24)
+            ]
+            ends_at = arrivals[0] if len(arrivals) == 1 else None
         return starts_at, ends_at
 
     previous = [
@@ -2766,14 +2787,23 @@ def _infer_continuation_flight(
         and getattr(item, "ends_at", None) is not None
         and route(item)[1] == departure
     ]
-    if previous:
-        previous_item = max(previous, key=lambda item: item.ends_at)
+    candidates = []
+    for previous_item in previous:
         previous_arrival = route(previous_item)[1]
         anchor = local_airport_date(previous_item.ends_at, previous_arrival)
         starts_at, ends_at = build(anchor)
         if starts_at is not None and starts_at < previous_item.ends_at:
             anchor += timedelta(days=1)
             starts_at, ends_at = build(anchor)
+        if starts_at is None or not timedelta(0) < starts_at - previous_item.ends_at <= timedelta(
+            hours=24
+        ):
+            continue
+        if ends_at is not None and not timedelta(0) < ends_at - starts_at < timedelta(hours=24):
+            continue
+        candidates.append((previous_item, anchor, starts_at, ends_at))
+    if len(candidates) == 1:
+        previous_item, anchor, starts_at, ends_at = candidates[0]
         updates: dict[str, Any] = {"departure_date": anchor}
         if starts_at is not None:
             updates["starts_at"] = starts_at

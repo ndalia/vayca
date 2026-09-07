@@ -6,6 +6,8 @@ from functools import lru_cache
 
 import airportsdata
 
+from vayca_agent.domain.enums import TripItemKind
+
 
 @lru_cache(maxsize=1)
 def _airports():
@@ -116,15 +118,22 @@ def trip_list(trips) -> str:
 
 def connected(extraction, item) -> bool:
     """Only a short, chronologically consistent airport connection is conclusive."""
+    if extraction.kind is not TripItemKind.FLIGHT or item.kind is not TripItemKind.FLIGHT:
+        return False
     metadata = item.metadata_json or {}
     if extraction.starts_at and item.ends_at:
-        if metadata.get("arrival_airport") == extraction.departure_airport:
+        if (
+            extraction.departure_airport
+            and metadata.get("arrival_airport") == extraction.departure_airport
+        ):
             gap = extraction.starts_at - item.ends_at
-            if timedelta(0) <= gap <= timedelta(hours=24):
+            if timedelta(0) < gap <= timedelta(hours=24):
                 return True
     if extraction.ends_at and item.starts_at:
-        if extraction.arrival_airport == metadata.get("departure_airport"):
+        if extraction.arrival_airport and extraction.arrival_airport == metadata.get(
+            "departure_airport"
+        ):
             gap = item.starts_at - extraction.ends_at
-            if timedelta(0) <= gap <= timedelta(hours=24):
+            if timedelta(0) < gap <= timedelta(hours=24):
                 return True
     return False
