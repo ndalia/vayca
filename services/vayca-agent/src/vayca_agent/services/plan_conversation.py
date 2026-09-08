@@ -597,8 +597,15 @@ async def plan_reply(coordinator, envelope):
             return await queue_reply(coordinator, uow.repository, envelope, reply)
     if coordinator.planning_model is None:
         return "Text planning isn't configured yet. Use the itinerary editor to add a plan."
+    from .trip_dna import load_owned_trip_dna
+
+    async with coordinator._unit_of_work() as uow:
+        trip_dna = await load_owned_trip_dna(
+            uow.repository, envelope.tenant_id, envelope.user_id, trip_id
+        )
     context = {
         "trip": view["trip"],
+        "trip_style": trip_dna.context(),
         "received_at": envelope.timestamp.isoformat(),
         "editable_items": [item for item in view["items"] if item["editable"]][:30],
         "message": text,
@@ -642,6 +649,8 @@ async def plan_reply(coordinator, envelope):
                     "prompt_version": "prompt-v1",
                     "policy_version": "policy-v1",
                     "constraint_count": len(view["items"]),
+                    "trip_dna_version": trip_dna.version,
+                    "trip_dna_item_count": trip_dna.item_count,
                 },
             ),
             verify=lambda response: isinstance(response.structured_output, Proposal),

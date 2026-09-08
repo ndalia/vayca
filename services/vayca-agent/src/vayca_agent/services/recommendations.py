@@ -25,6 +25,7 @@ from vayca_agent.recommendation import (
 )
 
 from .plans import agenda
+from .trip_dna import build_trip_dna
 
 
 class RecommendationRequest(BaseModel):
@@ -241,6 +242,12 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
         user = await repo.get_user(tenant_id, user_id)
         await repo.session.refresh(user, with_for_update=True)
         preference_rows = (await _explicit_taste(repo, tenant_id, user_id)).scalars().all()
+        trip = await repo.get_trip(tenant_id, trip_id)
+        trip_dna = build_trip_dna(
+            trip,
+            await repo.list_trip_items(tenant_id, trip_id),
+            preference_rows,
+        )
         taste_evidence_rows = [
             row
             for row in preference_rows
@@ -284,6 +291,8 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 "pack_id": pack.id,
                 "pack_version": pack.version,
                 "taste_evidence_count": len(taste_evidence),
+                "trip_dna_version": trip_dna.version,
+                "trip_dna_item_count": trip_dna.item_count,
             },
         )
     pipeline_request = PipelineRequest(
@@ -314,6 +323,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                     "trip_interests": effective_interests,
                     "destination": view["trip"]["destination"],
                     "dates": [view["trip"]["starts_on"], view["trip"]["ends_on"]],
+                    "trip_style": trip_dna.context(),
                     "busy_windows": [
                         {"start": item["starts_at"], "end": item["ends_at"]}
                         for item in view["items"]
