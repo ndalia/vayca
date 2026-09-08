@@ -53,6 +53,7 @@ def is_trip_creation_request(text: str) -> bool:
     return bool(
         re.search(
             r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+(?:a\s+|an\s+|my\s+|new\s+)?trip\b"
+            r"|\bplanning\s+(?:for\s+)?(?:a\s+|an\s+|my\s+|our\s+|new\s+)?trip\b"
             r"|\b(?:new|another|separate)\s+trip\s+(?:to|in|for)\s+[A-Za-z]",
             text,
             re.I,
