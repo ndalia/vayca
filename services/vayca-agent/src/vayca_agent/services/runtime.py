@@ -309,10 +309,9 @@ class Runtime:
             await extract(self, envelope, row)
             return
         if envelope.metadata.get("message_type") == "unsupported":
-            await self.coordinator.send_message_text(
-                envelope, "I couldn't read that message type. Please send text or a booking photo."
-            )
-            return
+            # Meta sends a separate unsupported event for provider-level noise. It is
+            # not a user photo and must not be presented as an OCR failure.
+            return {"status": "ignored", "reason": "unsupported_message_type"}
         query_reply = await self._trip_query_reply(envelope)
         if query_reply is not None:
             await self.coordinator.send_message_text(envelope, query_reply)

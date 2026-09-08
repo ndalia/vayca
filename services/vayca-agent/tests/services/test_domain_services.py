@@ -312,6 +312,30 @@ async def test_local_flight_parser_ignores_page_count_and_reads_card_times() -> 
 
 
 @pytest.mark.asyncio
+async def test_local_card_layout_keeps_segment_times_and_visible_weekday_date() -> None:
+    document = await ReservationExtractor(AttachmentService()).extract_document(
+        MessageAttachment(filename="flight.txt", content_type="text/plain"),
+        """What's Next
+Mon, Sep 28 | 6:55pm - 11:59pm
+24 Days Until Check In
+DL1492 Operated by Delta Air Lines
+6:55pm STL
+3h 15m
+St. Louis, MO, US
+9:10pm SLC
+Salt Lake City, UT, US""",
+        reference_datetime=datetime(2026, 9, 8, tzinfo=UTC),
+    )
+    result = document.reservations[0]
+
+    assert result.departure_date == date(2026, 9, 28)
+    assert result.departure_airport == "STL"
+    assert result.arrival_airport == "SLC"
+    assert result.departure_time_local == "6:55 PM"
+    assert result.arrival_time_local == "9:10 PM"
+
+
+@pytest.mark.asyncio
 async def test_model_cannot_overwrite_visible_flight_clock() -> None:
     class FakeVision:
         async def extract_text(self, content: bytes, **_: object) -> str:

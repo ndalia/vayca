@@ -165,6 +165,34 @@ async def test_signed_receipt_queues_and_fresh_worker_replies_once(
 
 
 @pytest.mark.asyncio
+async def test_unsupported_provider_event_is_completed_without_user_reply(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    sent = []
+    runtime = runtime_for(factory, sent)
+    source = envelope(tenant, "").model_copy(
+        update={
+            "user_id": owner,
+            "metadata": {"message_type": "unsupported"},
+        }
+    )
+    queued_result = await receive(
+        runtime.coordinator,
+        source,
+        "whatsapp",
+        source.external_message_id,
+        {},
+        source.external_thread_id,
+    )
+
+    assert await drain_once(runtime, tenant) == {"completed": 1}
+    assert sent == []
+    async with factory() as session:
+        work = await session.get(InboundWork, UUID(queued_result["work_id"]))
+        assert work.status == "completed"
+        assert work.result["ignored"] == "unsupported_message_type"
+
+
+@pytest.mark.asyncio
 async def test_owner_ordering_duplicate_body_and_isolation(engine, monkeypatch):  # noqa: F811
     factory, tenant, other, owner, peer = await setup(engine)
     sent = []

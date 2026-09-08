@@ -241,7 +241,11 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         if work.status == "running":
             if work.lease_expires_at > now:
                 return "running"
-            if work.stage == "reply_queued" or work.result.get("media_done"):
+            if (
+                work.stage == "reply_queued"
+                or work.result.get("media_done")
+                or work.result.get("ignored")
+            ):
                 work.status = "completed"
                 await _finish_receipt(uow, work)
                 return work.status
@@ -305,6 +309,13 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
                         if event_work
                         else await runtime._process_inbox_message(envelope, message)
                     )
+                    if isinstance(result, dict) and result.get("status") == "ignored":
+                        async with runtime.coordinator._unit_of_work() as ignored_uow:
+                            work = await check_inbox_claim(ignored_uow.session)
+                            work.result = {
+                                **work.result,
+                                "ignored": result.get("reason") or "ignored",
+                            }
                 if envelope.provider == "private-api" and isinstance(result, dict):
                     from .private_intake import graph_outcome
 
@@ -327,7 +338,11 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
         if work.status != "running" or work.claim_token != scope[3]:
             return "lease_lost"
         resumable = resumable or bool(work.result.get("assignment"))
-        if work.stage == "reply_queued" or work.result.get("media_done"):
+        if (
+            work.stage == "reply_queued"
+            or work.result.get("media_done")
+            or work.result.get("ignored")
+        ):
             work.status = "completed"
             await _finish_receipt(uow, work)
         elif (work.stage == "acting" and not resumable) or work.attempts >= 3:

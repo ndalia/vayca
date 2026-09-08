@@ -33,6 +33,11 @@ _CARD_ROUTE = re.compile(
     rf"(?:-|→|->|to)\s*(?P<arrival>[A-Z]{{3}})\s+(?P<arrival_time>{_CLOCK})\b",
     re.IGNORECASE,
 )
+_TIME_CARD_ROUTE = re.compile(
+    rf"\b(?P<departure_time>{_CLOCK})\s+(?P<departure>[A-Z]{{3}})\b"
+    rf"[\s\S]{{0,180}}?\b(?P<arrival_time>{_CLOCK})\s+(?P<arrival>[A-Z]{{3}})\b",
+    re.IGNORECASE,
+)
 _BARE_TIME = re.compile(
     r"\b(?P<hour>\d{1,2}):(?P<minute>\d{2})\s*"
     r"(?P<ampm>a\.?m\.?|p\.?m\.?)\b",
@@ -84,7 +89,7 @@ _DATE_TIME = re.compile(
     re.IGNORECASE,
 )
 _DATE_WITHOUT_YEAR = re.compile(
-    r"\b(?:mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|"
+    r"\b(?P<weekday>mon(?:day)?|tue(?:sday)?|wed(?:nesday)?|thu(?:rsday)?|"
     r"fri(?:day)?|sat(?:urday)?|sun(?:day)?)[, ]+"
     r"(?P<month>jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|"
     r"jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|"
@@ -109,6 +114,15 @@ _MONTHS = {
     "oct": 10,
     "nov": 11,
     "dec": 12,
+}
+_WEEKDAYS = {
+    "mon": 0,
+    "tue": 1,
+    "wed": 2,
+    "thu": 3,
+    "fri": 4,
+    "sat": 5,
+    "sun": 6,
 }
 _TZ_OFFSETS = {
     "UTC": 0,
@@ -417,8 +431,9 @@ class ReservationExtractor:
                 "clock times directly from the flight card even when the calendar date is cropped; "
                 "put those local clock values in departure_time_local and arrival_time_local. "
                 "Use null for uncertain fields. A year may be inferred from the received time only "
-                "when a visible relative countdown makes it consistent; otherwise leave dates and "
-                "timestamps null. Include timezone offsets and never fabricate people, "
+                "when a visible relative countdown or a weekday/month/day combination makes it "
+                "unambiguous; otherwise leave dates and timestamps null. Include timezone offsets "
+                "and never fabricate people, "
                 f"confirmation details, or relationships.{reference}"
             )
             human: str | list[dict[str, Any]] = evidence.text
@@ -552,6 +567,14 @@ def _card_details(
 ) -> tuple[str, str, str, str] | None:
     window = text[flight_match.end() :] if flight_match else text
     window = window[:400]
+    direct = _TIME_CARD_ROUTE.search(window)
+    if direct:
+        return (
+            direct.group("departure").upper(),
+            direct.group("arrival").upper(),
+            _normalise_clock(direct.group("departure_time")),
+            _normalise_clock(direct.group("arrival_time")),
+        )
     direct = _CARD_ROUTE.search(window)
     if direct:
         return (
@@ -736,9 +759,8 @@ def _infer_visible_date(text: str, reference_datetime: datetime | None) -> date 
     if reference_datetime is None:
         return None
     countdown = _COUNTDOWN_DAYS.search(text)
-    if countdown is None:
-        return None
-    expected_days = int(countdown.group(1))
+    expected_days = int(countdown.group(1)) if countdown else None
+    weekday_candidates: list[date] = []
     for match in _DATE_WITHOUT_YEAR.finditer(text):
         month_name = match.group("month") or match.group("month_only")
         day_text = match.group("day") or match.group("day_only")
@@ -751,9 +773,17 @@ def _infer_visible_date(text: str, reference_datetime: datetime | None) -> date 
                 candidate = date(year, month, day)
             except ValueError:
                 continue
-            if abs((candidate - reference_datetime.date()).days - expected_days) <= 2:
+            weekday = match.group("weekday")
+            if weekday and candidate.weekday() != _WEEKDAYS[weekday[:3].lower()]:
+                continue
+            if (
+                expected_days is not None
+                and abs((candidate - reference_datetime.date()).days - expected_days) <= 2
+            ):
                 return candidate
-    return None
+            if weekday:
+                weekday_candidates.append(candidate)
+    return weekday_candidates[0] if len(weekday_candidates) == 1 else None
 
 
 def _extract_journey_route(text: str) -> tuple[str | None, str | None]:
@@ -820,6 +850,19 @@ def _date_is_evidenced(
     visible_years = {int(match.group()) for match in _VISIBLE_YEAR.finditer(text)}
     if candidate is None or reference_datetime is None or candidate.year in visible_years:
         return True
+    for match in _DATE_WITHOUT_YEAR.finditer(text):
+        month_name = match.group("month") or match.group("month_only")
+        day_text = match.group("day") or match.group("day_only")
+        weekday = match.group("weekday")
+        if (
+            month_name
+            and day_text
+            and weekday
+            and candidate.month == _MONTHS[month_name[:3].lower()]
+            and candidate.day == int(day_text)
+            and candidate.weekday() == _WEEKDAYS[weekday[:3].lower()]
+        ):
+            return True
     countdown = _COUNTDOWN_DAYS.search(text)
     if countdown is None:
         return False
