@@ -22,6 +22,7 @@ from vayca_agent.channels.registry import ChannelRegistry
 from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
 from vayca_agent.config import Settings
 from vayca_agent.db.models import AuditLog, InboundWork, Message, OutboundDelivery, WebhookEvent
+from vayca_agent.db.repositories import Repository
 from vayca_agent.db.session import InboxLeaseLost, UnitOfWork, active_inbox, create_session_factory
 from vayca_agent.domain.messages import SendResult
 from vayca_agent.main import create_app
@@ -190,6 +191,29 @@ async def test_unsupported_provider_event_is_completed_without_user_reply(engine
         work = await session.get(InboundWork, UUID(queued_result["work_id"]))
         assert work.status == "completed"
         assert work.result["ignored"] == "unsupported_message_type"
+
+
+@pytest.mark.asyncio
+async def test_trip_list_query_replies_without_nested_inbox_lock(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    sent = []
+    runtime = runtime_for(factory, sent)
+    async with factory() as session:
+        repo = Repository(session)
+        await repo.create_trip(
+            tenant.id,
+            owner_user_id=owner.id,
+            name="Seattle",
+            destination="SEA",
+            starts_on=datetime(2026, 9, 10).date(),
+            ends_on=datetime(2026, 9, 12).date(),
+        )
+        await session.commit()
+    await queued(runtime, tenant, owner, "What are my trips")
+    async with asyncio.timeout(3):
+        assert await drain_once(runtime, tenant) == {"completed": 1}
+    assert len(sent) == 1
+    assert "Seattle" in sent[0].text
 
 
 @pytest.mark.asyncio

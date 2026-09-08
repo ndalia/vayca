@@ -1743,49 +1743,52 @@ class ApplicationCoordinator:
             trip_id = latest.id if latest is not None else None
         return await self.get_trip(tenant_id, user_id, trip_id) if trip_id else None
 
-    async def pending_trip_question(self, envelope: Any) -> str | None:
-        async with self._unit_of_work() as uow:
-            pending = await _repo(uow).get_pending_trip_message(
-                envelope.tenant_id, envelope.user_id
-            )
-            if pending is None:
-                return None
-            draft = pending.metadata_json["pending_trip_assignment"]
-            extraction = ReservationExtraction.model_validate(draft["extraction"])
-            label = (
-                f"{extraction.external_id or 'Flight'} · "
-                f"{extraction.departure_airport or '?'} → {extraction.arrival_airport or '?'}"
-            )
-            if extraction.departure_date is None and extraction.starts_at is None:
-                return f"I read {label}. What date does this flight depart? Reply YYYY-MM-DD."
-            trips = await _repo(uow).list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
-            candidates = {str(trip.id): trip for trip in trips}
-            ordered = [candidates[value] for value in draft["candidate_ids"] if value in candidates]
-            user = await _repo(uow).get_user(envelope.tenant_id, envelope.user_id)
-            conversation = await _repo(uow).find_conversation_by_thread(
-                envelope.tenant_id,
-                owner_user_id=envelope.user_id,
-                provider=envelope.provider,
-                channel=envelope.channel,
-                external_thread_id=envelope.external_thread_id,
-            )
-            home = (
-                user.home_airport
-                if user and conversation and conversation.metadata_json.get("home_base_confirmed")
-                else None
-            )
-            home_context = (
-                f"This returns to your home airport, {home}. "
-                if home and extraction.arrival_airport == home
-                else ""
-            )
-            return (
-                f"I read {label} on {extraction.departure_date or extraction.starts_at.date()}. "
-                + home_context
-                + "Is this a separate trip, or part of an existing one?\n"
-                + trip_list(ordered)
-                + "\nReply “new trip” or “trip 1” (using the list above)."
-            )
+    async def pending_trip_question(self, envelope: Any, *, repo=None) -> str | None:
+        if repo is None:
+            async with self._unit_of_work() as uow:
+                return await self._pending_trip_question(_repo(uow), envelope)
+        return await self._pending_trip_question(repo, envelope)
+
+    async def _pending_trip_question(self, repo, envelope: Any) -> str | None:
+        pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+        if pending is None:
+            return None
+        draft = pending.metadata_json["pending_trip_assignment"]
+        extraction = ReservationExtraction.model_validate(draft["extraction"])
+        label = (
+            f"{extraction.external_id or 'Flight'} · "
+            f"{extraction.departure_airport or '?'} → {extraction.arrival_airport or '?'}"
+        )
+        if extraction.departure_date is None and extraction.starts_at is None:
+            return f"I read {label}. What date does this flight depart? Reply YYYY-MM-DD."
+        trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
+        candidates = {str(trip.id): trip for trip in trips}
+        ordered = [candidates[value] for value in draft["candidate_ids"] if value in candidates]
+        user = await repo.get_user(envelope.tenant_id, envelope.user_id)
+        conversation = await repo.find_conversation_by_thread(
+            envelope.tenant_id,
+            owner_user_id=envelope.user_id,
+            provider=envelope.provider,
+            channel=envelope.channel,
+            external_thread_id=envelope.external_thread_id,
+        )
+        home = (
+            user.home_airport
+            if user and conversation and conversation.metadata_json.get("home_base_confirmed")
+            else None
+        )
+        home_context = (
+            f"This returns to your home airport, {home}. "
+            if home and extraction.arrival_airport == home
+            else ""
+        )
+        return (
+            f"I read {label} on {extraction.departure_date or extraction.starts_at.date()}. "
+            + home_context
+            + "Is this a separate trip, or part of an existing one?\n"
+            + trip_list(ordered)
+            + "\nReply “new trip” or “trip 1” (using the list above)."
+        )
 
     async def home_base_prompt(self, envelope: Any, *, source_id: str | None = None) -> str | None:
         async with self._unit_of_work() as uow:
@@ -2103,7 +2106,7 @@ class ApplicationCoordinator:
                 trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
                 if not trips:
                     return None
-                pending = await self.pending_trip_question(envelope)
+                pending = await self.pending_trip_question(envelope, repo=repo)
                 return (
                     "Your trips (by travel date):\n"
                     + trip_list(trips)
