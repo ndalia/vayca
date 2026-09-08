@@ -17,3 +17,15 @@ def test_model_factory_uses_role_provider_without_a_paid_call(monkeypatch: Any) 
 
     assert ModelFactory(settings).create("research") is observed
     assert observed == {"model": "claude-test", "model_provider": "anthropic"}
+
+
+def test_model_tiers_are_configurable_independently() -> None:
+    settings = Settings(
+        VAYCA_MODEL_FAST="openai:fast",
+        VAYCA_MODEL_BALANCED="openai:balanced",
+        VAYCA_MODEL_REASONING="anthropic:reasoning",
+    )
+
+    assert settings.model_for_tier("fast") == "openai:fast"
+    assert settings.model_for_tier("balanced") == "openai:balanced"
+    assert settings.model_for_tier("reasoning") == "anthropic:reasoning"

@@ -1,6 +1,5 @@
 """Text to reviewable plans; model proposals never execute bookings."""
 
-import asyncio
 import json
 import re
 from datetime import UTC, datetime, timedelta
@@ -373,6 +372,7 @@ async def plan_reply(coordinator, envelope):
                 (envelope.tenant_id, envelope.user_id, trip_id),
                 text[:300],
                 interests=interests,
+                run_id=envelope.metadata.get("agent_run_id"),
             )
         except ValueError as exc:
             reply = str(exc)
@@ -492,13 +492,44 @@ async def plan_reply(coordinator, envelope):
                 recent["item_id"] if key == "recent_plan" else recent["options"]
             )
     try:
-        result = await asyncio.wait_for(
-            coordinator.planning_model.with_structured_output(Proposal, include_raw=True).ainvoke(
-                [("system", PROMPT), ("human", json.dumps(context))]
+        from .modeling import LangChainProvider, ModelRequest, ModelRouter, ModelTask, ModelTier
+
+        router = getattr(coordinator, "model_router", None)
+        if router is None:
+            if coordinator.planning_model is None:
+                raise ValueError("planning model is not configured")
+            router = ModelRouter(
+                {
+                    ModelTier.BALANCED: LangChainProvider(
+                        coordinator.planning_model,
+                        name="configured",
+                        model_id="configured",
+                    )
+                }
+            )
+        routed = await router.generate_structured(
+            ModelRequest(
+                messages=[("system", PROMPT), ("human", json.dumps(context))],
+                task_type=ModelTask.ITINERARY_PLANNING.value,
+                response_schema=Proposal,
+                latency_requirement_ms=20_000,
+                metadata={
+                    "tenant_id": str(envelope.tenant_id),
+                    "user_id": str(envelope.user_id),
+                    "run_id": envelope.metadata.get("agent_run_id"),
+                    "prompt_version": "prompt-v1",
+                    "policy_version": "policy-v1",
+                    "constraint_count": len(view["items"]),
+                },
             ),
-            timeout=20,
+            verify=lambda response: isinstance(response.structured_output, Proposal),
         )
-        usage = getattr(result.get("raw"), "usage_metadata", None) or {}
+        proposal = routed.structured_output
+        usage = {
+            "input_tokens": routed.input_tokens,
+            "output_tokens": routed.output_tokens,
+            "total_tokens": routed.total_tokens,
+        }
         await coordinator.record_telemetry(
             envelope,
             "planning",
@@ -509,7 +540,6 @@ async def plan_reply(coordinator, envelope):
                 if type(usage.get(k)) is int
             },
         )
-        proposal = result.get("parsed")
         if not isinstance(proposal, Proposal):
             raise ValueError("invalid proposal")
         if proposal.plan:

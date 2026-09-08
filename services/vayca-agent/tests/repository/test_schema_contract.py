@@ -30,6 +30,10 @@ def test_application_metadata_contains_required_tables_and_no_checkpoints() -> N
         "audit_logs",
         "monitoring_subscriptions",
         "monitoring_observations",
+        "agent_runs",
+        "agent_steps",
+        "model_calls",
+        "user_feedback",
     }
     assert required <= set(Base.metadata.tables)
     assert not any(name.startswith("checkpoint") for name in Base.metadata.tables)
@@ -93,6 +97,26 @@ def test_postgres_schema_uses_jsonb_and_checkpoint_dsn_is_plain_postgres() -> No
     assert "JSONB" in sql
     assert (
         checkpoint_dsn("postgresql+psycopg://u:p@localhost/db") == "postgresql://u:p@localhost/db"
+    )
+
+
+def test_experience_store_preserves_tenant_scoped_trace_relationships() -> None:
+    runs = Base.metadata.tables["agent_runs"]
+    calls = Base.metadata.tables["model_calls"]
+    feedback = Base.metadata.tables["user_feedback"]
+    assert runs.c.training_eligible.default.arg is False
+    assert calls.c.estimated_cost.type.scale == 8
+    assert any(
+        constraint.name == "fk_model_calls_run_tenant"
+        for constraint in calls.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_user_feedback_run_tenant"
+        for constraint in feedback.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_user_feedback_step_tenant"
+        for constraint in feedback.foreign_key_constraints
     )
 
 

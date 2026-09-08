@@ -14,7 +14,11 @@ from vayca_agent.domain.enums import TripItemKind
 from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment
 from vayca_agent.domain.providers import FlightObservation
 
-from .reservation_extractor import ReservationDocumentExtraction, ReservationExtraction
+from .reservation_extractor import (
+    ReservationDocumentExtraction,
+    ReservationExtraction,
+    ReservationExtractor,
+)
 
 SUMMARY_PROVIDER = "internal-photo-summary"
 QUIET_SECONDS = 5
@@ -91,8 +95,39 @@ async def checkpoint(coordinator, state=None):
 
 
 async def extract(runtime, envelope, message):
+    run_id = None
+    start_run = getattr(runtime.coordinator, "start_agent_run", None)
+    if callable(start_run) and envelope.user_id is not None:
+        try:
+            run_id = await start_run(envelope, task_type="reservation_extraction")
+            if run_id is not None:
+                envelope = envelope.model_copy(
+                    update={
+                        "metadata": {
+                            **envelope.metadata,
+                            "agent_run_id": str(run_id),
+                        }
+                    }
+                )
+        except Exception:
+            run_id = None
+    try:
+        await _extract(runtime, envelope, message, run_id)
+    except Exception:
+        finish_run = getattr(runtime.coordinator, "finish_agent_run", None)
+        if callable(finish_run):
+            await finish_run(envelope, run_id, status="failed", text=None)
+        raise
+    finish_run = getattr(runtime.coordinator, "finish_agent_run", None)
+    if callable(finish_run):
+        await finish_run(envelope, run_id, status="awaiting_summary", text=None)
+
+
+async def _extract(runtime, envelope, message, run_id=None):
     state = await checkpoint(runtime.coordinator)
     state["message_id"] = str(message.id)
+    if run_id is not None:
+        state["agent_run_id"] = str(run_id)
     if runtime.attachment_service is None or runtime.reservation_extractor is None:
         raise ValueError("photo extraction is not configured")
 
@@ -143,7 +178,14 @@ async def extract(runtime, envelope, message):
                     reservations=[reservation],
                 )
             else:
-                document = await extractor(stored, reference_datetime=envelope.timestamp)
+                if isinstance(runtime.reservation_extractor, ReservationExtractor):
+                    document = await extractor(
+                        stored,
+                        reference_datetime=envelope.timestamp,
+                        model_metadata=envelope.metadata,
+                    )
+                else:
+                    document = await extractor(stored, reference_datetime=envelope.timestamp)
             photo["document"] = document.model_dump(mode="json")
             photo["segments"] = {}
             await checkpoint(runtime.coordinator, state)
@@ -261,6 +303,14 @@ async def schedule(runtime, tenant_id):
                     "metadata": {"channel_adapter": source.provider},
                 }
             )
+            latest_run_id = next(
+                (
+                    member.result.get("agent_run_id")
+                    for member in reversed(members)
+                    if member.result.get("agent_run_id")
+                ),
+                None,
+            )
             uow.session.add(
                 InboundWork(
                     id=uuid5(NAMESPACE_URL, f"vayca:photo-summary:{batch.id}"),
@@ -275,7 +325,10 @@ async def schedule(runtime, tenant_id):
                     attempts=0,
                     available_at=datetime.now(UTC),
                     created_at=batch.created_at,
-                    result={"batch_id": str(batch.id)},
+                    result={
+                        "batch_id": str(batch.id),
+                        **({"agent_run_id": latest_run_id} if latest_run_id else {}),
+                    },
                 )
             )
             batch.status = "queued"
@@ -285,6 +338,7 @@ async def summarize(runtime, envelope):
     from .runtime import _attachment_reply
 
     state = await checkpoint(runtime.coordinator)
+    run_id = state.get("agent_run_id")
     async with runtime.coordinator._unit_of_work() as uow:
         batch = await uow.session.scalar(
             select(PhotoBatch).where(
@@ -308,9 +362,12 @@ async def summarize(runtime, envelope):
             raise ValueError("photo batch membership is outside its owner scope")
     if "summary_text" not in state:
         extractions, trip_ids = [], []
+        run_ids = []
         total = unreadable = unresolved = 0
         for member in members:
             source = IncomingEnvelope.model_validate(member.envelope)
+            if member.result.get("agent_run_id"):
+                run_ids.append(str(member.result["agent_run_id"]))
             total += len(source.attachments)
             for index in range(len(source.attachments)):
                 photo = member.result.get("media", {}).get(str(index), {})
@@ -372,5 +429,16 @@ async def summarize(runtime, envelope):
                 f"{unresolved} unlinked flight(s). Send a clearer image or its date."
             )
         state["summary_text"] = reply
+        state["agent_run_ids"] = sorted(set(run_ids))
         await checkpoint(runtime.coordinator, state)
     await runtime.coordinator.send_message_text(envelope, state["summary_text"])
+    finish_run = getattr(runtime.coordinator, "finish_agent_run", None)
+    if callable(finish_run):
+        ids = state.get("agent_run_ids") or ([run_id] if run_id else [])
+        for value in ids:
+            await finish_run(
+                envelope,
+                UUID(str(value)),
+                status="completed",
+                text=state["summary_text"],
+            )

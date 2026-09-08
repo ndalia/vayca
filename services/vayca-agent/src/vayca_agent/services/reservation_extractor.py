@@ -263,17 +263,23 @@ class ReservationExtractor:
         model: ReservationExtractionModel | Any | None = None,
         *,
         local_confidence_threshold: float = 0.8,
+        router: Any | None = None,
     ) -> None:
         self.attachment_service = attachment_service
         self.model = model
         self.local_confidence_threshold = local_confidence_threshold
+        self.router = router
 
     async def extract(
         self,
         attachment: MessageAttachment | Mapping[str, Any] | str,
         content: bytes | str | None = None,
+        *,
+        model_metadata: Mapping[str, Any] | None = None,
     ) -> ReservationExtraction:
-        document = await self.extract_document(attachment, content)
+        document = await self.extract_document(
+            attachment, content, model_metadata=model_metadata
+        )
         return document.reservations[0] if document.reservations else ReservationExtraction()
 
     async def extract_document(
@@ -282,6 +288,7 @@ class ReservationExtractor:
         content: bytes | str | None = None,
         *,
         reference_datetime: datetime | None = None,
+        model_metadata: Mapping[str, Any] | None = None,
     ) -> ReservationDocumentExtraction:
         evidence = await self.attachment_service.extract(attachment, content)
         local = _extract_local_flight(evidence)
@@ -299,12 +306,16 @@ class ReservationExtractor:
         local_is_complete = reference_datetime is None or (
             local.departure_date is not None and local.starts_at is not None
         )
-        if self.model is None or (
+        if (self.model is None and self.router is None) or (
             (local.confidence or 0) >= self.local_confidence_threshold and local_is_complete
         ):
             return local_document
         try:
-            raw = await self._model_extract(evidence, reference_datetime=reference_datetime)
+            raw = await self._model_extract(
+                evidence,
+                reference_datetime=reference_datetime,
+                model_metadata=model_metadata,
+            )
         except Exception:
             if local.has_confirmed_fields:
                 return local_document
@@ -404,8 +415,73 @@ class ReservationExtractor:
         evidence: AttachmentEvidence,
         *,
         reference_datetime: datetime | None = None,
+        model_metadata: Mapping[str, Any] | None = None,
     ) -> Any:
         model = self.model
+        if self.router is not None:
+            from .modeling import ModelRequest, ModelTask
+
+            reference = (
+                f" The message was received at {reference_datetime.isoformat()}."
+                if reference_datetime is not None
+                else ""
+            )
+            instructions = (
+                "Extract every visible flight segment and passenger. Separate the overall "
+                "journey header from the individual flight card: put the overall route only in "
+                "journey_origin_airport and journey_destination_airport, and take each segment's "
+                "airports from the flight card beside its times. Do not invent a missing segment. "
+                "On airline screenshots, the flight number is the code beside 'Operated by'; "
+                "ignore page chrome such as '1 of 2' or '2 of 2'. Read the departure and arrival "
+                "clock times directly from the flight card even when the calendar date is cropped; "
+                "put those local clock values in departure_time_local and arrival_time_local. "
+                "Use null for uncertain fields. A year may be inferred from the received time only "
+                "when a visible relative countdown or a weekday/month/day combination makes it "
+                "unambiguous; otherwise leave dates and timestamps null. Include timezone offsets "
+                "and never fabricate people, confirmation details, or relationships."
+                + reference
+            )
+            human: str | list[dict[str, Any]] = evidence.text
+            if evidence.content_type.startswith("image/") and evidence.content:
+                media_type = evidence.content_type.partition(";")[0]
+                encoded = b64encode(evidence.content).decode("ascii")
+                human = [
+                    {
+                        "type": "text",
+                        "text": (
+                            "OCR transcript (layout may be lossy):\n"
+                            f"{evidence.text}"
+                        ),
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{media_type};base64,{encoded}"},
+                    },
+                ]
+            response = await self.router.generate_structured(
+                ModelRequest(
+                    messages=[("system", instructions), ("human", human)],
+                    task_type=ModelTask.RESERVATION_EXTRACTION.value,
+                    response_schema=ReservationDocumentExtraction,
+                    latency_requirement_ms=30_000,
+                    metadata={
+                        **dict(model_metadata or {}),
+                        "prompt_version": (model_metadata or {}).get(
+                            "prompt_version", "prompt-v1"
+                        ),
+                        "policy_version": (model_metadata or {}).get(
+                            "policy_version", "policy-v1"
+                        ),
+                        "reference_datetime": (
+                            reference_datetime.isoformat() if reference_datetime else None
+                        )
+                    },
+                ),
+                verify=lambda result: isinstance(
+                    result.structured_output, ReservationDocumentExtraction
+                ),
+            )
+            return response.structured_output
         method = getattr(model, "extract_reservations", None)
         method = method or getattr(model, "extract_reservation", None)
         method = method or getattr(model, "extract", None)

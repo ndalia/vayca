@@ -8,7 +8,7 @@ from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["development", "test", "staging", "production"]
-ModelRole = Literal["planner", "fast", "extractor", "research"]
+ModelRole = Literal["planner", "fast", "extractor", "research", "balanced", "reasoning"]
 FlightProviderName = Literal["fake", "flightaware", "airlabs", "aerodatabox"]
 WeatherProviderName = Literal["fake", "open-meteo", "weatherapi"]
 SearchProviderName = Literal["fake"]
@@ -64,8 +64,20 @@ class Settings(BaseSettings):
     langsmith_tracing: bool = False
     langgraph_aes_key: SecretStr | None = None
 
+    # Logical tiers are the stable application contract. Provider/model IDs are configuration.
+    fast_model: str = Field(
+        default="openai:gpt-4o-mini",
+        validation_alias=AliasChoices("VAYCA_MODEL_FAST", "VAYCA_FAST_MODEL"),
+    )
+    balanced_model: str = Field(
+        default="openai:gpt-4o-mini",
+        validation_alias=AliasChoices("VAYCA_MODEL_BALANCED", "VAYCA_BALANCED_MODEL"),
+    )
+    reasoning_model: str = Field(
+        default="openai:gpt-4o-mini",
+        validation_alias=AliasChoices("VAYCA_MODEL_REASONING", "VAYCA_REASONING_MODEL"),
+    )
     planner_model: str = Field(default="openai:gpt-4o-mini", validation_alias="VAYCA_PLANNER_MODEL")
-    fast_model: str = Field(default="openai:gpt-4o-mini", validation_alias="VAYCA_FAST_MODEL")
     extractor_model: str = Field(
         default="openai:gpt-4o-mini", validation_alias="VAYCA_EXTRACTION_MODEL"
     )
@@ -97,6 +109,13 @@ class Settings(BaseSettings):
         """Return the provider-prefixed model configured for a graph role."""
 
         return getattr(self, f"{role}_model")
+
+    def model_for_tier(self, tier: str) -> str:
+        """Return the configured provider/model ID for a logical routing tier."""
+
+        if tier not in {"fast", "balanced", "reasoning"}:
+            raise ValueError(f"unknown model tier: {tier}")
+        return getattr(self, f"{tier}_model")
 
 
 @lru_cache(maxsize=1)

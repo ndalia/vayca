@@ -825,6 +825,180 @@ class AuditLog(UUIDMixin, TenantMixin, Base):
     details: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
 
 
+class AgentRun(UUIDMixin, TenantMixin, Base):
+    """Provider-neutral, tenant-scoped record of one observable agent run."""
+
+    __tablename__ = "agent_runs"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_agent_runs_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_agent_runs_user_tenant",
+        ),
+        Index("ix_agent_runs_owner_created", "tenant_id", "user_id", "created_at"),
+        Index("ix_agent_runs_task_status", "tenant_id", "task_type", "status"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    conversation_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    root_message_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    task_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="running", nullable=False)
+    initial_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    final_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    initial_tier: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    final_tier: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    complexity_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 4), nullable=True)
+    routing_decision: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
+    )
+    context_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
+    )
+    final_response: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    total_input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    total_cached_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estimated_cost: Mapped[Decimal] = mapped_column(
+        Numeric(12, 8), default=Decimal("0"), nullable=False
+    )
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    escalation_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    escalation_reasons: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    prompt_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    policy_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    router_version: Mapped[str] = mapped_column(String(100), default="router-v1", nullable=False)
+    training_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    training_exclusion_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    contains_pii: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    redaction_status: Mapped[str] = mapped_column(
+        String(32), default="unredacted", nullable=False
+    )
+    consent_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class AgentStep(UUIDMixin, TenantMixin, Base):
+    """Observable trajectory step; never stores hidden chain-of-thought."""
+
+    __tablename__ = "agent_steps"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "run_id", "sequence", name="uq_agent_steps_sequence"),
+        ForeignKeyConstraint(
+            ["tenant_id", "run_id"],
+            ["agent_runs.tenant_id", "agent_runs.id"],
+            ondelete="CASCADE",
+            name="fk_agent_steps_run_tenant",
+        ),
+        Index("ix_agent_steps_run_sequence", "tenant_id", "run_id", "sequence"),
+    )
+
+    run_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(32), nullable=False)
+    input_state: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    output_state: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    tool_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    outcome_type: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    training_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    training_exclusion_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    contains_pii: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    redaction_status: Mapped[str] = mapped_column(
+        String(32), default="unredacted", nullable=False
+    )
+    data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class ModelCall(UUIDMixin, TenantMixin, Base):
+    """Normalized model-call accounting independent of provider response types."""
+
+    __tablename__ = "model_calls"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "run_id"],
+            ["agent_runs.tenant_id", "agent_runs.id"],
+            ondelete="CASCADE",
+            name="fk_model_calls_run_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "step_id"],
+            ["agent_steps.tenant_id", "agent_steps.id"],
+            ondelete="SET NULL",
+            name="fk_model_calls_step_tenant",
+        ),
+        Index("ix_model_calls_run_created", "tenant_id", "run_id", "created_at"),
+        Index("ix_model_calls_metrics", "tenant_id", "task_type", "provider", "model"),
+    )
+
+    run_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    step_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    model: Mapped[str] = mapped_column(String(200), nullable=False)
+    model_tier: Mapped[str] = mapped_column(String(32), nullable=False)
+    task_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    reasoning_effort: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    input_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    output_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    cached_tokens: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estimated_cost: Mapped[Decimal] = mapped_column(
+        Numeric(12, 8), default=Decimal("0"), nullable=False
+    )
+    success: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    retry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    escalation_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    provider_request_id: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON_TYPE, default=dict, nullable=False
+    )
+
+
+class UserFeedback(UUIDMixin, TenantMixin, Base):
+    """Explicit or implicit feedback associated with an observable run."""
+
+    __tablename__ = "user_feedback"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "run_id"],
+            ["agent_runs.tenant_id", "agent_runs.id"],
+            ondelete="CASCADE",
+            name="fk_user_feedback_run_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_user_feedback_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "step_id"],
+            ["agent_steps.tenant_id", "agent_steps.id"],
+            ondelete="SET NULL",
+            name="fk_user_feedback_step_tenant",
+        ),
+        Index("ix_user_feedback_run_created", "tenant_id", "run_id", "created_at"),
+    )
+
+    run_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    step_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    feedback_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    dimension: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    sentiment: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    training_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    training_exclusion_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    contains_pii: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    consent_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
 class MonitoringSubscription(UUIDMixin, TenantMixin, Base):
     __tablename__ = "monitoring_subscriptions"
     __table_args__ = (

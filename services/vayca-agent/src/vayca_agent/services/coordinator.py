@@ -16,6 +16,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 
 from vayca_agent.channels.registry import ChannelRegistry, build_channel_registry
 from vayca_agent.db.models import (
+    AgentRun,
     Approval,
     AuditLog,
     Conversation,
@@ -26,6 +27,7 @@ from vayca_agent.db.models import (
     ProposedAction,
     TripItemTraveler,
     TripTraveler,
+    UserFeedback,
 )
 from vayca_agent.db.repositories import (
     ApprovalAlreadyResolvedError,
@@ -59,9 +61,11 @@ from vayca_agent.graph.types import (
 )
 from vayca_agent.providers.registry import ProviderRegistry, build_provider_registry
 
+from .experience import ExperienceStore
 from .flight import FlightService
 from .impact_analysis import ImpactAnalysis, ImpactAnalysisService
 from .messaging import MessagingFormatter
+from .modeling import ModelRequest
 from .outbox import queue_reply
 from .policy_engine import PolicyEngine
 from .reservation_extractor import (
@@ -86,6 +90,7 @@ _TELEMETRY_FIELDS = {
     "trip_id",
     "evidence_count",
     "source_ids",
+    "run_id",
 }
 
 
@@ -108,6 +113,9 @@ class ApplicationCoordinator:
     itinerary_base_url: str | None = None
     recommendation_client: Any | None = None
     recommendation_model: str = "gpt-4.1-mini"
+    recommendation_provider: Any | None = None
+    model_router: Any | None = None
+    experience_store: ExperienceStore | None = None
     _approval_threads: dict[tuple[UUID, UUID], str] = field(
         default_factory=dict, init=False, repr=False
     )
@@ -121,11 +129,15 @@ class ApplicationCoordinator:
             self.weather_service = WeatherService(self.provider_registry.weather)
         if self.flight_service is None:
             self.flight_service = FlightService(self.provider_registry.flight)
+        if self.experience_store is None:
+            self.experience_store = ExperienceStore(self._unit_of_work)
 
     async def aclose(self) -> None:
         """Close provider clients owned by the coordinator."""
 
-        if self.recommendation_client is not None:
+        if self.recommendation_provider is not None:
+            await self.recommendation_provider.aclose()
+        elif self.recommendation_client is not None:
             await self.recommendation_client.close()
         registry = self.provider_registry
         providers = getattr(registry, "_providers", {}) if registry is not None else {}
@@ -1208,6 +1220,81 @@ class ApplicationCoordinator:
         except Exception:
             logging.getLogger(__name__).warning("", extra={"vayca_event": "telemetry_write_failed"})
 
+    async def record_model_call(self, request, response, decision, error) -> None:
+        if self.experience_store is None:
+            return
+        try:
+            await self.experience_store.record_model_call(request, response, decision, error)
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "", extra={"vayca_event": "experience_model_call_write_failed"}
+            )
+
+    async def start_agent_run(self, envelope, *, task_type: str) -> UUID | None:
+        if self.experience_store is None or envelope.user_id is None:
+            return None
+        metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
+        conversation_id = _optional_uuid(metadata.get("conversation_id"))
+        request = ModelRequest(
+            messages=[("human", envelope.text)],
+            task_type=task_type,
+            metadata={
+                "constraint_count": metadata.get("constraint_count", 0),
+                "tenant_id": str(envelope.tenant_id),
+                "user_id": str(envelope.user_id),
+                "prompt_version": metadata.get("prompt_version", "prompt-v1"),
+                "policy_version": metadata.get("policy_version", "policy-v1"),
+            },
+        )
+        complexity = (
+            self.model_router.complexity(request).as_dict()
+            if self.model_router is not None
+            else None
+        )
+        return await self.experience_store.start_run(
+            tenant_id=envelope.tenant_id,
+            user_id=envelope.user_id,
+            conversation_id=conversation_id,
+            root_message_id=envelope.envelope_id,
+            task_type=task_type,
+            input_state={
+                "text": envelope.text,
+                "provider": envelope.provider,
+                "channel": envelope.channel.value,
+                "attachments": [
+                    {"filename": item.filename, "content_type": item.content_type}
+                    for item in envelope.attachments
+                ],
+            },
+            complexity=complexity,
+            prompt_version=str(metadata.get("prompt_version", "prompt-v1")),
+            policy_version=str(metadata.get("policy_version", "policy-v1")),
+        )
+
+    async def finish_agent_run(
+        self, envelope, run_id: UUID | None, *, status: str, text: str | None
+    ):
+        if self.experience_store is None or envelope.user_id is None or run_id is None:
+            return
+        try:
+            await self.experience_store.finish_run(
+                envelope.tenant_id, envelope.user_id, run_id, status=status, response_text=text
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "", extra={"vayca_event": "experience_run_write_failed"}
+            )
+
+    async def get_agent_run(self, tenant_id: UUID, user_id: UUID, run_id: UUID):
+        if self.experience_store is None:
+            return None
+        return await self.experience_store.get_run(tenant_id, user_id, run_id)
+
+    async def get_agent_metrics(self, tenant_id: UUID, user_id: UUID, limit: int = 1000):
+        if self.experience_store is None:
+            return {"model_calls": 0, "success_rate": 0.0, "escalation_rate": 0.0}
+        return await self.experience_store.metrics(tenant_id, user_id, limit)
+
     async def get_telemetry(self, tenant_id, user_id, limit=50):
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
@@ -1297,7 +1384,16 @@ class ApplicationCoordinator:
             revision = conversation.updated_at
         started = monotonic()
         try:
-            suggestion, tokens = await suggest_memory(self.learning_model, envelope.text)
+            suggestion, tokens = await suggest_memory(
+                self.learning_model,
+                envelope.text,
+                router=self.model_router,
+                metadata={
+                    "tenant_id": str(envelope.tenant_id),
+                    "user_id": str(envelope.user_id),
+                    "run_id": envelope.metadata.get("agent_run_id"),
+                },
+            )
         except Exception:
             await self.record_telemetry(
                 envelope,
@@ -1877,6 +1973,36 @@ class ApplicationCoordinator:
                         "source_message_id": str(previous.entity_id) if previous else None,
                     },
                 )
+                run_id = _optional_uuid(envelope.metadata.get("agent_run_id"))
+                if run_id is None:
+                    latest_run = await repo.session.scalar(
+                        select(AgentRun)
+                        .where(
+                            AgentRun.tenant_id == envelope.tenant_id,
+                            AgentRun.user_id == envelope.user_id,
+                            AgentRun.created_at
+                            > datetime.now(UTC) - timedelta(hours=24),
+                        )
+                        .order_by(AgentRun.created_at.desc())
+                        .limit(1)
+                    )
+                    run_id = latest_run.id if latest_run is not None else None
+                if run_id is not None:
+                    repo.session.add(
+                        UserFeedback(
+                            tenant_id=envelope.tenant_id,
+                            run_id=run_id,
+                            user_id=envelope.user_id,
+                            feedback_type="explicit_rating",
+                            dimension="overall",
+                            sentiment="positive" if helpful else "negative",
+                            text=text,
+                            payload={
+                                "source_message_id": str(previous.entity_id) if previous else None
+                            },
+                            data_provenance={"source": "user_message"},
+                        )
+                    )
                 return await queue_reply(
                     self,
                     repo,
@@ -2924,6 +3050,13 @@ def _uuid(value: Any, field_name: str) -> UUID:
         return UUID(str(value))
     except (ValueError, AttributeError) as exc:
         raise ValueError(f"{field_name} must be a UUID") from exc
+
+
+def _optional_uuid(value: Any) -> UUID | None:
+    try:
+        return UUID(str(value)) if value else None
+    except (TypeError, ValueError, AttributeError):
+        return None
 
 
 def _maybe_uuid(value: Any) -> UUID | None:

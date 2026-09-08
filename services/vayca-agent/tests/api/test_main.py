@@ -73,6 +73,12 @@ class FakeCoordinator:
     async def get_telemetry(self, tenant_id, user_id, limit):
         return {"tenant_id": str(tenant_id), "user_id": str(user_id), "limit": limit}
 
+    async def get_agent_run(self, tenant_id, user_id, run_id):
+        return {"run": {"id": str(run_id), "tenant_id": str(tenant_id), "user_id": str(user_id)}}
+
+    async def get_agent_metrics(self, tenant_id, user_id, limit):
+        return {"tenant_id": str(tenant_id), "user_id": str(user_id), "limit": limit}
+
     async def get_weather(self, location: str, *, date=None, days: int = 1) -> Mapping[str, object]:
         return {"location": location, "date": date, "days": days}
 
@@ -153,6 +159,26 @@ async def test_telemetry_requires_operator_key_and_scopes_results(coordinator, s
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         assert (await client.get("/v1/telemetry")).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_agent_trace_routes_are_operator_scoped(coordinator, settings):
+    app = create_app(settings=settings, coordinator=coordinator)
+    run_id = uuid4()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (
+            await client.get(f"/v1/agent-runs/{run_id}", headers=headers())
+        ).status_code == 401
+        trace = await client.get(
+            f"/v1/agent-runs/{run_id}", headers=headers(internal_key="internal-secret")
+        )
+        metrics = await client.get(
+            "/v1/agent-metrics?limit=3", headers=headers(internal_key="internal-secret")
+        )
+    assert trace.json()["run"]["id"] == str(run_id)
+    assert metrics.json()["limit"] == 3
 
 
 @pytest.mark.asyncio

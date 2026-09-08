@@ -1,6 +1,5 @@
 """Small, evidence-bound suggestions, never automatic preference writes."""
 
-import asyncio
 import re
 from typing import Literal
 
@@ -38,21 +37,34 @@ def learning_candidate(text: str) -> bool:
     )
 
 
-async def suggest_memory(model, text):
-    result = await asyncio.wait_for(
-        model.with_structured_output(MemorySuggestion, include_raw=True).ainvoke(
-            [("system", PROMPT), ("human", text)]
+async def suggest_memory(model, text, *, router=None, metadata=None):
+    from .modeling import LangChainProvider, ModelRequest, ModelRouter, ModelTask, ModelTier
+
+    if router is None and model is not None:
+        router = ModelRouter(
+            {ModelTier.FAST: LangChainProvider(model, name="configured", model_id="configured")}
+        )
+    if router is None:
+        return None, {}
+    response = await router.generate_structured(
+        ModelRequest(
+            messages=[("system", PROMPT), ("human", text)],
+            task_type=ModelTask.MEMORY_EXTRACTION.value,
+            response_schema=MemorySuggestion,
+            latency_requirement_ms=15_000,
+            metadata=metadata or {},
         ),
-        timeout=15,
+        verify=lambda result: isinstance(result.structured_output, MemorySuggestion),
     )
-    raw = result.get("raw")
-    usage = getattr(raw, "usage_metadata", None) or {}
+    parsed = response.structured_output
     tokens = {
         key: value
-        for key in ("input_tokens", "output_tokens", "total_tokens")
-        if type(value := usage.get(key)) is int and value >= 0
+        for key, value in {
+            "input_tokens": response.input_tokens,
+            "output_tokens": response.output_tokens,
+        }.items()
+        if value >= 0
     }
-    parsed = result.get("parsed")
     if not isinstance(parsed, MemorySuggestion):
         return None, tokens
     if not parsed.key or not parsed.value.strip() or not parsed.quote.strip():

@@ -332,9 +332,31 @@ class Runtime:
     async def _trip_query_reply(self, envelope: IncomingEnvelope) -> str | None:
         started = monotonic()
         record = getattr(self.coordinator, "record_telemetry", None)
+        run_id = None
+        start_run = getattr(self.coordinator, "start_agent_run", None)
+        finish_run = getattr(self.coordinator, "finish_agent_run", None)
+        if callable(start_run) and _is_whatsapp(envelope) and envelope.user_id is not None:
+            try:
+                run_id = await start_run(
+                    envelope,
+                    task_type=_query_intent(envelope.text) or "conversation",
+                )
+                if run_id is not None:
+                    envelope = envelope.model_copy(
+                        update={
+                            "metadata": {
+                                **envelope.metadata,
+                                "agent_run_id": str(run_id),
+                            }
+                        }
+                    )
+            except Exception:
+                run_id = None
         try:
             reply = await self._answer_trip_query(envelope)
         except Exception:
+            if callable(finish_run):
+                await finish_run(envelope, run_id, status="failed", text=None)
             if callable(record) and _is_whatsapp(envelope):
                 await record(
                     envelope,
@@ -342,8 +364,16 @@ class Runtime:
                     status="failed",
                     intent=_query_intent(envelope.text) or "intake",
                     duration_ms=int((monotonic() - started) * 1000),
+                    run_id=str(run_id) if run_id else None,
                 )
             raise
+        if callable(finish_run):
+            await finish_run(
+                envelope,
+                run_id,
+                status="completed" if reply is not None else "handed_off",
+                text=reply,
+            )
         if callable(record) and _is_whatsapp(envelope):
             await record(
                 envelope,
@@ -351,6 +381,7 @@ class Runtime:
                 intent=_query_intent(envelope.text) or "intake",
                 status="answered" if reply is not None else "graph",
                 duration_ms=int((monotonic() - started) * 1000),
+                run_id=str(run_id) if run_id else None,
             )
         return reply
 
@@ -649,10 +680,17 @@ class Runtime:
                         reservations=[extraction],
                     )
                 else:
-                    document = await extract_document(
-                        stored,
-                        reference_datetime=envelope.timestamp,
-                    )
+                    if isinstance(self.reservation_extractor, ReservationExtractor):
+                        document = await extract_document(
+                            stored,
+                            reference_datetime=envelope.timestamp,
+                            model_metadata=envelope.metadata,
+                        )
+                    else:
+                        document = await extract_document(
+                            stored,
+                            reference_datetime=envelope.timestamp,
+                        )
                 reservations = document.reservations or [ReservationExtraction()]
                 for segment_index, extraction in enumerate(reservations):
                     extraction, observation, enrichment_status = await self._enrich_flight(
@@ -851,9 +889,15 @@ class Runtime:
         self._attachment_batches.clear()
         if self.attachment_service is not None:
             await self.attachment_service.aclose()
-        client = getattr(self.coordinator, "recommendation_client", None)
-        if client is not None:
-            await client.close()
+        close_coordinator = getattr(self.coordinator, "aclose", None)
+        if close_coordinator is not None:
+            result = close_coordinator()
+            if asyncio.iscoroutine(result):
+                await result
+        else:
+            client = getattr(self.coordinator, "recommendation_client", None)
+            if client is not None:
+                await client.close()
 
 
 RuntimeFacade = Runtime
@@ -889,21 +933,47 @@ def create_runtime(
     if getattr(settings, "openai_api_key", None):
         from openai import AsyncOpenAI
 
-        coordinator.recommendation_client = AsyncOpenAI(
+        from vayca_agent.config import ModelFactory
+
+        from .modeling import (
+            LangChainProvider,
+            ModelRouter,
+            ModelTier,
+            OpenAIProvider,
+            RoutedVisionTextModel,
+        )
+
+        recommendation_client = AsyncOpenAI(
             api_key=settings.openai_api_key.get_secret_value(), timeout=25, max_retries=0
         )
+        coordinator.recommendation_client = recommendation_client
+        coordinator.recommendation_provider = OpenAIProvider(
+            recommendation_client, getattr(settings, "recommendation_model", "gpt-4.1-mini")
+        )
         coordinator.recommendation_model = getattr(settings, "recommendation_model", "gpt-4.1-mini")
-    if getattr(settings, "openai_api_key", None) and coordinator.planning_model is None:
-        from vayca_agent.config import ModelFactory
-
-        coordinator.planning_model = ModelFactory(settings).create(
+        factory = ModelFactory(settings)
+        fast_model = coordinator.planning_model or factory.create(
             "fast", max_tokens=800, max_retries=0, timeout=20
         )
-    if getattr(settings, "openai_api_key", None) and coordinator.learning_model is None:
-        from vayca_agent.config import ModelFactory
-
-        coordinator.learning_model = ModelFactory(settings).create(
+        balanced_model = factory.create("balanced", max_tokens=1000, max_retries=0, timeout=25)
+        reasoning_model = factory.create("reasoning", max_tokens=1400, max_retries=0, timeout=35)
+        coordinator.planning_model = fast_model
+        coordinator.learning_model = coordinator.learning_model or factory.create(
             "fast", max_tokens=250, max_retries=0, timeout=15
+        )
+        coordinator.model_router = ModelRouter(
+            {
+                ModelTier.FAST: LangChainProvider(
+                    fast_model, name="openai", model_id=settings.model_for_tier("fast")
+                ),
+                ModelTier.BALANCED: LangChainProvider(
+                    balanced_model, name="openai", model_id=settings.model_for_tier("balanced")
+                ),
+                ModelTier.REASONING: LangChainProvider(
+                    reasoning_model, name="openai", model_id=settings.model_for_tier("reasoning")
+                ),
+            },
+            observer=coordinator.record_model_call,
         )
     if getattr(settings, "openai_api_key", None) and getattr(
         settings, "openai_extraction_fallback", True
@@ -912,14 +982,21 @@ def create_runtime(
 
         model = ModelFactory(settings).create("extractor")
     document_parser = AnyDocTextModel()
+    fallback_vision_model = (
+        RoutedVisionTextModel(coordinator.model_router)
+        if coordinator.model_router is not None
+        else model
+    )
     attachment_service = AttachmentService(
         storage=providers.storage,
         text_model=document_parser,
         vision_model=RapidOCRTextModel(),
-        vision_fallback_model=model,
+        vision_fallback_model=fallback_vision_model,
         pdf_text_model=document_parser,
     )
-    reservation_extractor = ReservationExtractor(attachment_service, model)
+    reservation_extractor = ReservationExtractor(
+        attachment_service, model, router=coordinator.model_router
+    )
     graph = build_graph(checkpointer=checkpointer, dependencies=coordinator.graph_dependencies())
     return Runtime(
         coordinator=coordinator,

@@ -616,6 +616,35 @@ def create_app(
             await _call(active, "get_telemetry", scope.tenant_id, scope.user_id, limit)
         )
 
+    @app.get("/v1/agent-runs/{run_id}", tags=["operations"])
+    async def get_agent_run(
+        run_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        if not _secret_value(active.settings.internal_api_key):
+            raise HTTPException(status_code=503, detail="operator API key is not configured")
+        scope = await _authorize(request, active)
+        result = await _call(
+            active, "get_agent_run", scope.tenant_id, scope.user_id, run_id
+        )
+        if result is None:
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run not found")
+        return _response(result)
+
+    @app.get("/v1/agent-metrics", tags=["operations"])
+    async def get_agent_metrics(
+        request: Request,
+        limit: int = Query(default=1000, ge=1, le=5000),
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        if not _secret_value(active.settings.internal_api_key):
+            raise HTTPException(status_code=503, detail="operator API key is not configured")
+        scope = await _authorize(request, active)
+        return _response(
+            await _call(active, "get_agent_metrics", scope.tenant_id, scope.user_id, limit)
+        )
+
     @app.get("/v1/trips/{trip_id}", tags=["trips"])
     async def get_trip(
         trip_id: UUID,

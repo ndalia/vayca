@@ -77,6 +77,16 @@ class ApplicationCoordinator(Protocol):
     ) -> Any:
         """Return normalized weather through the configured provider service."""
 
+    async def get_agent_run(
+        self, tenant_id: UUID, user_id: UUID, run_id: UUID
+    ) -> CoordinatorResult | None:
+        """Return one owner-scoped observable agent trajectory."""
+
+    async def get_agent_metrics(
+        self, tenant_id: UUID, user_id: UUID, limit: int = 1000
+    ) -> Mapping[str, object]:
+        """Return owner-scoped aggregate model/run metrics."""
+
     async def get_flight_status(
         self,
         airline_code: str,
