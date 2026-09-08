@@ -917,6 +917,7 @@ def create_runtime(
         storage=providers.storage,
         text_model=document_parser,
         vision_model=RapidOCRTextModel(),
+        vision_fallback_model=model,
         pdf_text_model=document_parser,
     )
     reservation_extractor = ReservationExtractor(attachment_service, model)
@@ -1001,13 +1002,21 @@ def _query_intent(text: str) -> str | None:
         return "travelers"
     if any(word in lowered for word in ("when", "what time")) and "flight" in lowered:
         return "schedule"
-    if (
-        (question and "flight" in lowered)
-        or _flight_code(text)
-        or any(
-            word in lowered
-            for word in ("status", "where is my flight", "flight status", "live flight")
-        )
+    status_clues = (
+        "status",
+        "where is my flight",
+        "flight status",
+        "live flight",
+        "on time",
+        "projected",
+        "expected",
+        "boarding",
+        "gate",
+        "departure",
+        "arrival",
+    )
+    if (question and ("flight" in lowered or any(word in lowered for word in status_clues))) or (
+        _flight_code(text) or any(word in lowered for word in status_clues)
     ):
         return "status"
     if any(
@@ -1015,6 +1024,10 @@ def _query_intent(text: str) -> str | None:
         for word in (
             "itinerary",
             "my trip",
+            "what trip",
+            "which trip",
+            "remember my trip",
+            "do you remember",
             "list trips",
             "show trips",
             "trip summary",

@@ -200,6 +200,29 @@ async def test_attachment_service_fails_closed_without_pdf_or_vision_seams() -> 
 
 
 @pytest.mark.asyncio
+async def test_attachment_service_uses_vision_fallback_when_local_ocr_fails() -> None:
+    class FailingVision:
+        async def extract_text(self, *_args, **_kwargs):
+            raise RuntimeError("local OCR unavailable")
+
+    class FallbackVision:
+        async def extract_text(self, content: bytes, **_kwargs):
+            assert content == b"image-bytes"
+            return "DL1571\nATL 8:20am\nSTL 9:00am"
+
+    service = AttachmentService(
+        vision_model=FailingVision(),
+        vision_fallback_model=FallbackVision(),
+    )
+    evidence = await service.extract(
+        MessageAttachment(filename="ticket.jpg", content_type="image/jpeg"), b"image-bytes"
+    )
+
+    assert evidence.extracted_by == "vision-fallback-model"
+    assert "DL1571" in evidence.text
+
+
+@pytest.mark.asyncio
 async def test_attachment_service_captures_image_without_retaining_remote_url(tmp_path) -> None:
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.url == "https://media.example/ticket.jpg"

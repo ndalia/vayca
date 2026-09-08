@@ -416,7 +416,13 @@ def test_attachment_reply_renders_a_consolidated_trip_card() -> None:
 def test_status_questions_with_delay_or_cancellation_use_the_live_status_seam() -> None:
     assert _query_intent("Is my flight delayed?") == "status"
     assert _query_intent("What gate is DL435 leaving from?") == "status"
+    assert _query_intent("Is it projected on time?") == "status"
     assert _query_intent("DL435 was delayed by two hours") is None
+
+
+def test_natural_trip_list_questions_use_trip_intent() -> None:
+    assert _query_intent("What trips do you remember?") == "trip"
+    assert _query_intent("What trips do I have?") == "trip"
 
 
 def test_weather_location_parser_keeps_city_names_and_avoids_common_word_airports() -> None:

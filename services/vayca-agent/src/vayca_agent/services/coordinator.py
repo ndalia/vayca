@@ -2095,7 +2095,11 @@ class ApplicationCoordinator:
     async def get_query_trip(self, envelope: Any) -> dict[str, object] | str | None:
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
-            if re.search(r"\b(?:my trips|list trips|show trips)\b", envelope.text, re.I):
+            if re.search(
+                r"\b(?:my trips|what trips|list trips|show trips|do you remember)\b",
+                envelope.text,
+                re.I,
+            ):
                 trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
                 if not trips:
                     return None

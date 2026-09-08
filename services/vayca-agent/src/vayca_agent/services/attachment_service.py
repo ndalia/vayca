@@ -72,6 +72,7 @@ class AttachmentService:
         storage: StorageProvider | None = None,
         text_model: TextExtractionModel | Any | None = None,
         vision_model: VisionExtractionModel | Any | None = None,
+        vision_fallback_model: VisionExtractionModel | Any | None = None,
         pdf_text_model: TextExtractionModel | Any | None = None,
         http_client: httpx.AsyncClient | None = None,
         max_download_bytes: int = 10 * 1024 * 1024,
@@ -79,6 +80,7 @@ class AttachmentService:
         self.storage = storage
         self.text_model = text_model
         self.vision_model = vision_model
+        self.vision_fallback_model = vision_fallback_model
         self.pdf_text_model = pdf_text_model
         self._http_client = http_client or httpx.AsyncClient(timeout=20)
         self._owns_http_client = http_client is None
@@ -184,8 +186,17 @@ class AttachmentService:
                 raise MissingEvidenceError(
                     f"vision extraction is required for image attachment {filename}"
                 )
-            text = await _call_extractor(self.vision_model, payload, filename, content_type)
-            return self._evidence(filename, content_type, text, source, "vision-model", payload)
+            try:
+                text = await _call_extractor(self.vision_model, payload, filename, content_type)
+                extracted_by = "vision-model"
+            except Exception:
+                if self.vision_fallback_model is None:
+                    raise
+                text = await _call_extractor(
+                    self.vision_fallback_model, payload, filename, content_type
+                )
+                extracted_by = "vision-fallback-model"
+            return self._evidence(filename, content_type, text, source, extracted_by, payload)
 
         if self.text_model is not None:
             text = await _call_extractor(self.text_model, payload, filename, content_type)
