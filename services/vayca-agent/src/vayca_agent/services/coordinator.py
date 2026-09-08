@@ -1014,7 +1014,11 @@ class ApplicationCoordinator:
                     (
                         candidate
                         for candidate in existing_items
-                        if _same_flight_item(candidate, extraction)
+                        if _same_flight_item(
+                            candidate,
+                            extraction,
+                            date_was_inferred=bool(inference_reason),
+                        )
                     ),
                     None,
                 )
@@ -2706,7 +2710,12 @@ def _projection_value(value: Any) -> object:
     return str(value)
 
 
-def _same_flight_item(candidate: Any, extraction: ReservationExtraction) -> bool:
+def _same_flight_item(
+    candidate: Any,
+    extraction: ReservationExtraction,
+    *,
+    date_was_inferred: bool = False,
+) -> bool:
     identifier = (extraction.external_id or "").casefold()
     if not identifier or getattr(candidate, "kind", None) is not TripItemKind.FLIGHT:
         return False
@@ -2739,7 +2748,19 @@ def _same_flight_item(candidate: Any, extraction: ReservationExtraction) -> bool
             candidate_date = date.fromisoformat(str(metadata["departure_date"]))
         except ValueError:
             return False
-    return travel_date is not None and candidate_date == travel_date
+    if travel_date is not None and candidate_date == travel_date:
+        return True
+    if not (metadata.get("date_inferred") or date_was_inferred):
+        return False
+    # A date inferred from a neighboring leg is weaker evidence than the
+    # booking's explicit date. Departure time is the stable schedule key;
+    # arrival OCR can differ when a document crosses time zones.
+    departure_time = metadata.get("departure_time_local")
+    return bool(
+        departure_time
+        and extraction.departure_time_local
+        and str(departure_time).casefold() == extraction.departure_time_local.casefold()
+    )
 
 
 def _infer_continuation_flight(

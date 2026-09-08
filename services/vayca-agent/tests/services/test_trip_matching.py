@@ -140,3 +140,52 @@ def test_duplicate_uses_segment_date_not_overall_journey_header():
     assert _same_flight_item(candidate, extraction)
     candidate.metadata_json["departure_date"] = "not a date"
     assert not _same_flight_item(candidate, extraction)
+
+
+def test_inferred_date_does_not_create_second_identical_flight_occurrence():
+    candidate = flight(
+        identifier="DL1492",
+        starts_at=datetime(2026, 9, 25, 23, 55, tzinfo=UTC),
+        ends_at=datetime(2026, 9, 26, 5, 59, tzinfo=UTC),
+        metadata_json={
+            "departure_airport": "STL",
+            "arrival_airport": "SLC",
+            "departure_date": "2026-09-25",
+            "departure_time_local": "6:55 PM",
+            "arrival_time_local": "11:59 PM",
+            "date_inferred": True,
+        },
+    )
+    extraction = ReservationExtraction(
+        kind=TripItemKind.FLIGHT,
+        external_id="DL1492",
+        departure_airport="STL",
+        arrival_airport="SLC",
+        departure_date=date(2026, 9, 28),
+        departure_time_local="6:55 PM",
+        arrival_time_local="9:10 PM",
+    )
+    assert _same_flight_item(candidate, extraction)
+
+
+def test_two_explicit_identical_flight_occurrences_remain_distinct():
+    candidate = flight(
+        identifier="DL1492",
+        metadata_json={
+            "departure_airport": "STL",
+            "arrival_airport": "SLC",
+            "departure_date": "2026-09-25",
+            "departure_time_local": "6:55 PM",
+            "arrival_time_local": "11:59 PM",
+        },
+    )
+    extraction = ReservationExtraction(
+        kind=TripItemKind.FLIGHT,
+        external_id="DL1492",
+        departure_airport="STL",
+        arrival_airport="SLC",
+        departure_date=date(2026, 9, 28),
+        departure_time_local="6:55 PM",
+        arrival_time_local="11:59 PM",
+    )
+    assert not _same_flight_item(candidate, extraction)
