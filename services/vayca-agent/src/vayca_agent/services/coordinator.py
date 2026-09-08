@@ -1495,8 +1495,9 @@ class ApplicationCoordinator:
             channel=envelope.channel,
             recipient=envelope.sender,
             text=(
-                "Hi, I'm Vayca, your travel assistant. Set your home airport "
-                "and reminder preference, then send your booking photos."
+                "Hi, I'm Vayca, your travel assistant. Do you want me to remind you "
+                "about flight changes and check-in timing? Use the setup form to choose, "
+                "then send your booking photos."
             ),
             metadata={"whatsapp_flow": {"id": self.onboarding_flow_id, "token": token}},
         )
@@ -1953,6 +1954,8 @@ class ApplicationCoordinator:
                 if self.onboarding_flow_id and envelope.channel is Channel.WHATSAPP:
                     return (await self._queue_onboarding(repo, envelope, conversation)).text
                 prompt = _home_base_question(conversation, envelope.external_message_id)
+                if prompt is None:
+                    prompt = _reminder_question(conversation, envelope.external_message_id)
                 return await queue_reply(
                     self,
                     repo,
@@ -2068,6 +2071,43 @@ class ApplicationCoordinator:
                     envelope,
                     "Trip updates are on. I'll alert you about material flight changes.",
                 )
+            if (
+                metadata.get("awaiting_reminder_preference")
+                and await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+                is None
+            ):
+                answer = text.casefold().strip().rstrip(".!?")
+                if answer in {"yes", "y", "yeah", "yep", "sure", "please", "yes please"}:
+                    metadata.update(
+                        reminders_opt_in=True,
+                        reminder_delivery_enabled=True,
+                        awaiting_reminder_preference=False,
+                        reminder_consent_message_id=str(envelope.external_message_id),
+                        reminder_consent_at=envelope.timestamp.isoformat(),
+                    )
+                    conversation.metadata_json = metadata
+                    return await queue_reply(
+                        self,
+                        repo,
+                        envelope,
+                        "Got it. I'll remind you about material flight changes "
+                        "and check-in timing.",
+                    )
+                if answer in {"no", "n", "no thanks", "not now", "don't remind me"}:
+                    metadata.update(
+                        reminders_opt_in=False,
+                        reminder_delivery_enabled=False,
+                        awaiting_reminder_preference=False,
+                        reminder_consent_message_id=str(envelope.external_message_id),
+                        reminder_consent_at=envelope.timestamp.isoformat(),
+                    )
+                    conversation.metadata_json = metadata
+                    return await queue_reply(
+                        self,
+                        repo,
+                        envelope,
+                        "Okay, I won't send flight reminders. You can change this anytime.",
+                    )
             if "flow_response" in envelope.metadata:
                 response = envelope.metadata["flow_response"]
                 if (
@@ -2104,7 +2144,8 @@ class ApplicationCoordinator:
                     )
                 metadata.update(
                     reminders_opt_in=response["reminders"] == "yes",
-                    reminder_delivery_enabled=False,
+                    reminder_delivery_enabled=response["reminders"] == "yes",
+                    awaiting_reminder_preference=False,
                     reminder_consent_message_id=str(envelope.external_message_id),
                     reminder_consent_at=envelope.timestamp.isoformat(),
                 )
@@ -2115,8 +2156,7 @@ class ApplicationCoordinator:
                     "Preferences saved."
                     + (f" Your home airport is {airport}." if airport else "")
                     + (
-                        " Reminder preference saved; automated delivery isn't enabled yet. "
-                        "Text ‘start reminders’ to turn it on."
+                        " Reminders are on; I'll alert you about material flight changes."
                         if metadata["reminders_opt_in"]
                         else " Reminders are off."
                     )
@@ -2136,12 +2176,14 @@ class ApplicationCoordinator:
                     home_base_asked=True, awaiting_home_base=False, home_base_confirmed=True
                 )
                 conversation.metadata_json = metadata
+                reminder = _reminder_question(conversation, envelope.external_message_id)
                 return await queue_reply(
                     self,
                     repo,
                     envelope,
                     f"Saved {airport} as your home airport. "
-                    "I'll use it as context and ask before grouping an uncertain flight.",
+                    "I'll use it as context and ask before grouping an uncertain flight."
+                    + (f"\n\n{reminder}" if reminder else ""),
                 )
             # Photo assignment must not consume another feature's interactive buttons.
             if clicked and not str(clicked).startswith(("vayca:new:", "vayca:join:")):
@@ -2693,6 +2735,19 @@ def _home_base_question(conversation, source_id=None):
         "What's your home airport? Reply with its code, for example “home SFO”. "
         "I'll remember it for your trips."
     )
+
+
+def _reminder_question(conversation, source_id=None):
+    metadata = dict(conversation.metadata_json or {})
+    if metadata.get("reminders_opt_in") in (True, False):
+        return None
+    if source_id is not None and metadata.get("reminder_prompt_source") == source_id:
+        return None
+    metadata["awaiting_reminder_preference"] = True
+    if source_id is not None:
+        metadata["reminder_prompt_source"] = source_id
+    conversation.metadata_json = metadata
+    return "Do you want me to remind you about flight changes and check-in timing? Reply yes or no."
 
 
 def _repo(uow: UnitOfWork) -> Repository:

@@ -896,10 +896,14 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
     assert "isn't available" in await coordinator.intake_reply(forbidden)
     answer = await coordinator.intake_reply(envelope.model_copy(update={"text": "home SFO"}))
     assert "Saved SFO" in answer
+    assert "Do you want me to remind you" in answer
+    assert "Got it" in await coordinator.intake_reply(envelope.model_copy(update={"text": "yes"}))
     async with factory() as session:
         repo = Repository(session)
         assert (await repo.get_user(tenant.id, user.id)).home_airport == "SFO"
         assert (await repo.get_user(tenant.id, other.id)).home_airport is None
+        conversation = (await session.execute(select(Conversation))).scalar_one()
+        assert conversation.metadata_json["reminder_delivery_enabled"] is True
     choice = await coordinator.get_query_trip(
         envelope.model_copy(update={"text": "status of my first trip"})
     )
@@ -944,13 +948,13 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
         update={"metadata": {"flow_response": {**response, "flow_token": "wrong"}}}
     )
     assert "isn't yours" in await coordinator.intake_reply(invalid)
-    assert "automated delivery isn't enabled" in await coordinator.intake_reply(submitted)
+    assert "Reminders are on" in await coordinator.intake_reply(submitted)
     await coordinator.send_message_text(envelope, greeting)  # replay cannot reactivate consumption
     assert "isn't yours" in await coordinator.intake_reply(submitted)  # token is single-use
     async with factory() as session:
         conversation = (await session.execute(select(Conversation))).scalar_one()
         assert conversation.metadata_json["reminders_opt_in"] is True
-        assert conversation.metadata_json["reminder_delivery_enabled"] is False
+        assert conversation.metadata_json["reminder_delivery_enabled"] is True
         assert (await Repository(session).get_user(tenant.id, user.id)).home_airport == "SEA"
         assert (await Repository(session).get_user(tenant.id, other.id)).home_airport is None
     assert "updates are on" in await coordinator.intake_reply(
