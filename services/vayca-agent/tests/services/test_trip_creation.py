@@ -1,0 +1,48 @@
+from datetime import date
+
+from vayca_agent.services.plan_conversation import plan_intent, plan_request
+from vayca_agent.services.trip_creation import (
+    date_question,
+    parse_trip_request,
+)
+from vayca_agent.services.trip_intake import destination_timezone, trip_query_clues
+
+
+def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
+    request = parse_trip_request(
+        "I want to plan a trip to Paris October 10-15, 2026",
+        reference_date=date(2026, 9, 7),
+    )
+
+    assert request is not None
+    assert request.destination == "Paris"
+    assert request.starts_on == date(2026, 10, 10)
+    assert request.ends_on == date(2026, 10, 15)
+    assert request.timezone == "Europe/Paris"
+    assert plan_intent("I want to plan a trip to Paris in October") == "create"
+    assert plan_request("I want to plan a trip to Paris in October")
+    assert plan_intent("What restaurants are good for my trip to Paris?") == "recommend"
+
+
+def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:
+    request = parse_trip_request(
+        "I want to plan a trip to Paris in October",
+        reference_date=date(2026, 9, 7),
+    )
+
+    assert request is not None and request.needs_dates
+    assert "October 2026" in date_question(request)
+    completed = parse_trip_request(
+        "October 10-15",
+        reference_date=date(2026, 9, 7),
+        pending={"destination": "Paris", "month": 10, "year": 2026},
+    )
+    assert completed is not None
+    assert (completed.starts_on, completed.ends_on) == (date(2026, 10, 10), date(2026, 10, 15))
+
+
+def test_destination_matching_covers_created_trips_and_flight_trips() -> None:
+    clues = trip_query_clues("Find restaurants in Paris")
+
+    assert any(kind == "destination" and "paris" in values for kind, values in clues)
+    assert destination_timezone("Paris") == "Europe/Paris"

@@ -28,6 +28,22 @@ def _cities():
     return aliases
 
 
+def destination_timezone(destination: str) -> str:
+    """Use a known airport timezone for a human destination; UTC is explicit fallback."""
+
+    query = _normalize(destination)
+    airports = _airports()
+    if query.upper() in airports and airports[query.upper()].get("tz"):
+        return airports[query.upper()]["tz"]
+    for city, codes in _cities().items():
+        if city == query or query.startswith(city + " "):
+            timezones = [airports.get(code, {}).get("tz") for code in codes]
+            timezones = [timezone for timezone in timezones if timezone]
+            if timezones:
+                return max(set(timezones), key=timezones.count)
+    return "UTC"
+
+
 def trip_query_clues(text):
     """Resolve place names locally; query matching trip IDs in SQL, not all flight rows."""
     query = _normalize(text)
@@ -73,7 +89,7 @@ def trip_query_clues(text):
         )
     ]
     clues.extend(
-        ("airport", codes)
+        ("destination", [city, *codes])
         for city, codes in _cities().items()
         if re.search(rf"\b{re.escape(city)}\b", query)
     )

@@ -517,20 +517,38 @@ class Repository:
     async def find_trips_by_clues(self, tenant_id, user_id, clues):
         statement = select(Trip).where(Trip.tenant_id == tenant_id, Trip.owner_user_id == user_id)
         for kind, values in clues:
-            condition = (
-                or_(
+            if kind == "airport":
+                condition = or_(
                     TripItem.metadata_json["departure_airport"].as_string().in_(values),
                     TripItem.metadata_json["arrival_airport"].as_string().in_(values),
                 )
-                if kind == "airport"
-                else func.upper(func.replace(TripItem.external_id, " ", "")).in_(values)
-            )
-            statement = statement.where(
-                Trip.id.in_(
+            elif kind == "destination":
+                names = [str(value).casefold() for value in values]
+                airports = [str(value).upper() for value in values]
+                item_match = Trip.id.in_(
                     select(TripItem.trip_id).where(
                         TripItem.tenant_id == tenant_id,
-                        condition,
+                        or_(
+                            TripItem.metadata_json["departure_airport"].as_string().in_(airports),
+                            TripItem.metadata_json["arrival_airport"].as_string().in_(airports),
+                        ),
                     )
+                )
+                condition = or_(
+                    *(
+                        func.lower(column).contains(value)
+                        for value in names
+                        for column in (Trip.destination, Trip.name)
+                    ),
+                    item_match,
+                )
+            else:
+                condition = func.upper(func.replace(TripItem.external_id, " ", "")).in_(values)
+            statement = statement.where(
+                condition
+                if kind == "destination"
+                else Trip.id.in_(
+                    select(TripItem.trip_id).where(TripItem.tenant_id == tenant_id, condition)
                 )
             )
         return list(

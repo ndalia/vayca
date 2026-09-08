@@ -4,13 +4,14 @@ import json
 import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
 from .outbox import queue_reply
 from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
+from .trip_creation import TripCreation, date_question, is_trip_creation_request, parse_trip_request
 
 
 class DraftPlan(BaseModel):
@@ -77,11 +78,14 @@ def plan_intent(text):
     # Keep live flight/weather questions on their existing read-only routes.
     if re.search(r"\b(?:weather|forecast|flight status|flight delayed)\b", text):
         return None
+    if is_trip_creation_request(text):
+        return "create"
     if re.search(
         r"\b(?:recommend\w*|suggest\w*|things to do|help me plan|what (?:can|should|could) "
         r"(?:i|we) (?:do|visit|see)|anything fun|ideas for|where (?:can|should|could) "
         r"(?:i|we) (?:eat|dine)|find (?:me |us )?(?:a |some )?restaurants?|"
-        r"(?:book|reserve) (?:me |us )?(?:a )?table)\b",
+        r"(?:book|reserve) (?:me |us )?(?:a )?table|"
+        r"(?:what|which|any|find|recommend\w*).{0,40}restaurants?)\b",
         text,
     ):
         return "recommend"
@@ -104,11 +108,109 @@ def plan_request(text):
     return bool(
         re.search(
             r"\b(?:dinner|lunch|breakfast|museum|activity|activities|agenda|itinerary|"
-            r"plans?|recommend|suggest|restaurant|hotel|things to do|open trip|edit trip)\b",
+            r"plans?|recommend|restaurant|hotel|things to do|open trip|edit trip|trip)\b",
             text,
             re.I,
         )
     ) or text.casefold().strip(".!?") in {"show my trip", "what am i doing tomorrow"}
+
+
+def _trip_creation_key(envelope, source_message_id: str) -> UUID:
+    return uuid5(
+        NAMESPACE_URL,
+        f"vayca:conversation-trip:{envelope.tenant_id}:{envelope.user_id}:{source_message_id}",
+    )
+
+
+def _trip_creation_text(trip) -> str:
+    date_text = (
+        f"{trip.starts_on:%b %-d}–{trip.ends_on:%-d, %Y}"
+        if trip.starts_on.year == trip.ends_on.year
+        else f"{trip.starts_on:%b %-d, %Y}–{trip.ends_on:%b %-d, %Y}"
+    )
+    return (
+        f"Created your {trip.destination or trip.name} trip · {date_text}.\n"
+        f"Timezone: {trip.timezone}.\n"
+        "Ask me for restaurant recommendations, activities, weather, or “my plan”."
+    )
+
+
+async def _create_trip_reply(coordinator, envelope, request: TripCreation, source_message_id: str):
+    if not request.destination:
+        return await _queue_trip_creation_question(
+            coordinator,
+            envelope,
+            "Where should this trip go? Try “plan a trip to Paris in October.”",
+        )
+    if request.needs_dates:
+        async with coordinator._unit_of_work() as uow:
+            conversation = await uow.repository.find_conversation_by_thread(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "pending_trip_creation": {
+                    "destination": request.destination,
+                    "month": request.month,
+                    "year": request.year,
+                    "timezone": request.timezone,
+                    "source_message_id": source_message_id,
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+                },
+            }
+            return await queue_reply(coordinator, uow.repository, envelope, date_question(request))
+    async with coordinator._unit_of_work() as uow:
+        repo = uow.repository
+        conversation = await repo.find_conversation_by_thread(
+            envelope.tenant_id,
+            owner_user_id=envelope.user_id,
+            provider=envelope.provider,
+            channel=envelope.channel,
+            external_thread_id=envelope.external_thread_id,
+        )
+        if conversation is None or conversation.owner_user_id != envelope.user_id:
+            return None
+        trip_id = _trip_creation_key(envelope, source_message_id)
+        trip = await repo.get_trip(envelope.tenant_id, trip_id)
+        if trip is None:
+            trip = await repo.create_trip(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                name=f"{request.destination} trip",
+                destination=request.destination,
+                starts_on=request.starts_on,
+                ends_on=request.ends_on,
+                timezone=request.timezone,
+                trip_id=trip_id,
+            )
+        conversation.metadata_json = {
+            **conversation.metadata_json,
+            "active_trip_id": str(trip.id),
+            "pending_trip_creation": None,
+            "plan_clarification": None,
+            "recommendation_question": None,
+        }
+        return await queue_reply(coordinator, repo, envelope, _trip_creation_text(trip))
+
+
+async def _queue_trip_creation_question(coordinator, envelope, question: str):
+    async with coordinator._unit_of_work() as uow:
+        conversation = await uow.repository.find_conversation_by_thread(
+            envelope.tenant_id,
+            owner_user_id=envelope.user_id,
+            provider=envelope.provider,
+            channel=envelope.channel,
+            external_thread_id=envelope.external_thread_id,
+        )
+        if conversation is None or conversation.owner_user_id != envelope.user_id:
+            return None
+        return await queue_reply(coordinator, uow.repository, envelope, question)
 
 
 async def editor_reply(coordinator, repo, envelope, view):
@@ -276,10 +378,33 @@ async def plan_reply(coordinator, envelope):
             or not re.match(r"^(?:what|show|forget|remember|stop)\b", envelope.text, re.I)
         )
         text = f"{prior}\nUser clarification: {envelope.text}" if continuing else envelope.text
-        if answering_interests:
-            text = question["query"]
-        if not answering_interests and not continuing and not plan_request(text):
-            return None
+    if answering_interests:
+        text = question["query"]
+    pending_creation = metadata.get("pending_trip_creation")
+    creation = parse_trip_request(
+        text,
+        reference_date=envelope.timestamp.date(),
+        pending=pending_creation if isinstance(pending_creation, dict) else None,
+    )
+    if creation is not None and (is_trip_creation_request(text) or pending_creation):
+        if not creation.destination:
+            return await _queue_trip_creation_question(
+                coordinator,
+                envelope,
+                "Where should this trip go? Try “plan a trip to Paris in October.”",
+            )
+        return await _create_trip_reply(
+            coordinator,
+            envelope,
+            creation,
+            str(
+                pending_creation.get("source_message_id")
+                if isinstance(pending_creation, dict) and pending_creation.get("source_message_id")
+                else envelope.envelope_id
+            ),
+        )
+    if not answering_interests and not continuing and not plan_request(text):
+        return None
     if len(text) > 2000:
         return "Please send one plan at a time, under 2,000 characters."
     selected = (

@@ -1,0 +1,216 @@
+"""Small, deterministic parser for conversational trip creation."""
+
+from __future__ import annotations
+
+import re
+from calendar import month_name
+from dataclasses import dataclass
+from datetime import date
+
+from .trip_intake import destination_timezone
+
+_MONTHS = {
+    name: index
+    for index, names in enumerate(
+        (
+            ("january", "jan"),
+            ("february", "feb"),
+            ("march", "mar"),
+            ("april", "apr"),
+            ("may",),
+            ("june", "jun"),
+            ("july", "jul"),
+            ("august", "aug"),
+            ("september", "sep", "sept"),
+            ("october", "oct"),
+            ("november", "nov"),
+            ("december", "dec"),
+        ),
+        1,
+    )
+    for name in names
+}
+_MONTH_PATTERN = "|".join(sorted(_MONTHS, key=len, reverse=True))
+
+
+@dataclass(frozen=True, slots=True)
+class TripCreation:
+    destination: str
+    starts_on: date | None
+    ends_on: date | None
+    timezone: str
+    month: int | None = None
+    year: int | None = None
+
+    @property
+    def needs_dates(self) -> bool:
+        return self.starts_on is None or self.ends_on is None
+
+
+def is_trip_creation_request(text: str) -> bool:
+    """Recognize creation, not a question about an existing trip."""
+
+    return bool(
+        re.search(
+            r"\b(?:create|make|start|set\s+up|organize|plan)\s+(?:a\s+|an\s+|my\s+|new\s+)?trip\b"
+            r"|\b(?:new|another|separate)\s+trip\s+(?:to|in|for)\s+[A-Za-z]",
+            text,
+            re.I,
+        )
+    )
+
+
+def _year_for_month(month: int, reference_date: date) -> int:
+    return reference_date.year + (month < reference_date.month)
+
+
+def _month_number(value: str) -> int:
+    return _MONTHS[value.casefold().rstrip(".")]
+
+
+def _destination(text: str) -> str | None:
+    match = re.search(r"\btrip\s+(?:to|in|for)\s+(.+)", text, re.I)
+    if not match:
+        return None
+    value = match.group(1)
+    value = re.split(
+        rf"\s+(?:in|from|between|on|starting|during)\s+|\s+(?:{_MONTH_PATTERN})\b|"
+        r"\s+\d{1,2}(?:st|nd|rd|th)?\b|\s+\d{4}-\d{2}-\d{2}|[.!?]",
+        value,
+        maxsplit=1,
+        flags=re.I,
+    )[0]
+    value = re.sub(r"\s+", " ", value).strip(" ,")
+    return value[:100] or None
+
+
+def _parse_iso_dates(text: str) -> tuple[date, date] | None:
+    values = []
+    for value in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", text):
+        try:
+            values.append(date.fromisoformat(value))
+        except ValueError:
+            return None
+    if not values:
+        return None
+    return values[0], values[-1]
+
+
+def _parse_month_dates(
+    text: str,
+    *,
+    reference_date: date,
+    pending_month: int | None = None,
+    pending_year: int | None = None,
+) -> tuple[date, date] | None:
+    range_match = re.search(
+        rf"\b(?P<month>{_MONTH_PATTERN})\.?\s+(?P<start>\d{{1,2}})(?:st|nd|rd|th)?\s*"
+        rf"(?:[-–—]|\bto\b|\bthrough\b)\s*"
+        rf"(?:(?P<end_month>{_MONTH_PATTERN})\.?\s+)?"
+        rf"(?P<end>\d{{1,2}})(?:st|nd|rd|th)?(?:\s*,?\s*(?P<year>\d{{4}}))?\b",
+        text,
+        re.I,
+    )
+    if range_match:
+        month = _month_number(range_match.group("month"))
+        year = int(
+            range_match.group("year") or pending_year or _year_for_month(month, reference_date)
+        )
+        end_month = (
+            _month_number(range_match.group("end_month"))
+            if range_match.group("end_month")
+            else month
+        )
+        try:
+            return date(year, month, int(range_match.group("start"))), date(
+                year if end_month >= month else year + 1,
+                end_month,
+                int(range_match.group("end")),
+            )
+        except ValueError:
+            return None
+
+    pending_range = re.fullmatch(
+        r"\s*(\d{1,2})(?:st|nd|rd|th)?\s*(?:[-–—]|to|through)\s*"
+        r"(\d{1,2})(?:st|nd|rd|th)?(?:\s*,?\s*(\d{4}))?\s*",
+        text,
+        re.I,
+    )
+    if pending_range and pending_month:
+        year = int(
+            pending_range.group(3)
+            or pending_year
+            or _year_for_month(pending_month, reference_date)
+        )
+        try:
+            return date(year, pending_month, int(pending_range.group(1))), date(
+                year, pending_month, int(pending_range.group(2))
+            )
+        except ValueError:
+            return None
+
+    single = re.search(
+        rf"\b(?P<month>{_MONTH_PATTERN})\.?\s+(?P<day>\d{{1,2}})(?:st|nd|rd|th)?"
+        rf"(?:\s*,?\s*(?P<year>\d{{4}}))?\b",
+        text,
+        re.I,
+    )
+    if single:
+        month = _month_number(single.group("month"))
+        year = int(
+            single.group("year") or pending_year or _year_for_month(month, reference_date)
+        )
+        try:
+            value = date(year, month, int(single.group("day")))
+        except ValueError:
+            return None
+        return value, value
+    return None
+
+
+def parse_trip_request(
+    text: str,
+    *,
+    reference_date: date,
+    pending: dict[str, object] | None = None,
+) -> TripCreation | None:
+    """Parse a trip request; missing dates remain explicit instead of guessed."""
+
+    pending = pending or {}
+    destination = str(pending.get("destination") or _destination(text) or "").strip()
+    if not destination and not is_trip_creation_request(text):
+        return None
+    pending_month = int(pending["month"]) if pending.get("month") else None
+    pending_year = int(pending["year"]) if pending.get("year") else None
+    dates = _parse_iso_dates(text) or _parse_month_dates(
+        text,
+        reference_date=reference_date,
+        pending_month=pending_month,
+        pending_year=pending_year,
+    )
+    month_match = re.search(rf"\b({_MONTH_PATTERN})\.?\s*(\d{{4}})?\b", text, re.I)
+    month = pending_month or (_month_number(month_match.group(1)) if month_match else None)
+    year = pending_year or (
+        int(month_match.group(2))
+        if month_match and month_match.group(2)
+        else _year_for_month(month, reference_date)
+        if month
+        else None
+    )
+    return TripCreation(
+        destination=destination,
+        starts_on=dates[0] if dates else None,
+        ends_on=dates[1] if dates else None,
+        timezone=destination_timezone(destination),
+        month=month,
+        year=year,
+    )
+
+
+def date_question(request: TripCreation) -> str:
+    if request.month and request.year:
+        return (
+            f"What dates in {month_name[request.month]} {request.year} should I use? "
+            "For example, Oct 10–15."
+        )
+    return "What start and end dates should I use? For example, October 10–15, 2026."
