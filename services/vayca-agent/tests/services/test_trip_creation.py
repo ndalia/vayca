@@ -3,6 +3,7 @@ from datetime import date
 from vayca_agent.services.plan_conversation import plan_intent, plan_request
 from vayca_agent.services.trip_creation import (
     date_question,
+    is_trip_creation_request,
     parse_trip_request,
 )
 from vayca_agent.services.trip_intake import destination_timezone, trip_query_clues
@@ -21,6 +22,8 @@ def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
     assert request.timezone == "Europe/Paris"
     assert plan_intent("I want to plan a trip to Paris in October") == "create"
     assert plan_request("I want to plan a trip to Paris in October")
+    assert is_trip_creation_request("Book a trip to Paris in October")
+    assert plan_intent("Book a trip to Paris in October") == "create"
     assert plan_intent("What restaurants are good for my trip to Paris?") == "recommend"
 
 
