@@ -1167,6 +1167,9 @@ class ApplicationCoordinator:
                             "date_inference_reason": inference_reason,
                         }
                     )
+                else:
+                    metadata.pop("date_inferred", None)
+                    metadata.pop("date_inference_reason", None)
                 item.title = extraction.title or item.title
                 item.starts_at = extraction.starts_at or item.starts_at
                 item.ends_at = extraction.ends_at or item.ends_at
