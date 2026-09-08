@@ -11,7 +11,7 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from vayca_agent.db.models import AuditLog
+from vayca_agent.db.models import AuditLog, Preference
 from vayca_agent.recommendation import (
     Place,
     RecommendationCandidate,
@@ -137,7 +137,9 @@ def _recommendation_pack(query: str):
     return default_pack_loader().load(pack_id)
 
 
-def rank_verified_options(options, *, query, destination, trip_id, user_id, request_id=None):
+def rank_verified_options(
+    options, *, query, destination, trip_id, user_id, interests="", request_id=None
+):
     """Rank only source-verified options; retrieval and source checks stay authoritative."""
 
     pack = _recommendation_pack(query)
@@ -147,7 +149,9 @@ def rank_verified_options(options, *, query, destination, trip_id, user_id, requ
         user_id=user_id,
         entity_type=entity_type,
         query=query,
-        intent=RecommendationIntent(raw_query=query),
+        intent=RecommendationIntent(
+            raw_query=" ".join(part for part in (query, interests) if part)
+        ),
         context=TripContext(trip_id=trip_id, destination=destination),
         limit=min(len(options), 3) or 1,
         pack_id=pack.id,
@@ -203,6 +207,19 @@ def rank_verified_options(options, *, query, destination, trip_id, user_id, requ
     return ranked_options, result
 
 
+async def _explicit_taste(repo, tenant_id, user_id):
+    return await repo.session.execute(
+        select(Preference)
+        .where(
+            Preference.tenant_id == tenant_id,
+            Preference.user_id == user_id,
+            Preference.source == "user_explicit",
+        )
+        .order_by(Preference.preference_key)
+        .limit(20)
+    )
+
+
 async def recommend(coordinator, scope, query, *, interests="", run_id=None):
     if coordinator.recommendation_client is None and coordinator.recommendation_provider is None:
         raise ValueError("Web recommendations are not configured.")
@@ -214,6 +231,24 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
         view = await agenda(repo, *scope)
         user = await repo.get_user(tenant_id, user_id)
         await repo.session.refresh(user, with_for_update=True)
+        preference_rows = (await _explicit_taste(repo, tenant_id, user_id)).scalars().all()
+        taste_evidence = [
+            str(row.value.get("text")).strip()
+            for row in preference_rows
+            if isinstance(row.value, dict)
+            and isinstance(row.value.get("text"), str)
+            and row.value["text"].strip()
+            and (
+                row.preference_key.startswith("note_")
+                or any(
+                    term in row.preference_key
+                    for term in ("food", "cuisine", "diet", "restaurant", "activity", "vibe")
+                )
+            )
+        ][:10]
+        effective_interests = "; ".join(
+            part for part in (interests.strip(), *taste_evidence) if part
+        )[:500]
         count = await repo.session.scalar(
             select(func.count())
             .select_from(AuditLog)
@@ -237,6 +272,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 "request_id": str(recommendation_request_id),
                 "pack_id": pack.id,
                 "pack_version": pack.version,
+                "taste_evidence_count": len(taste_evidence),
             },
         )
     messages = [
@@ -249,7 +285,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
             "content": json.dumps(
                 {
                     "query": query,
-                    "trip_interests": interests[:300],
+                    "trip_interests": effective_interests,
                     "destination": view["trip"]["destination"],
                     "dates": [view["trip"]["starts_on"], view["trip"]["ends_on"]],
                     "busy_windows": [
@@ -306,6 +342,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
             destination=view["trip"]["destination"],
             trip_id=trip_id,
             user_id=user_id,
+            interests=effective_interests,
             request_id=recommendation_request_id,
         )
     except Exception:
@@ -336,6 +373,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 "retrieved_count": ranking.retrieved_count,
                 "filtered_count": ranking.filtered_count,
                 "filter_reasons": ranking.filter_reasons,
+                "taste_evidence_count": len(taste_evidence),
                 **{
                     key: getattr(usage, key)
                     for key in ("input_tokens", "output_tokens", "total_tokens")

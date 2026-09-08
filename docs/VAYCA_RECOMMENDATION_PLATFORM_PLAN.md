@@ -52,6 +52,8 @@ does not require editing the ranking engine, while invalid configuration fails a
   configured.
 - Cache TTL and size are controlled by `VAYCA_RECOMMENDATION_CACHE_TTL_SECONDS` and
   `VAYCA_RECOMMENDATION_CACHE_MAX_ENTRIES`.
+- Explicit recommendation-related notes already stored through the user-memory path are included
+  as bounded taste evidence; inferred preferences are never written.
 
 The cache is intentionally process-local. A shared cache and durable recommendation events still
 require an explicitly approved schema/provider decision.
