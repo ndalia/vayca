@@ -1,0 +1,10 @@
+{
+  "questions": [
+    {
+      "id": "activity_style",
+      "text": "Would you prefer food, culture, outdoors, nightlife, or something low-key?",
+      "information_targets": ["category", "vibe"],
+      "ask_when": {"category": 0.6, "vibe": 0.6}
+    }
+  ]
+}

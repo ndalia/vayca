@@ -1,0 +1,373 @@
+"""Deterministic recommendation pipeline over normalized provider results."""
+
+from __future__ import annotations
+
+import math
+import re
+from collections import Counter
+from collections.abc import Callable, Sequence
+from typing import Protocol
+
+from .config import LoadedRecommendationPack
+from .models import (
+    FeatureContribution,
+    FeatureValue,
+    FilterDecision,
+    Place,
+    RankedCandidate,
+    RecommendationCandidate,
+    RecommendationRequest,
+    RecommendationResult,
+)
+
+_STOP_WORDS = {
+    "a",
+    "an",
+    "and",
+    "for",
+    "in",
+    "me",
+    "near",
+    "of",
+    "on",
+    "the",
+    "to",
+    "with",
+}
+
+
+class Filter(Protocol):
+    def __call__(
+        self, request: RecommendationRequest, candidate: RecommendationCandidate
+    ) -> FilterDecision: ...
+
+
+class Feature(Protocol):
+    def __call__(self, request: RecommendationRequest, place: Place) -> FeatureValue: ...
+
+
+class ComponentRegistry:
+    """Small named registry so packs can select components without provider coupling."""
+
+    def __init__(self) -> None:
+        self._components: dict[str, Callable] = {}
+
+    def register(self, name: str, component: Callable) -> None:
+        if name in self._components:
+            raise ValueError(f"recommendation component already registered: {name}")
+        self._components[name] = component
+
+    def require(self, name: str) -> Callable:
+        try:
+            return self._components[name]
+        except KeyError as exc:
+            raise ValueError(f"unknown recommendation component: {name}") from exc
+
+    def names(self) -> tuple[str, ...]:
+        return tuple(sorted(self._components))
+
+
+def _tokens(value: str) -> set[str]:
+    return {
+        token
+        for token in re.findall(r"[a-z0-9]+", value.lower())
+        if len(token) > 1 and token not in _STOP_WORDS
+    }
+
+
+def _filter_entity_type(
+    request: RecommendationRequest, candidate: RecommendationCandidate
+) -> FilterDecision:
+    if request.entity_type in {"any", candidate.place.entity_type}:
+        return FilterDecision(passed=True)
+    return FilterDecision(passed=False, reason="entity_type")
+
+
+def _filter_dietary(
+    request: RecommendationRequest, candidate: RecommendationCandidate
+) -> FilterDecision:
+    required = {value.lower() for value in request.constraints.dietary_required}
+    if not required:
+        return FilterDecision(passed=True)
+    available = {value.lower() for value in candidate.place.dietary_features}
+    if required.issubset(available):
+        return FilterDecision(passed=True)
+    return FilterDecision(passed=False, reason="dietary_required")
+
+
+def _filter_price(
+    request: RecommendationRequest, candidate: RecommendationCandidate
+) -> FilterDecision:
+    maximum = request.constraints.price_max
+    price = candidate.place.price_level
+    if maximum is None or price is None or price <= maximum:
+        return FilterDecision(passed=True)
+    return FilterDecision(passed=False, reason="price_max")
+
+
+def _filter_open_at(
+    request: RecommendationRequest, candidate: RecommendationCandidate
+) -> FilterDecision:
+    open_at = request.constraints.open_at
+    state = candidate.place.opening_hours.get("open_at")
+    if open_at is None or state is not False:
+        return FilterDecision(passed=True)
+    return FilterDecision(passed=False, reason="open_at")
+
+
+def _semantic_match(request: RecommendationRequest, place: Place) -> FeatureValue:
+    intent = request.intent.raw_query if request.intent else request.query
+    query_tokens = _tokens(f"{intent} {' '.join(request.intent.terms if request.intent else [])}")
+    candidate_tokens = _tokens(
+        " ".join(
+            [
+                place.name,
+                place.description,
+                *place.categories,
+                *place.cuisines,
+            ]
+        )
+    )
+    if not query_tokens:
+        return FeatureValue(name="semantic_match", raw_value=None, normalized_value=0.5)
+    overlap = len(query_tokens & candidate_tokens) / len(query_tokens)
+    return FeatureValue(
+        name="semantic_match",
+        raw_value=overlap,
+        normalized_value=min(overlap, 1),
+        explanation=("matches the request" if overlap else "limited text match"),
+    )
+
+
+def _quality(request: RecommendationRequest, place: Place) -> FeatureValue:
+    if place.rating is None:
+        return FeatureValue(name="quality", raw_value=None, normalized_value=0.5)
+    rating = place.rating / 5
+    review_confidence = min(math.log1p(place.review_count or 0) / 10, 1)
+    score = rating * 0.8 + review_confidence * 0.2
+    return FeatureValue(
+        name="quality",
+        raw_value=place.rating,
+        normalized_value=score,
+        explanation=f"rated {place.rating:g}/5",
+    )
+
+
+def _price_fit(request: RecommendationRequest, place: Place) -> FeatureValue:
+    maximum = request.constraints.price_max
+    if maximum is None or place.price_level is None:
+        return FeatureValue(name="price_fit", raw_value=None, normalized_value=0.5)
+    score = 1.0 if place.price_level <= maximum else 0.0
+    return FeatureValue(
+        name="price_fit",
+        raw_value=float(place.price_level),
+        normalized_value=score,
+        explanation="within the requested price range" if score else "above the price range",
+    )
+
+
+def _haversine_km(
+    first_lat: float, first_lon: float, second_lat: float, second_lon: float
+) -> float:
+    radius = 6_371.0
+    lat_delta = math.radians(second_lat - first_lat)
+    lon_delta = math.radians(second_lon - first_lon)
+    first = math.radians(first_lat)
+    second = math.radians(second_lat)
+    value = (
+        math.sin(lat_delta / 2) ** 2
+        + math.cos(first) * math.cos(second) * math.sin(lon_delta / 2) ** 2
+    )
+    return radius * 2 * math.atan2(math.sqrt(value), math.sqrt(1 - value))
+
+
+def _distance_fit(request: RecommendationRequest, place: Place) -> FeatureValue:
+    travel_minutes = place.metadata.get("travel_minutes")
+    maximum = request.constraints.max_travel_minutes
+    if isinstance(travel_minutes, (int, float)) and maximum is not None and maximum > 0:
+        score = max(0.0, 1 - float(travel_minutes) / maximum)
+        return FeatureValue(
+            name="distance_fit",
+            raw_value=float(travel_minutes),
+            normalized_value=score,
+            explanation=f"about {float(travel_minutes):g} minutes away",
+        )
+    context = request.context
+    if (
+        context.current_latitude is None
+        or context.current_longitude is None
+        or place.latitude is None
+        or place.longitude is None
+    ):
+        return FeatureValue(name="distance_fit", raw_value=None, normalized_value=0.5)
+    distance = _haversine_km(
+        context.current_latitude,
+        context.current_longitude,
+        place.latitude,
+        place.longitude,
+    )
+    return FeatureValue(
+        name="distance_fit",
+        raw_value=distance,
+        normalized_value=max(0.0, 1 - min(distance / 20, 1)),
+        explanation=f"about {distance:.1f} km away",
+    )
+
+
+def _novelty(request: RecommendationRequest, place: Place) -> FeatureValue:
+    recent = {
+        value.lower()
+        for value in (*request.context.recent_categories, *request.context.recent_cuisines)
+    }
+    repeated = recent.intersection(value.lower() for value in (*place.categories, *place.cuisines))
+    return FeatureValue(
+        name="novelty",
+        raw_value=1.0 if not repeated else 0.0,
+        normalized_value=0.8 if not repeated else 0.2,
+        explanation="adds variety to recent plans" if not repeated else "similar to a recent plan",
+    )
+
+
+def _weather_fit(request: RecommendationRequest, place: Place) -> FeatureValue:
+    condition = (request.context.weather_condition or "").lower()
+    outdoor = bool(place.metadata.get("outdoor"))
+    if not condition or not outdoor:
+        return FeatureValue(name="weather_fit", raw_value=None, normalized_value=0.5)
+    poor = any(word in condition for word in ("rain", "storm", "snow", "cold"))
+    score = 0.15 if poor else 0.9
+    return FeatureValue(
+        name="weather_fit",
+        raw_value=score,
+        normalized_value=score,
+        explanation="weather favors outdoor plans" if not poor else "weather may be poor outdoors",
+    )
+
+
+class WeightedRuleRanker:
+    """Explainable weighted ranker; learned ranking can replace this registry entry later."""
+
+    def __init__(self, features: ComponentRegistry) -> None:
+        self.features = features
+
+    def rank(
+        self,
+        request: RecommendationRequest,
+        candidates: Sequence[RecommendationCandidate],
+        pack: LoadedRecommendationPack,
+    ) -> tuple[RankedCandidate, ...]:
+        total_weight = sum(pack.ranking.weights.values()) or 1
+        ranked: list[RankedCandidate] = []
+        for candidate in candidates:
+            contributions: list[FeatureContribution] = []
+            for name in pack.features:
+                feature = self.features.require(name)(request, candidate.place)
+                weight = pack.ranking.weights.get(name, 0.0)
+                contributions.append(
+                    FeatureContribution(
+                        name=name,
+                        raw_value=feature.raw_value,
+                        normalized_value=feature.normalized_value,
+                        weight=weight,
+                        contribution=feature.normalized_value * weight,
+                        explanation=feature.explanation,
+                    )
+                )
+            contributions.sort(key=lambda item: item.contribution, reverse=True)
+            score = sum(item.contribution for item in contributions) / total_weight
+            reasons = [item.explanation for item in contributions if item.explanation][:3]
+            ranked.append(
+                RankedCandidate(
+                    place=candidate.place,
+                    score=score,
+                    retrieval_position=candidate.retrieval_position,
+                    contributions=contributions,
+                    reasons=reasons,
+                )
+            )
+        return tuple(
+            sorted(
+                ranked,
+                key=lambda item: (-item.score, item.retrieval_position, item.place.name.lower()),
+            )[: request.limit]
+        )
+
+
+class RecommendationEngine:
+    def __init__(self, filters: ComponentRegistry, features: ComponentRegistry) -> None:
+        self.filters = filters
+        self.features = features
+        self.rankers = {"weighted_v1": WeightedRuleRanker(features)}
+
+    def rank(
+        self,
+        request: RecommendationRequest,
+        candidates: Sequence[RecommendationCandidate],
+        pack: LoadedRecommendationPack,
+    ) -> RecommendationResult:
+        retrieved_count = len(candidates)
+        kept: list[RecommendationCandidate] = []
+        reasons: Counter[str] = Counter()
+        seen: set[tuple[str, str]] = set()
+        for candidate in candidates:
+            identity = (candidate.place.provider, candidate.place.provider_id or candidate.place.id)
+            if identity in seen:
+                reasons["duplicate"] += 1
+                continue
+            seen.add(identity)
+            decision = FilterDecision(passed=True)
+            for name in pack.filters:
+                decision = self.filters.require(name)(request, candidate)
+                if not decision.passed:
+                    break
+            if not decision.passed:
+                reasons[decision.reason or "filtered"] += 1
+                continue
+            kept.append(candidate)
+        ranker = self.rankers.get(pack.ranking_strategy)
+        if ranker is None:
+            raise ValueError(f"unknown ranking strategy: {pack.ranking_strategy}")
+        return RecommendationResult(
+            request_id=request.request_id,
+            pack_id=pack.id,
+            pack_version=pack.version,
+            ranking_strategy=pack.ranking_strategy,
+            retrieved_count=retrieved_count,
+            filtered_count=retrieved_count - len(kept),
+            filter_reasons=dict(reasons),
+            results=list(ranker.rank(request, kept, pack)),
+        )
+
+    async def recommend(
+        self,
+        provider,
+        request: RecommendationRequest,
+        pack: LoadedRecommendationPack,
+    ) -> RecommendationResult:
+        raw = await provider.search(request, limit=min(100, max(request.limit * 10, 20)))
+        candidates = [
+            RecommendationCandidate(place=place, retrieval_position=index)
+            for index, place in enumerate(raw, 1)
+        ]
+        return self.rank(request, candidates, pack)
+
+
+def default_engine() -> RecommendationEngine:
+    filters = ComponentRegistry()
+    for name, filter_component in {
+        "entity_type": _filter_entity_type,
+        "dietary_required": _filter_dietary,
+        "price_max": _filter_price,
+        "open_at": _filter_open_at,
+    }.items():
+        filters.register(name, filter_component)
+    features = ComponentRegistry()
+    for name, feature_component in {
+        "semantic_match": _semantic_match,
+        "quality": _quality,
+        "price_fit": _price_fit,
+        "distance_fit": _distance_fit,
+        "novelty": _novelty,
+        "weather_fit": _weather_fit,
+    }.items():
+        features.register(name, feature_component)
+    return RecommendationEngine(filters, features)

@@ -1,0 +1,147 @@
+from pathlib import Path
+from uuid import uuid4
+
+import pytest
+
+from vayca_agent.domain.providers import SearchResult
+from vayca_agent.recommendation import (
+    Place,
+    RecommendationConstraints,
+    RecommendationIntent,
+    RecommendationPackLoader,
+    RecommendationRequest,
+    SearchProviderPlaceAdapter,
+    StaticPlaceProvider,
+    TripContext,
+    default_engine,
+    default_pack_loader,
+    next_question,
+)
+from vayca_agent.services.recommendations import Option, _recommendation_pack, rank_verified_options
+
+
+def test_default_packs_validate_and_questions_are_configured():
+    loader = default_pack_loader()
+    assert loader.validate_all() == ("general", "restaurants")
+    question = next_question(loader.load("restaurants"), {"cuisine": 0.1, "dietary": 0.1})
+    assert question is not None and question.id == "cuisine"
+
+
+def test_pack_selection_uses_words_not_substrings():
+    assert _recommendation_pack("What should we do in Seattle?").id == "general"
+    assert _recommendation_pack("Where should we eat in Seattle?").id == "restaurants"
+
+
+def test_verified_options_receive_pack_and_feature_metadata():
+    option = Option(
+        title="Cafe",
+        kind="dining",
+        location="Seattle",
+        reason="Italian dinner",
+        source_url="https://example.com/cafe",
+        source_title="Cafe",
+        rating=4.5,
+        cuisines=["Italian"],
+    )
+    ranked, result = rank_verified_options(
+        [option.model_dump()],
+        query="Italian dinner",
+        destination="Seattle",
+        trip_id=uuid4(),
+        user_id=uuid4(),
+    )
+    assert result.pack_id == "restaurants"
+    assert ranked[0]["ranking"]["ranking_version"] == "weighted-v1"
+    assert ranked[0]["score"] > 0
+
+
+def test_invalid_pack_reference_fails_closed(tmp_path: Path):
+    pack = tmp_path / "bad"
+    pack.mkdir()
+    (pack / "pack.json").write_text(
+        '{"id":"bad","version":1,"entity_type":"restaurant",'
+        '"files":{"intent":"intent.md","filters":"filters.json",'
+        '"features":"features.json","ranking":"ranking.json"},'
+        '"pipeline":{"filters":["not_registered"],"features":["quality"],'
+        '"ranker":"weighted_v1"}}'
+    )
+    for name, contents in {
+        "intent.md": "prompt",
+        "filters.json": '{"names":["not_registered"]}',
+        "features.json": '{"names":["quality"]}',
+        "ranking.json": '{"version":"v1","weights":{"quality":1}}',
+    }.items():
+        (pack / name).write_text(contents)
+    with pytest.raises(ValueError, match="unknown recommendation filter"):
+        RecommendationPackLoader(tmp_path).load("bad")
+
+
+@pytest.mark.asyncio
+async def test_engine_filters_and_ranks_with_explanations():
+    trip_id = uuid4()
+    request = RecommendationRequest(
+        user_id=uuid4(),
+        entity_type="restaurant",
+        query="vegan Italian dinner",
+        intent=RecommendationIntent(raw_query="vegan Italian dinner"),
+        constraints=RecommendationConstraints(dietary_required=["vegan"], price_max=3),
+        context=TripContext(trip_id=trip_id, destination="Seattle"),
+        limit=2,
+    )
+    places = [
+        Place(
+            id="good",
+            provider="static",
+            provider_id="good",
+            entity_type="restaurant",
+            name="Vegan Italian Kitchen",
+            cuisines=["Italian"],
+            dietary_features=["vegan"],
+            price_level=2,
+            rating=4.8,
+            review_count=500,
+        ),
+        Place(
+            id="filtered",
+            provider="static",
+            provider_id="filtered",
+            entity_type="restaurant",
+            name="Steak House",
+            price_level=4,
+            rating=5,
+        ),
+    ]
+    result = await default_engine().recommend(
+        StaticPlaceProvider(places), request, default_pack_loader().load("restaurants")
+    )
+    assert [item.place.id for item in result.results] == ["good"]
+    assert result.filtered_count == 1
+    assert result.filter_reasons == {"dietary_required": 1}
+    assert result.results[0].contributions
+    assert result.results[0].reasons
+
+
+@pytest.mark.asyncio
+async def test_search_provider_adapter_normalizes_metadata():
+    class Search:
+        async def search(self, query, *, limit):
+            assert "Seattle" in query and limit == 4
+            return [
+                SearchResult(
+                    title="Cafe",
+                    url="https://example.com/cafe",
+                    snippet="Coffee",
+                    metadata={"rating": 4.5, "categories": ["cafe"]},
+                )
+            ]
+
+    request = RecommendationRequest(
+        entity_type="restaurant",
+        query="coffee",
+        limit=2,
+        context=TripContext(destination="Seattle"),
+    )
+    places = await SearchProviderPlaceAdapter(Search()).search(request, limit=4)
+    assert places[0].provider == "search"
+    assert places[0].rating == 4.5
+    assert places[0].categories == ["cafe"]

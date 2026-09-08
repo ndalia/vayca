@@ -916,8 +916,10 @@ def create_runtime(
     """Build a graph runtime from API-owned resources and injected seams."""
 
     from vayca_agent.config import validate_runtime_settings
+    from vayca_agent.recommendation import validate_default_packs
 
     validate_runtime_settings(settings, private_api=True)
+    validate_default_packs()
     providers = provider_registry or build_provider_registry(settings)
     channels = channel_registry or build_channel_registry(settings)
     coordinator = ApplicationCoordinator(

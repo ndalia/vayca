@@ -1,0 +1,11 @@
+{
+  "version": "weighted-v1",
+  "weights": {
+    "semantic_match": 0.3,
+    "quality": 0.25,
+    "price_fit": 0.15,
+    "distance_fit": 0.15,
+    "novelty": 0.1,
+    "weather_fit": 0.05
+  }
+}
