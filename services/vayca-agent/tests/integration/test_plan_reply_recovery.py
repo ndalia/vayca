@@ -114,7 +114,7 @@ async def test_plan_reply_state_is_atomic(engine, monkeypatch, command, fault): 
             )
     calls = []
 
-    async def research(coordinator, scope, query, *, interests):
+    async def research(coordinator, scope, query, *, interests, run_id=None):
         calls.append((scope, query, interests))
         assert scope == (tenant, owner, trip.id)
         assert interests == "Museums, under $30"
