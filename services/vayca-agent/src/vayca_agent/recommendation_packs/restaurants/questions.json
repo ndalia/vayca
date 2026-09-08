@@ -4,13 +4,13 @@
       "id": "cuisine",
       "text": "What kind of food sounds good, and are there any dietary needs I should respect?",
       "information_targets": ["cuisine", "dietary"],
-      "ask_when": {"cuisine": 0.6, "dietary": 0.6}
+      "ask_when": { "cuisine": 0.6, "dietary": 0.6 }
     },
     {
       "id": "budget",
       "text": "Do you have a per-person budget or a price range in mind?",
       "information_targets": ["budget"],
-      "ask_when": {"budget": 0.6}
+      "ask_when": { "budget": 0.6 }
     }
   ]
 }

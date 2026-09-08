@@ -16,7 +16,14 @@
   "pipeline": {
     "retrieval": ["web_search"],
     "filters": ["entity_type", "dietary_required", "price_max", "open_at"],
-    "features": ["semantic_match", "quality", "price_fit", "distance_fit", "novelty", "weather_fit"],
+    "features": [
+      "semantic_match",
+      "quality",
+      "price_fit",
+      "distance_fit",
+      "novelty",
+      "weather_fit"
+    ],
     "ranker": "weighted_v1",
     "rerankers": []
   }

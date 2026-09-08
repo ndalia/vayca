@@ -239,7 +239,7 @@ async def test_named_itinerary_overrides_active_trip(engine):
         )
         option = Option(
             title="Museum",
-            kind="activity",
+            kind="dining" if "eat" in context["query"].casefold() else "activity",
             location="Seattle",
             reason="An indoor option",
             source_url="https://example.com/museum",
