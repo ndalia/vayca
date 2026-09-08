@@ -11,6 +11,7 @@ from .engine import ComponentRegistry, RecommendationEngine, default_engine
 from .models import (
     Place,
     RecommendationCandidate,
+    RecommendationCandidateEvaluation,
     RecommendationConstraints,
     RecommendationIntent,
     RecommendationRequest,
@@ -31,6 +32,7 @@ __all__ = [
     "Place",
     "PlaceProvider",
     "RecommendationCandidate",
+    "RecommendationCandidateEvaluation",
     "RecommendationConstraints",
     "RecommendationEngine",
     "RecommendationIntent",

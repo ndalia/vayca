@@ -59,6 +59,7 @@ class RecommendationRequest(DomainModel):
     context: TripContext = Field(default_factory=TripContext)
     limit: int = Field(default=5, ge=1, le=20)
     pack_id: str | None = Field(default=None, max_length=100)
+    pack_version: int | None = Field(default=None, ge=1)
 
 
 class Place(DomainModel):
@@ -123,12 +124,29 @@ class RankedCandidate(DomainModel):
     reasons: list[str] = Field(default_factory=list, max_length=10)
 
 
+class RecommendationCandidateEvaluation(DomainModel):
+    """Filter and ranking outcome retained for durable recommendation provenance."""
+
+    place: Place
+    retrieval_position: int = Field(ge=1)
+    passed_filters: bool
+    filter_reason: str | None = Field(default=None, max_length=100)
+    rank_position: int | None = Field(default=None, ge=1)
+    score: float | None = None
+    contributions: list[FeatureContribution] = Field(default_factory=list, max_length=50)
+    reasons: list[str] = Field(default_factory=list, max_length=10)
+
+
 class RecommendationResult(DomainModel):
     request_id: UUID
     pack_id: str
     pack_version: int = Field(ge=1)
     ranking_strategy: str = Field(min_length=1, max_length=100)
+    ranking_version: str = Field(min_length=1, max_length=100)
     retrieved_count: int = Field(ge=0)
     filtered_count: int = Field(ge=0)
     filter_reasons: dict[str, int] = Field(default_factory=dict)
+    candidate_evaluations: list[RecommendationCandidateEvaluation] = Field(
+        default_factory=list, max_length=100
+    )
     results: list[RankedCandidate] = Field(default_factory=list, max_length=20)

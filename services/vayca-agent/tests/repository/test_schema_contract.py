@@ -34,6 +34,10 @@ def test_application_metadata_contains_required_tables_and_no_checkpoints() -> N
         "agent_steps",
         "model_calls",
         "user_feedback",
+        "recommendation_requests",
+        "recommendation_candidates",
+        "recommendation_features",
+        "recommendation_events",
     }
     assert required <= set(Base.metadata.tables)
     assert not any(name.startswith("checkpoint") for name in Base.metadata.tables)
@@ -119,6 +123,28 @@ def test_experience_store_preserves_tenant_scoped_trace_relationships() -> None:
     assert any(
         constraint.name == "fk_user_feedback_step_tenant"
         for constraint in feedback.foreign_key_constraints
+    )
+
+
+def test_recommendation_provenance_is_tenant_scoped_and_explainable() -> None:
+    requests = Base.metadata.tables["recommendation_requests"]
+    candidates = Base.metadata.tables["recommendation_candidates"]
+    features = Base.metadata.tables["recommendation_features"]
+    events = Base.metadata.tables["recommendation_events"]
+    assert requests.c.pack_version.nullable is False
+    assert candidates.c.passed_filters.nullable is False
+    assert features.c.normalized_value.type.scale == 6
+    assert any(
+        constraint.name == "fk_recommendation_candidates_request_tenant"
+        for constraint in candidates.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_recommendation_features_candidate_tenant"
+        for constraint in features.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_recommendation_events_request_tenant"
+        for constraint in events.foreign_key_constraints
     )
 
 

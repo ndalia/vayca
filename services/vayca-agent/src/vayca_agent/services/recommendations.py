@@ -138,13 +138,21 @@ def _recommendation_pack(query: str):
 
 
 def rank_verified_options(
-    options, *, query, destination, trip_id, user_id, interests="", request_id=None
+    options,
+    *,
+    query,
+    destination,
+    trip_id,
+    user_id,
+    interests="",
+    request_id=None,
+    pipeline_request=None,
 ):
     """Rank only source-verified options; retrieval and source checks stay authoritative."""
 
     pack = _recommendation_pack(query)
     entity_type = pack.manifest.entity_type
-    request = PipelineRequest(
+    request = pipeline_request or PipelineRequest(
         request_id=request_id or uuid4(),
         user_id=user_id,
         entity_type=entity_type,
@@ -155,6 +163,7 @@ def rank_verified_options(
         context=TripContext(trip_id=trip_id, destination=destination),
         limit=min(len(options), 3) or 1,
         pack_id=pack.id,
+        pack_version=pack.version,
     )
     candidates = [
         {
@@ -232,8 +241,8 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
         user = await repo.get_user(tenant_id, user_id)
         await repo.session.refresh(user, with_for_update=True)
         preference_rows = (await _explicit_taste(repo, tenant_id, user_id)).scalars().all()
-        taste_evidence = [
-            str(row.value.get("text")).strip()
+        taste_evidence_rows = [
+            row
             for row in preference_rows
             if isinstance(row.value, dict)
             and isinstance(row.value.get("text"), str)
@@ -246,6 +255,8 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 )
             )
         ][:10]
+        taste_evidence = [str(row.value["text"]).strip() for row in taste_evidence_rows]
+        taste_evidence_keys = [row.preference_key for row in taste_evidence_rows]
         effective_interests = "; ".join(
             part for part in (interests.strip(), *taste_evidence) if part
         )[:500]
@@ -275,6 +286,21 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 "taste_evidence_count": len(taste_evidence),
             },
         )
+    pipeline_request = PipelineRequest(
+        request_id=recommendation_request_id,
+        user_id=user_id,
+        entity_type=pack.manifest.entity_type,
+        query=query,
+        intent=RecommendationIntent(
+            raw_query=" ".join(part for part in (query, effective_interests) if part)
+        ),
+        context=TripContext(trip_id=trip_id, destination=view["trip"]["destination"]),
+        limit=3,
+        pack_id=pack.id,
+        pack_version=pack.version,
+    )
+    store = getattr(coordinator, "recommendation_store", None)
+    store_started = False
     messages = [
         {
             "role": "system",
@@ -298,6 +324,15 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
         },
     ]
     try:
+        if store is not None:
+            await store.start_request(
+                tenant_id,
+                user_id,
+                pipeline_request,
+                agent_run_id=run_id,
+                taste_evidence_keys=taste_evidence_keys,
+            )
+            store_started = True
         from .modeling import ModelRequest, ModelRouter, ModelTask, ModelTier, OpenAIProvider
 
         router = getattr(coordinator, "model_router", None)
@@ -344,8 +379,21 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
             user_id=user_id,
             interests=effective_interests,
             request_id=recommendation_request_id,
+            pipeline_request=pipeline_request,
         )
+        if store is not None:
+            await store.complete_request(tenant_id, user_id, pipeline_request, ranking)
     except Exception:
+        if store is not None and store_started:
+            try:
+                await store.fail_request(
+                    tenant_id,
+                    user_id,
+                    recommendation_request_id,
+                    error_code="recommendation_pipeline_failed",
+                )
+            except Exception:
+                pass
         async with coordinator._unit_of_work() as uow:
             await uow.repository.create_audit_log(
                 tenant_id,
@@ -370,6 +418,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 "pack_id": ranking.pack_id,
                 "pack_version": ranking.pack_version,
                 "ranking_strategy": ranking.ranking_strategy,
+                "ranking_version": ranking.ranking_version,
                 "retrieved_count": ranking.retrieved_count,
                 "filtered_count": ranking.filtered_count,
                 "filter_reasons": ranking.filter_reasons,
@@ -388,6 +437,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
             "pack_id": ranking.pack_id,
             "pack_version": ranking.pack_version,
             "ranking_strategy": ranking.ranking_strategy,
+            "ranking_version": ranking.ranking_version,
             "retrieved_count": ranking.retrieved_count,
             "filtered_count": ranking.filtered_count,
             "filter_reasons": ranking.filter_reasons,

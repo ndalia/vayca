@@ -16,6 +16,7 @@ from .models import (
     Place,
     RankedCandidate,
     RecommendationCandidate,
+    RecommendationCandidateEvaluation,
     RecommendationRequest,
     RecommendationResult,
 )
@@ -306,12 +307,14 @@ class RecommendationEngine:
     ) -> RecommendationResult:
         retrieved_count = len(candidates)
         kept: list[RecommendationCandidate] = []
+        outcomes: list[tuple[RecommendationCandidate, bool, str | None]] = []
         reasons: Counter[str] = Counter()
         seen: set[tuple[str, str]] = set()
         for candidate in candidates:
             identity = (candidate.place.provider, candidate.place.provider_id or candidate.place.id)
             if identity in seen:
                 reasons["duplicate"] += 1
+                outcomes.append((candidate, False, "duplicate"))
                 continue
             seen.add(identity)
             decision = FilterDecision(passed=True)
@@ -321,20 +324,47 @@ class RecommendationEngine:
                     break
             if not decision.passed:
                 reasons[decision.reason or "filtered"] += 1
+                outcomes.append((candidate, False, decision.reason or "filtered"))
                 continue
             kept.append(candidate)
+            outcomes.append((candidate, True, None))
         ranker = self.rankers.get(pack.ranking_strategy)
         if ranker is None:
             raise ValueError(f"unknown ranking strategy: {pack.ranking_strategy}")
+        ranked = ranker.rank(request, kept, pack)
+        ranked_by_identity = {
+            (item.place.provider, item.place.provider_id or item.place.id): (position, item)
+            for position, item in enumerate(ranked, 1)
+        }
+        evaluations = []
+        for candidate, passed, filter_reason in outcomes:
+            identity = (candidate.place.provider, candidate.place.provider_id or candidate.place.id)
+            rank_position, ranked_candidate = (
+                ranked_by_identity.get(identity, (None, None)) if passed else (None, None)
+            )
+            evaluations.append(
+                RecommendationCandidateEvaluation(
+                    place=candidate.place,
+                    retrieval_position=candidate.retrieval_position,
+                    passed_filters=passed,
+                    filter_reason=filter_reason,
+                    rank_position=rank_position,
+                    score=ranked_candidate.score if ranked_candidate else None,
+                    contributions=ranked_candidate.contributions if ranked_candidate else [],
+                    reasons=ranked_candidate.reasons if ranked_candidate else [],
+                )
+            )
         return RecommendationResult(
             request_id=request.request_id,
             pack_id=pack.id,
             pack_version=pack.version,
             ranking_strategy=pack.ranking_strategy,
+            ranking_version=pack.ranking.version,
             retrieved_count=retrieved_count,
             filtered_count=retrieved_count - len(kept),
             filter_reasons=dict(reasons),
-            results=list(ranker.rank(request, kept, pack)),
+            candidate_evaluations=evaluations,
+            results=list(ranked),
         )
 
     async def recommend(

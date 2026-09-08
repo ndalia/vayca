@@ -118,6 +118,8 @@ async def test_engine_filters_and_ranks_with_explanations():
     assert [item.place.id for item in result.results] == ["good"]
     assert result.filtered_count == 1
     assert result.filter_reasons == {"dietary_required": 1}
+    assert len(result.candidate_evaluations) == 2
+    assert result.candidate_evaluations[1].passed_filters is False
     assert result.results[0].contributions
     assert result.results[0].reasons
 

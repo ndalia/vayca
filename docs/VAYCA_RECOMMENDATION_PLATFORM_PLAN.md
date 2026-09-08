@@ -57,3 +57,11 @@ does not require editing the ranking engine, while invalid configuration fails a
 
 The cache is intentionally process-local. A shared cache and durable recommendation events still
 require an explicitly approved schema/provider decision.
+
+## Durable provenance slice
+
+With migration approval, `0012_recommendation_provenance` adds tenant-scoped request, candidate,
+feature, and event tables. Successful and failed recommendation runs now write lifecycle records;
+candidate snapshots retain filter decisions and explainable feature contributions. Raw media and
+hidden chain-of-thought are not stored, and taste evidence is represented by keys to existing
+explicit user-memory records rather than copied text.

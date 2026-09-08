@@ -996,6 +996,156 @@ class UserFeedback(UUIDMixin, TenantMixin, Base):
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
 
 
+class RecommendationRequestRecord(UUIDMixin, TenantMixin, Base):
+    """Durable provenance for one recommendation request and its ranking config."""
+
+    __tablename__ = "recommendation_requests"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_recommendation_requests_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_recommendation_requests_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="CASCADE",
+            name="fk_recommendation_requests_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "agent_run_id"],
+            ["agent_runs.tenant_id", "agent_runs.id"],
+            ondelete="CASCADE",
+            name="fk_recommendation_requests_run_tenant",
+        ),
+        Index("ix_recommendation_requests_owner_created", "tenant_id", "user_id", "created_at"),
+        Index("ix_recommendation_requests_trip_created", "tenant_id", "trip_id", "created_at"),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    agent_run_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    query: Mapped[str] = mapped_column(Text, nullable=False)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    pack_id: Mapped[str] = mapped_column(String(100), nullable=False)
+    pack_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    ranking_strategy: Mapped[str] = mapped_column(String(100), nullable=False)
+    ranking_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="running")
+    retrieved_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    filtered_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    filter_reasons: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    context_snapshot: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
+    )
+    taste_evidence_keys: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class RecommendationCandidateRecord(UUIDMixin, TenantMixin, Base):
+    """Immutable normalized candidate snapshot used by one recommendation request."""
+
+    __tablename__ = "recommendation_candidates"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_recommendation_candidates_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "recommendation_request_id"],
+            ["recommendation_requests.tenant_id", "recommendation_requests.id"],
+            ondelete="CASCADE",
+            name="fk_recommendation_candidates_request_tenant",
+        ),
+        Index(
+            "ix_recommendation_candidates_request_position",
+            "tenant_id",
+            "recommendation_request_id",
+            "retrieval_position",
+        ),
+    )
+
+    recommendation_request_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    provider_id: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    entity_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    retrieval_position: Mapped[int] = mapped_column(Integer, nullable=False)
+    passed_filters: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    filter_reason: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    rank_position: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    score: Mapped[Decimal | None] = mapped_column(Numeric(8, 6), nullable=True)
+    place_snapshot: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class RecommendationFeatureRecord(UUIDMixin, TenantMixin, Base):
+    """One explainable feature contribution for one candidate."""
+
+    __tablename__ = "recommendation_features"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "candidate_id",
+            "feature_name",
+            name="uq_recommendation_features_candidate_name",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "candidate_id"],
+            ["recommendation_candidates.tenant_id", "recommendation_candidates.id"],
+            ondelete="CASCADE",
+            name="fk_recommendation_features_candidate_tenant",
+        ),
+        Index("ix_recommendation_features_candidate", "tenant_id", "candidate_id"),
+    )
+
+    candidate_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    feature_name: Mapped[str] = mapped_column(String(100), nullable=False)
+    raw_value: Mapped[Decimal | None] = mapped_column(Numeric(12, 6), nullable=True)
+    normalized_value: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    weight: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    contribution: Mapped[Decimal] = mapped_column(Numeric(12, 6), nullable=False)
+    explanation: Mapped[str] = mapped_column(Text, nullable=False, default="")
+
+
+class RecommendationEventRecord(UUIDMixin, TenantMixin, Base):
+    """Durable lifecycle/feedback event without storing hidden model reasoning."""
+
+    __tablename__ = "recommendation_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_recommendation_events_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "recommendation_request_id"],
+            ["recommendation_requests.tenant_id", "recommendation_requests.id"],
+            ondelete="CASCADE",
+            name="fk_recommendation_events_request_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "candidate_id"],
+            ["recommendation_candidates.tenant_id", "recommendation_candidates.id"],
+            ondelete="CASCADE",
+            name="fk_recommendation_events_candidate_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_recommendation_events_user_tenant",
+        ),
+        Index(
+            "ix_recommendation_events_request_created",
+            "tenant_id",
+            "recommendation_request_id",
+            "created_at",
+        ),
+    )
+
+    recommendation_request_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    candidate_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    event_type: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
 class MonitoringSubscription(UUIDMixin, TenantMixin, Base):
     __tablename__ = "monitoring_subscriptions"
     __table_args__ = (
@@ -1108,6 +1258,10 @@ __all__ = [
     "MonitoringSubscription",
     "Preference",
     "ProposedAction",
+    "RecommendationCandidateRecord",
+    "RecommendationEventRecord",
+    "RecommendationFeatureRecord",
+    "RecommendationRequestRecord",
     "Tenant",
     "TravelPolicy",
     "Trip",

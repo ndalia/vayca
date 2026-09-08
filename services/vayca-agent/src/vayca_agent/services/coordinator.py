@@ -68,6 +68,7 @@ from .messaging import MessagingFormatter
 from .modeling import ModelRequest
 from .outbox import queue_reply
 from .policy_engine import PolicyEngine
+from .recommendation_store import RecommendationStore
 from .reservation_extractor import (
     ReservationExtraction,
     local_airport_date,
@@ -118,6 +119,7 @@ class ApplicationCoordinator:
     recommendation_provider: Any | None = None
     model_router: Any | None = None
     place_provider: Any | None = None
+    recommendation_store: RecommendationStore | None = None
     experience_store: ExperienceStore | None = None
     _approval_threads: dict[tuple[UUID, UUID], str] = field(
         default_factory=dict, init=False, repr=False
@@ -134,6 +136,8 @@ class ApplicationCoordinator:
             self.flight_service = FlightService(self.provider_registry.flight)
         if self.experience_store is None:
             self.experience_store = ExperienceStore(self._unit_of_work)
+        if self.recommendation_store is None:
+            self.recommendation_store = RecommendationStore(self._unit_of_work)
         if self.place_provider is None:
             search_provider = self.provider_registry.get("search")
             if search_provider is not None:
