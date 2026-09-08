@@ -113,8 +113,11 @@ class ApplicationCoordinator:
     itinerary_base_url: str | None = None
     recommendation_client: Any | None = None
     recommendation_model: str = "gpt-4.1-mini"
+    recommendation_cache_ttl_seconds: float = 300
+    recommendation_cache_max_entries: int = 256
     recommendation_provider: Any | None = None
     model_router: Any | None = None
+    place_provider: Any | None = None
     experience_store: ExperienceStore | None = None
     _approval_threads: dict[tuple[UUID, UUID], str] = field(
         default_factory=dict, init=False, repr=False
@@ -131,6 +134,19 @@ class ApplicationCoordinator:
             self.flight_service = FlightService(self.provider_registry.flight)
         if self.experience_store is None:
             self.experience_store = ExperienceStore(self._unit_of_work)
+        if self.place_provider is None:
+            search_provider = self.provider_registry.get("search")
+            if search_provider is not None:
+                from vayca_agent.recommendation import (
+                    CachedPlaceProvider,
+                    SearchProviderPlaceAdapter,
+                )
+
+                self.place_provider = CachedPlaceProvider(
+                    SearchProviderPlaceAdapter(search_provider),
+                    ttl_seconds=self.recommendation_cache_ttl_seconds,
+                    max_entries=self.recommendation_cache_max_entries,
+                )
 
     async def aclose(self) -> None:
         """Close provider clients owned by the coordinator."""

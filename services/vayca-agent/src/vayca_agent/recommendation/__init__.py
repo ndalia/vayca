@@ -17,10 +17,16 @@ from .models import (
     RecommendationResult,
     TripContext,
 )
-from .providers import PlaceProvider, SearchProviderPlaceAdapter, StaticPlaceProvider
+from .providers import (
+    CachedPlaceProvider,
+    PlaceProvider,
+    SearchProviderPlaceAdapter,
+    StaticPlaceProvider,
+)
 
 __all__ = [
     "ComponentRegistry",
+    "CachedPlaceProvider",
     "LoadedRecommendationPack",
     "Place",
     "PlaceProvider",

@@ -52,6 +52,20 @@ class Settings(BaseSettings):
     whatsapp_onboarding_flow_id: str | None = None
     itinerary_base_url: str | None = None
     recommendation_model: str = "gpt-4.1-mini"
+    recommendation_cache_ttl_seconds: float = Field(
+        default=300,
+        ge=0,
+        validation_alias=AliasChoices(
+            "VAYCA_RECOMMENDATION_CACHE_TTL_SECONDS", "RECOMMENDATION_CACHE_TTL_SECONDS"
+        ),
+    )
+    recommendation_cache_max_entries: int = Field(
+        default=256,
+        ge=1,
+        validation_alias=AliasChoices(
+            "VAYCA_RECOMMENDATION_CACHE_MAX_ENTRIES", "RECOMMENDATION_CACHE_MAX_ENTRIES"
+        ),
+    )
     resend_webhook_secret: SecretStr | None = Field(default=None)
     resend_api_key: SecretStr | None = Field(default=None)
     resend_from_email: str | None = None

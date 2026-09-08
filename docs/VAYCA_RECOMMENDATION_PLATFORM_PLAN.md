@@ -40,3 +40,18 @@ after the response contract is exercised with real users.
 
 The success criterion for this slice is that changing a pack's weights, questions or prompt
 does not require editing the ranking engine, while invalid configuration fails at startup.
+
+## Phase 2 slice implemented next
+
+- `CachedPlaceProvider` adds a bounded, privacy-safe, TTL cache behind the normalized place
+  provider protocol; request keys exclude user and trip identities.
+- The existing search provider adapter now sanitizes provider metadata at the boundary before it
+  becomes a `Place`.
+- The coordinator exposes the cached provider automatically when a search provider is registered;
+  production's source-checked web-search path remains unchanged until a verified place API is
+  configured.
+- Cache TTL and size are controlled by `VAYCA_RECOMMENDATION_CACHE_TTL_SECONDS` and
+  `VAYCA_RECOMMENDATION_CACHE_MAX_ENTRIES`.
+
+The cache is intentionally process-local. A shared cache and durable recommendation events still
+require an explicitly approved schema/provider decision.

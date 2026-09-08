@@ -929,6 +929,8 @@ def create_runtime(
         unit_of_work_factory=unit_of_work_factory,
         onboarding_flow_id=getattr(settings, "whatsapp_onboarding_flow_id", None),
         itinerary_base_url=getattr(settings, "itinerary_base_url", None),
+        recommendation_cache_ttl_seconds=getattr(settings, "recommendation_cache_ttl_seconds", 300),
+        recommendation_cache_max_entries=getattr(settings, "recommendation_cache_max_entries", 256),
         **service_overrides,
     )
     model = None

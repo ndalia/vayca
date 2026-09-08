@@ -5,6 +5,7 @@ import pytest
 
 from vayca_agent.domain.providers import SearchResult
 from vayca_agent.recommendation import (
+    CachedPlaceProvider,
     Place,
     RecommendationConstraints,
     RecommendationIntent,
@@ -145,3 +146,43 @@ async def test_search_provider_adapter_normalizes_metadata():
     assert places[0].provider == "search"
     assert places[0].rating == 4.5
     assert places[0].categories == ["cafe"]
+
+
+@pytest.mark.asyncio
+async def test_place_cache_reuses_results_without_keying_on_identity():
+    class CountingProvider(StaticPlaceProvider):
+        def __init__(self):
+            super().__init__(
+                [
+                    Place(
+                        id="place",
+                        provider="static",
+                        entity_type="restaurant",
+                        name="Cafe",
+                    )
+                ]
+            )
+            self.calls = 0
+
+        async def search(self, request, *, limit):
+            self.calls += 1
+            return await super().search(request, limit=limit)
+
+    now = [100.0]
+    provider = CountingProvider()
+    cached = CachedPlaceProvider(provider, ttl_seconds=10, clock=lambda: now[0])
+    first = RecommendationRequest(
+        user_id=uuid4(),
+        entity_type="restaurant",
+        query="coffee",
+        context=TripContext(trip_id=uuid4(), destination="Seattle"),
+    )
+    second = first.model_copy(
+        update={"user_id": uuid4(), "context": TripContext(trip_id=uuid4(), destination="Seattle")}
+    )
+    await cached.search(first, limit=3)
+    await cached.search(second, limit=3)
+    assert provider.calls == 1
+    now[0] = 111
+    await cached.search(second, limit=3)
+    assert provider.calls == 2
