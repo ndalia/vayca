@@ -1,5 +1,25 @@
 # Local WhatsApp rollout — 2026-09-07
 
+## Temporary DNS outage and recovery — 2026-09-08 UTC
+
+The first replacement quick-tunnel hostname later returned public DNS NXDOMAIN
+even though the local API was healthy and cloudflared reported an active connection.
+An active tunnel process alone is therefore not proof of public reachability.
+
+Replaced that failed tunnel, restarted the API/message worker with the new itinerary
+origin, and updated the verified WABA callback. Public DNS, the webhook challenge,
+HMAC-signed empty event, Meta callback read-back, editor HTTP 200 and fresh
+inbox/delivery heartbeats passed. Private routes remained blocked. No recipient
+message was sent by the operator; a real WhatsApp reply remains user-test dependent.
+
+This is temporary recovery, not a durable-hosting fix. The user has no Cloudflare
+domain and no local Cloudflare/ngrok credentials were found. A stable tunnel needs
+an account-provided hostname (for example ngrok's assigned free development domain)
+or a managed custom domain. Switching providers requires user approval; the local
+Mac must still remain awake. Do not describe this quick tunnel as permanent hosting.
+
+## Original rollout
+
 The user approved backing up local trip data/media, applying migrations 0003–0009,
 and restarting the API and message workers behind the existing restricted proxy.
 This is a local Mac rollout, not a cloud deployment.
