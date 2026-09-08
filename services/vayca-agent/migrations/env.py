@@ -23,7 +23,7 @@ target_metadata = Base.metadata
 def _database_url() -> str:
     configured = os.environ.get("DATABASE_URL")
     url = normalize_database_url(configured or config.get_main_option("sqlalchemy.url"))
-    return url.replace("%", "%%")
+    return url
 
 
 def run_migrations_offline() -> None:

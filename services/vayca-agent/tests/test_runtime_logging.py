@@ -155,3 +155,32 @@ runpy.run_path({str(SERVICE / "scripts/run_migrations.py")!r}, run_name="__main_
         "migration_started",
         "migration_completed",
     ]
+
+
+def test_migration_env_preserves_cloud_sql_socket_url(monkeypatch):
+    import runpy
+    from contextlib import nullcontext
+
+    from alembic import context
+
+    captured = {}
+
+    class Config:
+        config_ini_section = "alembic"
+
+        def get_main_option(self, name):
+            return "postgresql+psycopg://user:password@/vayca"
+
+    monkeypatch.setattr(context, "config", Config(), raising=False)
+    monkeypatch.setattr(context, "is_offline_mode", lambda: True)
+    monkeypatch.setattr(context, "configure", lambda **kwargs: captured.update(kwargs))
+    monkeypatch.setattr(context, "begin_transaction", lambda: nullcontext())
+    monkeypatch.setattr(context, "run_migrations", lambda: None)
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://user:password@/vayca?host=%2Fcloudsql%2Fproject%3Aus-west1%3Avayca-db",
+    )
+
+    runpy.run_path(str(SERVICE / "migrations/env.py"), run_name="migrations.env")
+
+    assert captured["url"].endswith("?host=%2Fcloudsql%2Fproject%3Aus-west1%3Avayca-db")
