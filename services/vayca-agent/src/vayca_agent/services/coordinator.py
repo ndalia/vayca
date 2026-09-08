@@ -2050,6 +2050,24 @@ class ApplicationCoordinator:
                     envelope,
                     "Trip reminders are off. You can still ask me about your trips.",
                 )
+            if text.casefold().rstrip(".!?") in {
+                "start reminders",
+                "enable reminders",
+                "resume reminders",
+            }:
+                metadata.update(
+                    reminders_opt_in=True,
+                    reminder_delivery_enabled=True,
+                    reminder_consent_message_id=str(envelope.external_message_id),
+                    reminder_consent_at=envelope.timestamp.isoformat(),
+                )
+                conversation.metadata_json = metadata
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    "Trip updates are on. I'll alert you about material flight changes.",
+                )
             if "flow_response" in envelope.metadata:
                 response = envelope.metadata["flow_response"]
                 if (
@@ -2097,7 +2115,8 @@ class ApplicationCoordinator:
                     "Preferences saved."
                     + (f" Your home airport is {airport}." if airport else "")
                     + (
-                        " Reminder preference saved; automated delivery isn't enabled yet."
+                        " Reminder preference saved; automated delivery isn't enabled yet. "
+                        "Text ‘start reminders’ to turn it on."
                         if metadata["reminders_opt_in"]
                         else " Reminders are off."
                     )

@@ -14,7 +14,7 @@ from uuid import UUID
 
 from sqlalchemy import or_, select
 
-from vayca_agent.db.models import MonitoringSubscription
+from vayca_agent.db.models import MonitoringObservation, MonitoringSubscription
 from vayca_agent.db.repositories import Repository
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.domain.providers import FlightObservation
@@ -22,7 +22,7 @@ from vayca_agent.logging import get_logger, log_request
 from vayca_agent.providers.registry import ProviderRegistry
 from vayca_agent.services.readiness import record_poll
 
-MonitorCallback = Callable[["MonitorChange"], Awaitable[None] | None]
+MonitorCallback = Callable[["MonitorChange"], Awaitable[object] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,6 +38,7 @@ class MonitorChange:
     observation: FlightObservation | None
     status: str
     observed_at: datetime
+    previous_payload: Mapping[str, Any] | None = None
 
     @property
     def is_changed(self) -> bool:
@@ -198,6 +199,7 @@ class MonitorWorker:
 
         async with UnitOfWork(self.session_factory) as uow:
             repo = _repo(uow)
+            previous = await _latest_observation(_session(uow), tenant_id, subscription_id)
             recorded, inserted = await repo.record_monitoring_observation(
                 tenant_id,
                 subscription_id=subscription_id,
@@ -230,6 +232,7 @@ class MonitorWorker:
             observation=observation,
             status=status,
             observed_at=now,
+            previous_payload=previous,
         )
 
     async def handle_provider_event(
@@ -263,6 +266,7 @@ class MonitorWorker:
                 max(subscription.interval_seconds, self.min_interval_seconds),
                 self.max_interval_seconds,
             )
+            previous = await _latest_observation(session, tenant_id, subscription_id)
             fingerprint = fingerprint_for_observation(value, subject=subject)
             _, inserted = await _repo(uow).record_monitoring_observation(
                 tenant_id,
@@ -285,6 +289,7 @@ class MonitorWorker:
             observation=value,
             status=value.status,
             observed_at=now,
+            previous_payload=previous,
         )
         if inserted and self.on_change is not None:
             callback_result = self.on_change(change)
@@ -365,6 +370,21 @@ def _observation(value: Any) -> FlightObservation | None:
     if isinstance(value, Mapping):
         return FlightObservation.model_validate(value)
     raise TypeError("flight provider returned an unsupported observation")
+
+
+async def _latest_observation(
+    session: Any, tenant_id: UUID, subscription_id: UUID
+) -> Mapping[str, Any] | None:
+    row = await session.scalar(
+        select(MonitoringObservation)
+        .where(
+            MonitoringObservation.tenant_id == tenant_id,
+            MonitoringObservation.subscription_id == subscription_id,
+        )
+        .order_by(MonitoringObservation.observed_at.desc())
+        .limit(1)
+    )
+    return dict(row.payload or {}) if row is not None else None
 
 
 def _aware(value: datetime | None) -> datetime | None:

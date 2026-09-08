@@ -10,6 +10,7 @@ from vayca_agent.config import get_settings, validate_runtime_settings
 from vayca_agent.db.session import create_engine, create_session_factory
 from vayca_agent.logging import get_logger, log_request, run_process
 from vayca_agent.providers.registry import build_flight_registry
+from vayca_agent.services.flight_alerts import FlightAlertNotifier
 from vayca_agent.workers.monitor import MonitorWorker, run_monitor_worker
 
 
@@ -32,10 +33,13 @@ async def _run(once: bool) -> None:
     engine = None
     try:
         engine = create_engine(settings.database_url)
+        session_factory = create_session_factory(engine)
+        notifier = FlightAlertNotifier(session_factory)
         worker = MonitorWorker(
-            create_session_factory(engine),
+            session_factory,
             registry,
             poll_interval_seconds=interval,
+            on_change=notifier.notify,
         )
         log_request(
             get_logger(),

@@ -10,7 +10,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from vayca_agent.channels.console import ConsoleChannelAdapter
 from vayca_agent.channels.registry import ChannelRegistry
-from vayca_agent.db.models import Base, Conversation
+from vayca_agent.db.models import (
+    AuditLog,
+    Base,
+    Conversation,
+    MonitoringObservation,
+    OutboundDelivery,
+)
 from vayca_agent.db.repositories import ApprovalAlreadyResolvedError, Repository, TenantScopeError
 from vayca_agent.db.session import UnitOfWork, create_engine, create_session_factory
 from vayca_agent.domain.enums import (
@@ -22,12 +28,15 @@ from vayca_agent.domain.enums import (
     TripItemKind,
 )
 from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment
+from vayca_agent.domain.providers import FlightObservation
 from vayca_agent.services.coordinator import ApplicationCoordinator
+from vayca_agent.services.flight_alerts import FlightAlertNotifier
 from vayca_agent.services.reservation_extractor import (
     ReservationDocumentExtraction,
     ReservationExtraction,
 )
 from vayca_agent.services.runtime import Runtime
+from vayca_agent.workers.monitor import MonitorChange
 
 TEST_DATABASE_URL = os.environ.get("TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(
@@ -944,6 +953,12 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
         assert conversation.metadata_json["reminder_delivery_enabled"] is False
         assert (await Repository(session).get_user(tenant.id, user.id)).home_airport == "SEA"
         assert (await Repository(session).get_user(tenant.id, other.id)).home_airport is None
+    assert "updates are on" in await coordinator.intake_reply(
+        envelope.model_copy(update={"text": "start reminders"})
+    )
+    async with factory() as session:
+        conversation = (await session.execute(select(Conversation))).scalar_one()
+        assert conversation.metadata_json["reminder_delivery_enabled"] is True
     assert "reminders are off" in await coordinator.intake_reply(
         envelope.model_copy(update={"text": "STOP"})
     )
@@ -1409,3 +1424,81 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
     )
     assert [item.external_id for item in items] == ["DL681", "DL1492"]
     assert len(conversations) == 1
+
+
+@pytest.mark.asyncio
+async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -> None:
+    factory = create_session_factory(engine)
+    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("flight-alerts", "Flight alerts")
+        user = await repo.create_user(tenant.id, display_name="Traveler")
+        identity = await repo.create_channel_identity(
+            tenant.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15555550123",
+            user_id=user.id,
+        )
+        await repo.create_conversation(
+            tenant.id,
+            owner_user_id=user.id,
+            channel_identity_id=identity.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_thread_id="+15555550123",
+            metadata={"reminder_delivery_enabled": True},
+        )
+        subscription = await repo.create_monitoring_subscription(
+            tenant.id,
+            provider="aerodatabox",
+            subject="UA218#2026-09-02",
+            user_id=user.id,
+        )
+        await repo.record_monitoring_observation(
+            tenant.id,
+            subscription_id=subscription.id,
+            status="scheduled",
+            source="aerodatabox",
+            payload={"status": "scheduled", "delay_minutes": 0},
+            fingerprint="before",
+            observed_at=now,
+        )
+        await session.commit()
+
+    current = FlightObservation(
+        flight_number="UA218",
+        observed_at=now,
+        status="delayed",
+        delay_minutes=45,
+        source="aerodatabox",
+    )
+    change = MonitorChange(
+        tenant_id=tenant.id,
+        subscription_id=subscription.id,
+        provider="aerodatabox",
+        subject=subscription.subject,
+        changed=True,
+        fingerprint="after",
+        observation=current,
+        status=current.status,
+        observed_at=now,
+        previous_payload={"status": "scheduled", "delay_minutes": 0},
+    )
+    notifier = FlightAlertNotifier(factory)
+    assert await notifier.notify(change) is True
+    assert await notifier.notify(change) is False
+
+    async with factory() as session:
+        deliveries = list(await session.scalars(select(OutboundDelivery)))
+        observations = list(await session.scalars(select(MonitoringObservation)))
+        audits = list(
+            await session.scalars(
+                select(AuditLog).where(AuditLog.event_type == "agent.flight_alert_queued")
+            )
+        )
+    assert len(deliveries) == 1
+    assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
+    assert len(observations) == 1
+    assert len(audits) == 1
