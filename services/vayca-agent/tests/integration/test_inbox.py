@@ -201,8 +201,8 @@ async def test_trip_list_query_replies_without_nested_inbox_lock(engine):  # noq
     async with factory() as session:
         repo = Repository(session)
         await repo.create_trip(
-            tenant.id,
-            owner_user_id=owner.id,
+            tenant,
+            owner_user_id=owner,
             name="Seattle",
             destination="SEA",
             starts_on=datetime(2026, 9, 10).date(),
