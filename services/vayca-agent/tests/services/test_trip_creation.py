@@ -5,6 +5,7 @@ from vayca_agent.services.trip_creation import (
     date_question,
     is_trip_creation_request,
     parse_trip_request,
+    trip_creation_question,
 )
 from vayca_agent.services.trip_intake import destination_timezone, trip_query_clues
 
@@ -35,6 +36,7 @@ def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:
 
     assert request is not None and request.needs_dates
     assert "October 2026" in date_question(request)
+    assert "Paris sounds good" in trip_creation_question(request)
     completed = parse_trip_request(
         "October 10-15",
         reference_date=date(2026, 9, 7),
@@ -42,6 +44,25 @@ def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:
     )
     assert completed is not None
     assert (completed.starts_on, completed.ends_on) == (date(2026, 10, 10), date(2026, 10, 15))
+
+
+def test_pending_creation_collects_destination_before_dates() -> None:
+    request = parse_trip_request(
+        "I want to plan a trip",
+        reference_date=date(2026, 9, 7),
+    )
+
+    assert request is not None and not request.destination
+    assert "city or region" in trip_creation_question(request)
+    destination = parse_trip_request(
+        "Paris",
+        reference_date=date(2026, 9, 7),
+        pending={"awaiting": "destination"},
+    )
+    assert destination is not None
+    assert destination.destination == "Paris"
+    assert destination.needs_dates
+    assert "What start and end dates" in trip_creation_question(destination)
 
 
 def test_destination_matching_covers_created_trips_and_flight_trips() -> None:

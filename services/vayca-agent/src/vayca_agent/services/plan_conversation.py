@@ -11,7 +11,12 @@ from pydantic import BaseModel, Field
 
 from .outbox import queue_reply
 from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
-from .trip_creation import TripCreation, date_question, is_trip_creation_request, parse_trip_request
+from .trip_creation import (
+    TripCreation,
+    is_trip_creation_request,
+    parse_trip_request,
+    trip_creation_question,
+)
 
 
 class DraftPlan(BaseModel):
@@ -136,13 +141,7 @@ def _trip_creation_text(trip) -> str:
 
 
 async def _create_trip_reply(coordinator, envelope, request: TripCreation, source_message_id: str):
-    if not request.destination:
-        return await _queue_trip_creation_question(
-            coordinator,
-            envelope,
-            "Where should this trip go? Try “plan a trip to Paris in October.”",
-        )
-    if request.needs_dates:
+    if not request.destination or request.needs_dates:
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,
@@ -160,11 +159,17 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                     "month": request.month,
                     "year": request.year,
                     "timezone": request.timezone,
+                    "awaiting": "destination" if not request.destination else "dates",
                     "source_message_id": source_message_id,
                     "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
                 },
             }
-            return await queue_reply(coordinator, uow.repository, envelope, date_question(request))
+            return await queue_reply(
+                coordinator,
+                uow.repository,
+                envelope,
+                trip_creation_question(request),
+            )
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
         conversation = await repo.find_conversation_by_thread(
@@ -197,20 +202,6 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             "recommendation_question": None,
         }
         return await queue_reply(coordinator, repo, envelope, _trip_creation_text(trip))
-
-
-async def _queue_trip_creation_question(coordinator, envelope, question: str):
-    async with coordinator._unit_of_work() as uow:
-        conversation = await uow.repository.find_conversation_by_thread(
-            envelope.tenant_id,
-            owner_user_id=envelope.user_id,
-            provider=envelope.provider,
-            channel=envelope.channel,
-            external_thread_id=envelope.external_thread_id,
-        )
-        if conversation is None or conversation.owner_user_id != envelope.user_id:
-            return None
-        return await queue_reply(coordinator, uow.repository, envelope, question)
 
 
 async def editor_reply(coordinator, repo, envelope, view):
@@ -388,10 +379,16 @@ async def plan_reply(coordinator, envelope):
     )
     if creation is not None and (is_trip_creation_request(text) or pending_creation):
         if not creation.destination:
-            return await _queue_trip_creation_question(
+            return await _create_trip_reply(
                 coordinator,
                 envelope,
-                "Where should this trip go? Try “plan a trip to Paris in October.”",
+                creation,
+                str(
+                    pending_creation.get("source_message_id")
+                    if isinstance(pending_creation, dict)
+                    and pending_creation.get("source_message_id")
+                    else envelope.envelope_id
+                ),
             )
         return await _create_trip_reply(
             coordinator,

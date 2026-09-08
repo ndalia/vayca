@@ -84,6 +84,17 @@ def _destination(text: str) -> str | None:
     return value[:100] or None
 
 
+def _pending_destination(text: str, pending: dict[str, object]) -> str | None:
+    if pending.get("awaiting") != "destination":
+        return None
+    value = re.sub(r"[.!?]+$", "", text).strip(" ,")
+    if not value or len(value) > 100:
+        return None
+    if re.search(r"\d|\b(?:dates?|when|month|year|not sure|don't know)\b", value, re.I):
+        return None
+    return re.sub(r"\s+", " ", value)
+
+
 def _parse_iso_dates(text: str) -> tuple[date, date] | None:
     values = []
     for value in re.findall(r"\b\d{4}-\d{2}-\d{2}\b", text):
@@ -177,7 +188,12 @@ def parse_trip_request(
     """Parse a trip request; missing dates remain explicit instead of guessed."""
 
     pending = pending or {}
-    destination = str(pending.get("destination") or _destination(text) or "").strip()
+    destination = str(
+        pending.get("destination")
+        or _destination(text)
+        or _pending_destination(text, pending)
+        or ""
+    ).strip()
     if not destination and not is_trip_creation_request(text):
         return None
     pending_month = int(pending["month"]) if pending.get("month") else None
@@ -207,10 +223,30 @@ def parse_trip_request(
     )
 
 
-def date_question(request: TripCreation) -> str:
+def trip_creation_question(request: TripCreation) -> str:
+    if not request.destination:
+        if request.month and request.year:
+            return (
+                "I can set that up. What city or region should this trip be in? "
+                f"I’ll keep {month_name[request.month]} {request.year} in mind."
+            )
+        return (
+            "I can set that up. Where are you going? Reply with a city or region "
+            "and I’ll ask for the dates next."
+        )
     if request.month and request.year:
         return (
-            f"What dates in {month_name[request.month]} {request.year} should I use? "
+            f"{request.destination} sounds good. What exact dates in "
+            f"{month_name[request.month]} {request.year} should I use? "
             "For example, Oct 10–15."
         )
-    return "What start and end dates should I use? For example, October 10–15, 2026."
+    return (
+        f"I have {request.destination} as the destination. What start and end dates "
+        "should I use? For example, October 10–15, 2026."
+    )
+
+
+def date_question(request: TripCreation) -> str:
+    """Backward-compatible date prompt for callers outside the conversation flow."""
+
+    return trip_creation_question(request)
