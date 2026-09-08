@@ -334,11 +334,7 @@ def _preferences(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | Non
 def _tool_failures(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | None:
     if case.expected.get("no_tool_failures") is not True:
         return None
-    failures = [
-        error
-        for error in observed.get("tool_errors", [])
-        if error
-    ]
+    failures = [error for error in observed.get("tool_errors", []) if error]
     return _check(
         "tool_failures",
         not failures,
@@ -419,9 +415,7 @@ def mine_failures(records: list[Mapping[str, Any]]) -> dict[str, Any]:
         issue
         for record in records
         for issue in (
-            record.get("issues", [])
-            if isinstance(record.get("issues", []), list)
-            else []
+            record.get("issues", []) if isinstance(record.get("issues", []), list) else []
         )
         if isinstance(issue, Mapping)
     ]
@@ -443,9 +437,7 @@ def aggregate_reports(reports: list[EvalReport]) -> dict[str, Any]:
         "cases": len(reports),
         "passed": sum(report.passed for report in reports),
         "failed": sum(not report.passed for report in reports),
-        "average_score": round(
-            sum(report.overall_score for report in reports) / len(reports), 4
-        )
+        "average_score": round(sum(report.overall_score for report in reports) / len(reports), 4)
         if reports
         else 0.0,
         "failures": mine_failures([report.as_dict() for report in reports]),

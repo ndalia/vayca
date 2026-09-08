@@ -625,9 +625,7 @@ def create_app(
         if not _secret_value(active.settings.internal_api_key):
             raise HTTPException(status_code=503, detail="operator API key is not configured")
         scope = await _authorize(request, active)
-        result = await _call(
-            active, "get_agent_run", scope.tenant_id, scope.user_id, run_id
-        )
+        result = await _call(active, "get_agent_run", scope.tenant_id, scope.user_id, run_id)
         if result is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="run not found")
         return _response(result)

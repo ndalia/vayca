@@ -185,18 +185,14 @@ class ExperienceStore:
                     success=error is None and not response.error,
                     retry_count=int(response.retry_count),
                     escalation_reason=(
-                        response.escalation_reasons[-1]
-                        if response.escalation_reasons
-                        else None
+                        response.escalation_reasons[-1] if response.escalation_reasons else None
                     ),
                     provider_request_id=response.provider_request_id,
                     error_code=response.error or _error_text(error),
                     metadata_json={
                         "routing": _json_safe(decision.as_dict()),
                         "tool_calls": _json_safe(getattr(response, "tool_calls", [])),
-                        "provider_metadata": _json_safe(
-                            getattr(response, "provider_metadata", {})
-                        ),
+                        "provider_metadata": _json_safe(getattr(response, "provider_metadata", {})),
                         "prompt_version": metadata.get("prompt_version", "prompt-v1"),
                         "policy_version": metadata.get("policy_version", "policy-v1"),
                     },
@@ -295,26 +291,38 @@ class ExperienceStore:
             if run is None:
                 return None
             steps = (
-                await uow.session.execute(
-                    select(AgentStep)
-                    .where(AgentStep.tenant_id == tenant_id, AgentStep.run_id == run_id)
-                    .order_by(AgentStep.sequence)
+                (
+                    await uow.session.execute(
+                        select(AgentStep)
+                        .where(AgentStep.tenant_id == tenant_id, AgentStep.run_id == run_id)
+                        .order_by(AgentStep.sequence)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             calls = (
-                await uow.session.execute(
-                    select(ModelCall)
-                    .where(ModelCall.tenant_id == tenant_id, ModelCall.run_id == run_id)
-                    .order_by(ModelCall.created_at)
+                (
+                    await uow.session.execute(
+                        select(ModelCall)
+                        .where(ModelCall.tenant_id == tenant_id, ModelCall.run_id == run_id)
+                        .order_by(ModelCall.created_at)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             feedback = (
-                await uow.session.execute(
-                    select(UserFeedback)
-                    .where(UserFeedback.tenant_id == tenant_id, UserFeedback.run_id == run_id)
-                    .order_by(UserFeedback.created_at)
+                (
+                    await uow.session.execute(
+                        select(UserFeedback)
+                        .where(UserFeedback.tenant_id == tenant_id, UserFeedback.run_id == run_id)
+                        .order_by(UserFeedback.created_at)
+                    )
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             return {
                 "run": _run_projection(run),
                 "steps": [_step_projection(step) for step in steps],
@@ -325,18 +333,22 @@ class ExperienceStore:
     async def metrics(self, tenant_id: UUID, user_id: UUID, limit: int = 1000) -> dict[str, Any]:
         async with self._unit_of_work_factory() as uow:
             rows = (
-                await uow.session.execute(
-                    select(ModelCall)
-                    .join(
-                        AgentRun,
-                        (AgentRun.tenant_id == ModelCall.tenant_id)
-                        & (AgentRun.id == ModelCall.run_id),
+                (
+                    await uow.session.execute(
+                        select(ModelCall)
+                        .join(
+                            AgentRun,
+                            (AgentRun.tenant_id == ModelCall.tenant_id)
+                            & (AgentRun.id == ModelCall.run_id),
+                        )
+                        .where(ModelCall.tenant_id == tenant_id, AgentRun.user_id == user_id)
+                        .order_by(ModelCall.created_at.desc())
+                        .limit(limit)
                     )
-                    .where(ModelCall.tenant_id == tenant_id, AgentRun.user_id == user_id)
-                    .order_by(ModelCall.created_at.desc())
-                    .limit(limit)
                 )
-            ).scalars().all()
+                .scalars()
+                .all()
+            )
             runs = list(
                 await uow.session.scalars(
                     select(AgentRun)
@@ -551,6 +563,6 @@ def trajectory_example(run: Mapping[str, Any]) -> dict[str, Any] | None:
 def jsonl(rows: list[Mapping[str, Any]]) -> str:
     """Portable local export; callers decide which redacted rows to include."""
 
-    return "\n".join(
-        json.dumps(_json_safe(row), sort_keys=True) for row in rows
-    ) + ("\n" if rows else "")
+    return "\n".join(json.dumps(_json_safe(row), sort_keys=True) for row in rows) + (
+        "\n" if rows else ""
+    )

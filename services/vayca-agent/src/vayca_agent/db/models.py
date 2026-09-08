@@ -873,9 +873,7 @@ class AgentRun(UUIDMixin, TenantMixin, Base):
     training_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     training_exclusion_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     contains_pii: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    redaction_status: Mapped[str] = mapped_column(
-        String(32), default="unredacted", nullable=False
-    )
+    redaction_status: Mapped[str] = mapped_column(String(32), default="unredacted", nullable=False)
     consent_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
 
@@ -905,9 +903,7 @@ class AgentStep(UUIDMixin, TenantMixin, Base):
     training_eligible: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     training_exclusion_reason: Mapped[str | None] = mapped_column(String(300), nullable=True)
     contains_pii: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
-    redaction_status: Mapped[str] = mapped_column(
-        String(32), default="unredacted", nullable=False
-    )
+    redaction_status: Mapped[str] = mapped_column(String(32), default="unredacted", nullable=False)
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
 
 

@@ -150,9 +150,7 @@ def _parse_month_dates(
     )
     if pending_range and pending_month:
         year = int(
-            pending_range.group(3)
-            or pending_year
-            or _year_for_month(pending_month, reference_date)
+            pending_range.group(3) or pending_year or _year_for_month(pending_month, reference_date)
         )
         try:
             return date(year, pending_month, int(pending_range.group(1))), date(
@@ -169,9 +167,7 @@ def _parse_month_dates(
     )
     if single:
         month = _month_number(single.group("month"))
-        year = int(
-            single.group("year") or pending_year or _year_for_month(month, reference_date)
-        )
+        year = int(single.group("year") or pending_year or _year_for_month(month, reference_date))
         try:
             value = date(year, month, int(single.group("day")))
         except ValueError:

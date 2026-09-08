@@ -1980,8 +1980,7 @@ class ApplicationCoordinator:
                         .where(
                             AgentRun.tenant_id == envelope.tenant_id,
                             AgentRun.user_id == envelope.user_id,
-                            AgentRun.created_at
-                            > datetime.now(UTC) - timedelta(hours=24),
+                            AgentRun.created_at > datetime.now(UTC) - timedelta(hours=24),
                         )
                         .order_by(AgentRun.created_at.desc())
                         .limit(1)

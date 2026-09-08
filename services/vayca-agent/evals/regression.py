@@ -80,9 +80,9 @@ class RegressionCase:
 def jsonl(cases: list[RegressionCase]) -> str:
     """Serialize regression cases for a checked-in local dataset."""
 
-    return "\n".join(
-        json.dumps(case.as_dict(), sort_keys=True, default=str) for case in cases
-    ) + ("\n" if cases else "")
+    return "\n".join(json.dumps(case.as_dict(), sort_keys=True, default=str) for case in cases) + (
+        "\n" if cases else ""
+    )
 
 
 def load_jsonl(value: str) -> list[RegressionCase]:

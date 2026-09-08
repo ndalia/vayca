@@ -277,9 +277,7 @@ class ReservationExtractor:
         *,
         model_metadata: Mapping[str, Any] | None = None,
     ) -> ReservationExtraction:
-        document = await self.extract_document(
-            attachment, content, model_metadata=model_metadata
-        )
+        document = await self.extract_document(attachment, content, model_metadata=model_metadata)
         return document.reservations[0] if document.reservations else ReservationExtraction()
 
     async def extract_document(
@@ -438,8 +436,7 @@ class ReservationExtractor:
                 "Use null for uncertain fields. A year may be inferred from the received time only "
                 "when a visible relative countdown or a weekday/month/day combination makes it "
                 "unambiguous; otherwise leave dates and timestamps null. Include timezone offsets "
-                "and never fabricate people, confirmation details, or relationships."
-                + reference
+                "and never fabricate people, confirmation details, or relationships." + reference
             )
             human: str | list[dict[str, Any]] = evidence.text
             if evidence.content_type.startswith("image/") and evidence.content:
@@ -448,10 +445,7 @@ class ReservationExtractor:
                 human = [
                     {
                         "type": "text",
-                        "text": (
-                            "OCR transcript (layout may be lossy):\n"
-                            f"{evidence.text}"
-                        ),
+                        "text": (f"OCR transcript (layout may be lossy):\n{evidence.text}"),
                     },
                     {
                         "type": "image_url",
@@ -466,15 +460,11 @@ class ReservationExtractor:
                     latency_requirement_ms=30_000,
                     metadata={
                         **dict(model_metadata or {}),
-                        "prompt_version": (model_metadata or {}).get(
-                            "prompt_version", "prompt-v1"
-                        ),
-                        "policy_version": (model_metadata or {}).get(
-                            "policy_version", "policy-v1"
-                        ),
+                        "prompt_version": (model_metadata or {}).get("prompt_version", "prompt-v1"),
+                        "policy_version": (model_metadata or {}).get("policy_version", "policy-v1"),
                         "reference_datetime": (
                             reference_datetime.isoformat() if reference_datetime else None
-                        )
+                        ),
                     },
                 ),
                 verify=lambda result: isinstance(

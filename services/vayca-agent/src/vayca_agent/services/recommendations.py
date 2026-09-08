@@ -186,7 +186,6 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
             )
             router = ModelRouter({ModelTier.BALANCED: provider})
         if router is not None and provider is not None:
-
             result = await router.generate_structured(
                 ModelRequest(
                     messages=messages,

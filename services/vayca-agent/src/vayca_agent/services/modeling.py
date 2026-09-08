@@ -142,8 +142,10 @@ def _usage(source: Any) -> tuple[int, int, int]:
     if isinstance(value, Mapping):
         get = value.get
     else:
+
         def get(key, default=0):
             return getattr(value, key, default)
+
     input_tokens = get("input_tokens", get("prompt_tokens", 0))
     output_tokens = get("output_tokens", get("completion_tokens", 0))
     cached = get("cached_tokens", 0)
@@ -206,9 +208,7 @@ class LangChainProvider:
             provider_request_id=(getattr(result, "response_metadata", {}) or {}).get("id"),
         )
 
-    async def generate_structured(
-        self, request: ModelRequest, *, tier: ModelTier
-    ) -> ModelResponse:
+    async def generate_structured(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
         if request.response_schema is None:
             raise ValueError("structured model requests require response_schema")
         runner = self.model.with_structured_output(request.response_schema, include_raw=True)
@@ -300,9 +300,7 @@ class OpenAIProvider:
             provider_request_id=getattr(result, "id", None),
         )
 
-    async def generate_structured(
-        self, request: ModelRequest, *, tier: ModelTier
-    ) -> ModelResponse:
+    async def generate_structured(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
         if request.response_schema is None:
             raise ValueError("structured model requests require response_schema")
         started = monotonic()
@@ -528,15 +526,23 @@ class ModelRouter:
             + ambiguity * 0.2
             + (0.25 if recovery else 0),
         )
-        if task in {
-            ModelTask.DISRUPTION_REPLANNING,
-            ModelTask.GROUP_COORDINATION,
-        } or recovery:
+        if (
+            task
+            in {
+                ModelTask.DISRUPTION_REPLANNING,
+                ModelTask.GROUP_COORDINATION,
+            }
+            or recovery
+        ):
             tier = ModelTier.REASONING
-        elif task in {
-            ModelTask.ITINERARY_PLANNING,
-            ModelTask.RECOMMENDATION_RESEARCH,
-        } or score >= 0.45:
+        elif (
+            task
+            in {
+                ModelTask.ITINERARY_PLANNING,
+                ModelTask.RECOMMENDATION_RESEARCH,
+            }
+            or score >= 0.45
+        ):
             tier = ModelTier.BALANCED
         else:
             tier = ModelTier.FAST
@@ -614,9 +620,7 @@ class ModelRouter:
                 )
                 timeout = request.latency_requirement_ms
                 response = (
-                    await asyncio.wait_for(call, timeout=timeout / 1000)
-                    if timeout
-                    else await call
+                    await asyncio.wait_for(call, timeout=timeout / 1000) if timeout else await call
                 )
                 normalize = getattr(provider, "normalize_response", None)
                 if normalize is not None:

@@ -168,9 +168,7 @@ async def test_agent_trace_routes_are_operator_scoped(coordinator, settings):
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
-        assert (
-            await client.get(f"/v1/agent-runs/{run_id}", headers=headers())
-        ).status_code == 401
+        assert (await client.get(f"/v1/agent-runs/{run_id}", headers=headers())).status_code == 401
         trace = await client.get(
             f"/v1/agent-runs/{run_id}", headers=headers(internal_key="internal-secret")
         )
