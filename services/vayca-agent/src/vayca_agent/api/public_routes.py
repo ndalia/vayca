@@ -1,0 +1,23 @@
+"""The public Cloud Run surface; tenant-scoped private APIs stay inaccessible."""
+
+import re
+
+
+def allowed(method: str, path: str) -> bool:
+    if path == "/webhooks/whatsapp":
+        return method in {"GET", "POST"}
+    if method == "GET":
+        return path in {
+            "/health",
+            "/itinerary",
+            "/itinerary/assets/editor.js",
+            "/itinerary/assets/style.css",
+            "/itinerary/api",
+        }
+    if method == "POST":
+        return path in {"/itinerary/api/items", "/itinerary/api/recommendations"}
+    return method == "PUT" and bool(
+        re.fullmatch(
+            r"/itinerary/api/items/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path
+        )
+    )

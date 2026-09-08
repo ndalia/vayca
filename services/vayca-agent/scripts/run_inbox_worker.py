@@ -1,14 +1,11 @@
 """Process one tenant's durable inbox and replies; can invoke providers and send messages."""
 
 import argparse
-import asyncio
 from uuid import UUID
 
 from vayca_agent.config import get_settings
-from vayca_agent.logging import get_logger, log_request, run_process
-from vayca_agent.services.inbox import drain_once
-from vayca_agent.services.outbox import drain_once as drain_replies
-from vayca_agent.services.readiness import record_poll
+from vayca_agent.logging import run_process
+from vayca_agent.services.worker import poll
 
 
 async def run(tenant_id: UUID, once: bool):
@@ -16,25 +13,7 @@ async def run(tenant_id: UUID, once: bool):
 
     container = await _default_container(get_settings())
     try:
-        while True:
-            counts = await drain_once(container.coordinator, tenant_id)
-            await record_poll(container.session_factory, tenant_id, "inbox")
-            replies = await drain_replies(
-                container.session_factory, container.channel_registry, tenant_id
-            )
-            await record_poll(container.session_factory, tenant_id, "delivery")
-            for role, outcomes in (("inbox", counts), ("delivery", replies)):
-                if outcomes:
-                    log_request(
-                        get_logger(),
-                        "worker_poll",
-                        tenant_id=tenant_id,
-                        role=role,
-                        outcomes=outcomes,
-                    )
-            if once:
-                return
-            await asyncio.sleep(2)
+        await poll(container, tenant_id, once=once)
     finally:
         await container.aclose()
 

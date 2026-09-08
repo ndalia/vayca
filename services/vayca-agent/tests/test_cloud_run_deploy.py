@@ -1,0 +1,49 @@
+"""Deployment ordering checks using a fake gcloud, never real cloud mutations."""
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[3]
+PROJECT = "project-d7d262e6-00ab-4204-b27"
+
+
+@pytest.mark.parametrize("initial,failed", [(False, False), (True, False), (False, True)])
+def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, initial, failed):
+    executable = tmp_path / "gcloud"
+    executable.write_text(
+        f"#!{sys.executable}\n"
+        "import json,os,sys\n"
+        "with open(os.environ['COMMAND_LOG'],'a') as f: f.write(json.dumps(sys.argv[1:])+'\\n')\n"
+        "if sys.argv[1:4]==['run','jobs','execute'] and os.environ['FAIL']=='1': sys.exit(42)\n"
+    )
+    executable.chmod(0o700)
+    log = tmp_path / "commands.jsonl"
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "PROJECT_ID": PROJECT,
+        "IMAGE": f"us-west1-docker.pkg.dev/{PROJECT}/vayca/agent@sha256:" + "a" * 64,
+        "INITIAL_DEPLOY": str(int(initial)),
+        "FAIL": str(int(failed)),
+        "COMMAND_LOG": str(log),
+    }
+    result = subprocess.run(["sh", str(ROOT / "infra/cloud-run/deploy.sh")], env=env)
+    commands = [json.loads(line) for line in log.read_text().splitlines()]
+    assert result.returncode == (42 if failed else 0)
+    assert commands[0][:3] == ["run", "jobs", "deploy"]
+    assert commands[1][:3] == ["run", "jobs", "execute"]
+    if failed:
+        assert len(commands) == 2
+    else:
+        deploy = commands[2]
+        assert deploy[:2] == ["run", "deploy"]
+        assert ("--no-traffic" in deploy) is not initial
+        assert ("--no-allow-unauthenticated" in deploy) is initial
+        assert "--no-cpu-throttling" in deploy
+        assert "--max=1" in deploy
+        assert all("run_migrations.py" not in argument for argument in deploy)

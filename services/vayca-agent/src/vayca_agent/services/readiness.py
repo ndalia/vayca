@@ -96,7 +96,10 @@ async def check_readiness(container):
     async def storage():
         try:
             async with asyncio.timeout(2):
-                await asyncio.to_thread(_storage_probe, container.settings.local_storage_path)
+                if getattr(container.settings, "storage_provider", "local") == "gcs":
+                    await asyncio.to_thread(container.coordinator.attachment_service.storage.probe)
+                else:
+                    await asyncio.to_thread(_storage_probe, container.settings.local_storage_path)
             checks["storage"] = "ok"
         except Exception:
             pass

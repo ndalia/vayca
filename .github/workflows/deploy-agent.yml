@@ -1,0 +1,72 @@
+name: Deploy VAYCA agent
+
+on:
+  workflow_run:
+    workflows: [VAYCA CI]
+    types: [completed]
+    branches: [master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vayca-cloud-run
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: >-
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.event == 'push' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      PROJECT_ID: project-d7d262e6-00ab-4204-b27
+      REGION: us-west1
+      SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }}
+      - uses: google-github-actions/auth@v3
+        with:
+          project_id: project-d7d262e6-00ab-4204-b27
+          workload_identity_provider: projects/1040240521852/locations/global/workloadIdentityPools/vayca-github/providers/github
+          service_account: vayca-deploy@project-d7d262e6-00ab-4204-b27.iam.gserviceaccount.com
+      - uses: google-github-actions/setup-gcloud@v3
+      - name: Build tested source
+        run: |
+          BUILD_ID=$(gcloud builds submit services/vayca-agent --project="$PROJECT_ID" --region="$REGION" \
+            --config=services/vayca-agent/cloudbuild.yaml \
+            --substitutions="_IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/vayca/agent:$SOURCE_SHA" \
+            --service-account="projects/$PROJECT_ID/serviceAccounts/vayca-build@$PROJECT_ID.iam.gserviceaccount.com" \
+            --gcs-source-staging-dir=gs://vayca-build-1040240521852/source --async --quiet --format='value(id)')
+          for attempt in $(seq 1 120); do
+            BUILD_STATUS=$(gcloud builds describe "$BUILD_ID" --project="$PROJECT_ID" --region="$REGION" --format='value(status)')
+            case "$BUILD_STATUS" in
+              SUCCESS) break ;;
+              QUEUED|WORKING|PENDING) sleep 10 ;;
+              *) echo "Build failed: $BUILD_STATUS" >&2; exit 1 ;;
+            esac
+          done
+          test "$BUILD_STATUS" = SUCCESS
+          DIGEST=$(gcloud artifacts docker images describe "$REGION-docker.pkg.dev/$PROJECT_ID/vayca/agent:$SOURCE_SHA" \
+            --project="$PROJECT_ID" --format='value(image_summary.digest)')
+          echo "IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/vayca/agent@$DIGEST" >> "$GITHUB_ENV"
+      - name: Check schema and deploy candidate
+        run: sh infra/cloud-run/deploy.sh
+      - name: Verify public boundary and promote
+        run: |
+          CANDIDATE_URL=$(gcloud run services describe vayca-agent --project="$PROJECT_ID" --region="$REGION" \
+            --format=json | python -c 'import json,sys; print(next(t["url"] for t in json.load(sys.stdin)["status"]["traffic"] if t.get("tag")=="candidate"))')
+          test -n "$CANDIDATE_URL"
+          curl --fail --silent --show-error "$CANDIDATE_URL/health"
+          curl --fail --silent --show-error "$CANDIDATE_URL/itinerary" --output /dev/null
+          for path in /docs /openapi.json /ready /v1/trips; do
+            test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$CANDIDATE_URL$path")" = 404
+          done
+          gcloud run services update-traffic vayca-agent --project="$PROJECT_ID" --region="$REGION" --to-tags=candidate=100 --quiet

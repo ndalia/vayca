@@ -1,0 +1,54 @@
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
+import httpx
+import pytest
+
+from vayca_agent.main import create_app
+
+
+@pytest.mark.asyncio
+async def test_public_boundary_and_embedded_worker_lifecycle(monkeypatch):
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def poll(container, tenant):
+        assert tenant == settings.whatsapp_tenant_id
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr("vayca_agent.services.worker.poll", poll)
+    settings = SimpleNamespace(
+        public_channel_only=True, embedded_inbox_worker=True, whatsapp_tenant_id=uuid4()
+    )
+    app = create_app(settings=settings, coordinator=object())
+    async with app.router.lifespan_context(app):
+        await asyncio.wait_for(started.wait(), 1)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (await client.get("/health")).status_code == 200
+            for path in ("/docs", "/openapi.json", "/ready", "/v1/trips", "/itinerary/api/admin"):
+                assert (await client.get(path)).status_code == 404
+            assert (await client.get("/itinerary")).status_code == 200
+    assert stopped.is_set()
+
+
+@pytest.mark.asyncio
+async def test_stopped_worker_fails_liveness(monkeypatch):
+    monkeypatch.setattr("vayca_agent.services.worker.poll", AsyncMock())
+    app = create_app(
+        settings=SimpleNamespace(embedded_inbox_worker=True, whatsapp_tenant_id=uuid4()),
+        coordinator=object(),
+    )
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0)
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test"
+        ) as client:
+            assert (await client.get("/health")).status_code == 503

@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import inspect
 import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime
 from enum import Enum
 from typing import Any, NoReturn
@@ -382,7 +383,7 @@ async def _default_container(settings: Any) -> AppContainer:
     try:
         checkpointer = await checkpoint_context.__aenter__()
         setup = getattr(checkpointer, "setup", None)
-        if setup is not None:
+        if setup is not None and getattr(settings, "checkpoint_auto_setup", True):
             await _maybe_await(setup())
         runtime = factory(
             settings=settings,
@@ -448,18 +449,33 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         configure_logging(str(getattr(settings, "log_level", "INFO")))
+        embedded = getattr(settings, "embedded_inbox_worker", False)
+        if embedded and not getattr(settings, "whatsapp_tenant_id", None):
+            raise ValueError("WHATSAPP_TENANT_ID is required for the embedded worker")
         owns_container = injected is None
         active = injected or await _default_container(settings)
         app.state.container = active
         log_request(
             logger, "agent_runtime_started", environment=getattr(settings, "app_env", "development")
         )
+        worker = None
+        if embedded:
+            from vayca_agent.services.worker import poll
+
+            worker = asyncio.create_task(poll(active, settings.whatsapp_tenant_id))
+        app.state.inbox_worker = worker
         try:
             yield
         finally:
-            if owns_container:
-                await active.aclose()
-            log_request(logger, "agent_runtime_stopped")
+            try:
+                if worker is not None:
+                    worker.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await worker
+            finally:
+                if owns_container:
+                    await active.aclose()
+                log_request(logger, "agent_runtime_stopped")
 
     app = FastAPI(
         title=str(getattr(settings, "app_name", "vayca-agent")),
@@ -476,6 +492,12 @@ def create_app(
         started = time.perf_counter()
         status_code = 500
         try:
+            if getattr(settings, "public_channel_only", False):
+                from vayca_agent.api.public_routes import allowed
+
+                if not allowed(request.method, request.url.path):
+                    status_code = 404
+                    return JSONResponse({"detail": "Not Found"}, status_code=404)
             response = await call_next(request)
             status_code = response.status_code
             response.headers["x-request-id"] = request_id
@@ -492,6 +514,9 @@ def create_app(
 
     @app.get("/health", tags=["system"])
     async def health() -> Mapping[str, str]:
+        worker = getattr(app.state, "inbox_worker", None)
+        if worker is not None and worker.done():
+            raise HTTPException(status_code=503, detail="message worker stopped")
         return {
             "status": "ok",
             "service": str(getattr(settings, "app_name", "vayca-agent")),

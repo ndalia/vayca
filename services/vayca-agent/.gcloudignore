@@ -1,0 +1,14 @@
+# Only these source files may leave the workstation for Cloud Build.
+**
+!Dockerfile
+!.dockerignore
+!pyproject.toml
+!uv.lock
+!alembic.ini
+!cloudbuild.yaml
+!src/**
+!scripts/**
+!migrations/**
+!docker/**
+**/__pycache__/**
+**/*.pyc

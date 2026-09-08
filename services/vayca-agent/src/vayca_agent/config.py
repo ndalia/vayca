@@ -82,8 +82,13 @@ class Settings(BaseSettings):
     weatherapi_api_key: SecretStr | None = Field(default=None)
     weather_provider: WeatherProviderName = "open-meteo"
     search_provider: SearchProviderName = "fake"
-    storage_provider: Literal["local"] = "local"
+    storage_provider: Literal["local", "gcs"] = "local"
+    gcs_bucket: str | None = None
     local_storage_path: str = "./var/storage"
+    # Cloud Run keeps this process allocated CPU outside HTTP requests.
+    embedded_inbox_worker: bool = False
+    public_channel_only: bool = False
+    checkpoint_auto_setup: bool = True
 
     host: str = "0.0.0.0"
     port: int = Field(default=8000, ge=1, le=65535)

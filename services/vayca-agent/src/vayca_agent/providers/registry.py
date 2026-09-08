@@ -19,7 +19,7 @@ from .executor import SimulatedActionExecutor
 from .fake import FakeFlightProvider, FakeMapsProvider, FakeSearchProvider, FakeWeatherProvider
 from .flightaware import FlightAwareFlightProvider
 from .openmeteo import OpenMeteoWeatherProvider
-from .storage import LocalFilesystemStorage
+from .storage import GoogleCloudStorage, LocalFilesystemStorage
 from .weatherapi import WeatherAPIProvider
 
 Provider = Any
@@ -162,7 +162,10 @@ def build_provider_registry(
         registry.register("search", "fake", FakeSearchProvider())
         registry.register("maps", "fake", FakeMapsProvider())
         registry.register("executor", "simulated", SimulatedActionExecutor())
-    registry.register("storage", "local", LocalFilesystemStorage(root))
+    if getattr(settings, "storage_provider", "local") == "gcs":
+        registry.register("storage", "gcs", GoogleCloudStorage(settings.gcs_bucket))
+    else:
+        registry.register("storage", "local", LocalFilesystemStorage(root))
     for kind, configured in (
         ("weather", getattr(settings, "weather_provider", "fake")),
         ("search", getattr(settings, "search_provider", "fake")),

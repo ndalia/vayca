@@ -106,13 +106,16 @@ async def test_worker_records_only_completed_polls(monkeypatch, worker_name, fai
         aclose=AsyncMock(),
     )
     monkeypatch.setattr(worker, "get_settings", lambda: SimpleNamespace(database_url="dummy"))
-    monkeypatch.setattr(worker, "drain_once", drain)
-    monkeypatch.setattr(worker, "record_poll", record)
+    poll_module = worker
+    if worker_name == "inbox":
+        from vayca_agent.services import worker as poll_module
+    monkeypatch.setattr(poll_module, "drain_once", drain)
+    monkeypatch.setattr(poll_module, "record_poll", record)
     if worker_name == "inbox":
         monkeypatch.setattr(
             "vayca_agent.main._default_container", AsyncMock(return_value=container)
         )
-        monkeypatch.setattr(worker, "drain_replies", drain)
+        monkeypatch.setattr(poll_module, "drain_replies", drain)
     else:
         monkeypatch.setattr(worker, "validate_runtime_settings", lambda _: None)
         monkeypatch.setattr(worker, "create_engine", lambda _: engine)

@@ -19,5 +19,6 @@ terraform.tfstate*
 .gstack/
 
 /var/
+gha-creds-*.json
 *.ses
 .vercel/
