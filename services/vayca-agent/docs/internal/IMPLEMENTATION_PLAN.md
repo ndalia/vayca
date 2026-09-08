@@ -27,4 +27,3 @@ The Chicago fixture creates Neha, a flight, dinner, rental car, hotel, and depen
 - Local filesystem storage only; add Supabase Storage when attachment persistence is exercised with credentials.
 - No real flight provider; fake observations prove the monitoring and event boundary.
 - Webhooks acknowledge after durable idempotent acceptance; a production queue can own deferred processing when webhook volume warrants it.
-

@@ -18,4 +18,3 @@
 - Python `3.14.6`; project supports Python 3.12+
 - Docker `29.7.2`
 - Native Codex worker `luna_worker`: `gpt-5.6-luna`, reasoning `max`
-

@@ -45,4 +45,3 @@ Checkpoint state contains request, tenant/user/conversation/trip/event/message I
 - `POST /webhooks/resend`
 
 Private development endpoints require `X-Internal-API-Key` when configured. Future product auth maps authenticated tenant/user claims server-side.
-

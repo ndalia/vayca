@@ -7,13 +7,13 @@ for `WEATHERAPI_API_KEY`. The flight adapter uses the
 where the subscription dashboard provides `AERODATABOX_API_KEY` and the host
 is `aerodatabox.p.rapidapi.com`.
 
-| Capability | Default | V1 behavior |
-| --- | --- | --- |
-| Flight | `fake` | Returns explicitly configured observations such as UA218. Set `FLIGHT_PROVIDER=aerodatabox` with `AERODATABOX_API_KEY` (RapidAPI gateway) for live dated lookups, or use the existing AirLabs/FlightAware adapters. |
-| Weather | `open-meteo` | No-key global coordinate forecast adapter. Set `WEATHER_PROVIDER=weatherapi` with `WEATHERAPI_API_KEY` for human-readable locations; use `fake` for deterministic offline tests. |
-| Search/maps | `fake` | Bounded caller-supplied results/route estimates. |
-| Storage | `local` | Private filesystem objects with traversal checks. |
-| Action execution | `simulated` | Idempotent accepted result; no external write. |
+| Capability       | Default      | V1 behavior                                                                                                                                                                                                         |
+| ---------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Flight           | `fake`       | Returns explicitly configured observations such as UA218. Set `FLIGHT_PROVIDER=aerodatabox` with `AERODATABOX_API_KEY` (RapidAPI gateway) for live dated lookups, or use the existing AirLabs/FlightAware adapters. |
+| Weather          | `open-meteo` | No-key global coordinate forecast adapter. Set `WEATHER_PROVIDER=weatherapi` with `WEATHERAPI_API_KEY` for human-readable locations; use `fake` for deterministic offline tests.                                    |
+| Search/maps      | `fake`       | Bounded caller-supplied results/route estimates.                                                                                                                                                                    |
+| Storage          | `local`      | Private filesystem objects with traversal checks.                                                                                                                                                                   |
+| Action execution | `simulated`  | Idempotent accepted result; no external write.                                                                                                                                                                      |
 
 `VAYCA_*_MODEL` values are provider-prefixed LangChain model names for future
 planner/fast/extractor/research seams. The deterministic disruption path does

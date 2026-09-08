@@ -3,8 +3,12 @@
   "language": "en_US",
   "category": "UTILITY",
   "components": [
-    {"type": "HEADER", "format": "TEXT", "text": "Your flight is coming up"},
-    {"type": "BODY", "text": "Your requested Vayca reminder: flight {{1}} from {{2}} to {{3}} departs on {{4}} at {{5}} local time, in about 24 hours. Check your airline app for check-in availability and the latest flight information. Reply STOP to turn off reminders.", "example": {"body_text": [["AB123", "SEA", "SFO", "September 10", "5:51 PM"]]}},
-    {"type": "FOOTER", "text": "Vayca trip reminders"}
+    { "type": "HEADER", "format": "TEXT", "text": "Your flight is coming up" },
+    {
+      "type": "BODY",
+      "text": "Your requested Vayca reminder: flight {{1}} from {{2}} to {{3}} departs on {{4}} at {{5}} local time, in about 24 hours. Check your airline app for check-in availability and the latest flight information. Reply STOP to turn off reminders.",
+      "example": { "body_text": [["AB123", "SEA", "SFO", "September 10", "5:51 PM"]] }
+    },
+    { "type": "FOOTER", "text": "Vayca trip reminders" }
   ]
 }

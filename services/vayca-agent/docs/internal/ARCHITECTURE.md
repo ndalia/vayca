@@ -38,4 +38,3 @@ Obvious entrypoints route deterministically. The approval node creates no extern
 - Resend uses Svix headers and a configured webhook secret; `svix-id` is the delivery idempotency key.
 - V1 never books, cancels, charges, or claims a paid action succeeded. The executor is simulated.
 - No Temporal, Redis, Kafka, vector database, Kubernetes, Terraform, social UI, or new web product.
-
