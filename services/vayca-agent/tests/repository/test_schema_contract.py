@@ -102,10 +102,12 @@ def test_postgres_schema_uses_jsonb_and_checkpoint_dsn_is_plain_postgres() -> No
 
 def test_experience_store_preserves_tenant_scoped_trace_relationships() -> None:
     runs = Base.metadata.tables["agent_runs"]
+    steps = Base.metadata.tables["agent_steps"]
     calls = Base.metadata.tables["model_calls"]
     feedback = Base.metadata.tables["user_feedback"]
     assert runs.c.training_eligible.default.arg is False
     assert calls.c.estimated_cost.type.scale == 8
+    assert any(constraint.name == "uq_agent_steps_tenant_id_id" for constraint in steps.constraints)
     assert any(
         constraint.name == "fk_model_calls_run_tenant"
         for constraint in calls.foreign_key_constraints

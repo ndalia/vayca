@@ -883,6 +883,7 @@ class AgentStep(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "agent_steps"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_agent_steps_tenant_id_id"),
         UniqueConstraint("tenant_id", "run_id", "sequence", name="uq_agent_steps_sequence"),
         ForeignKeyConstraint(
             ["tenant_id", "run_id"],
