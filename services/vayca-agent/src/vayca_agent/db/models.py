@@ -1218,6 +1218,615 @@ class MonitoringObservation(UUIDMixin, TenantMixin, Base):
     source: Mapped[str] = mapped_column(String(100), nullable=False)
 
 
+class GraphEntityType(UUIDMixin, TenantMixin, Base):
+    """Tenant-scoped registry entry for a graph-addressable entity type."""
+
+    __tablename__ = "graph_entity_types"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "key", name="uq_graph_entity_types_key"),
+        Index("ix_graph_entity_types_active", "tenant_id", "active"),
+    )
+
+    key: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
+    property_schema: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    capabilities: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(50), default="v1", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class GraphEntity(UUIDMixin, TenantMixin, Base):
+    """Stable graph identity that points at a canonical domain record."""
+
+    __tablename__ = "graph_entities"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "entity_type_id",
+            "canonical_ref",
+            name="uq_graph_entities_canonical_ref",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "entity_type_id"],
+            ["graph_entity_types.tenant_id", "graph_entity_types.id"],
+            ondelete="RESTRICT",
+            name="fk_graph_entities_type_tenant",
+        ),
+        Index("ix_graph_entities_type", "tenant_id", "entity_type_id"),
+    )
+
+    entity_type_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    canonical_ref: Mapped[str] = mapped_column(String(300), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    properties_json: Mapped[dict[str, Any]] = mapped_column(
+        "properties", JSON_TYPE, default=dict, nullable=False
+    )
+    schema_version: Mapped[str] = mapped_column(String(50), default="v1", nullable=False)
+
+
+class GraphRelationshipType(UUIDMixin, TenantMixin, Base):
+    """Registry entry for directed or symmetric graph relationships."""
+
+    __tablename__ = "graph_relationship_types"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "key", name="uq_graph_relationship_types_key"),
+        Index("ix_graph_relationship_types_active", "tenant_id", "active"),
+    )
+
+    key: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
+    directionality: Mapped[str] = mapped_column(String(32), default="directed", nullable=False)
+    supports_dimension: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    supports_strength: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    supports_confidence: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    allowed_source_types: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    allowed_target_types: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    property_schema: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(50), default="v1", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class GraphDimension(UUIDMixin, TenantMixin, Base):
+    """Extensible category/taste dimension; new vocabulary needs no schema change."""
+
+    __tablename__ = "graph_dimensions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "key", name="uq_graph_dimensions_key"),
+        ForeignKeyConstraint(
+            ["tenant_id", "parent_dimension_id"],
+            ["graph_dimensions.tenant_id", "graph_dimensions.id"],
+            ondelete="SET NULL",
+            name="fk_graph_dimensions_parent_tenant",
+        ),
+        Index("ix_graph_dimensions_active", "tenant_id", "active"),
+    )
+
+    key: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    parent_dimension_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    description: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
+    property_schema: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(50), default="v1", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class GraphRelationship(UUIDMixin, TenantMixin, Base):
+    """A provenance-bearing edge between graph entities."""
+
+    __tablename__ = "graph_relationships"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "dedupe_key", name="uq_graph_relationships_dedupe"),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_entity_id"],
+            ["graph_entities.tenant_id", "graph_entities.id"],
+            ondelete="CASCADE",
+            name="fk_graph_relationships_source_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "target_entity_id"],
+            ["graph_entities.tenant_id", "graph_entities.id"],
+            ondelete="CASCADE",
+            name="fk_graph_relationships_target_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "relationship_type_id"],
+            ["graph_relationship_types.tenant_id", "graph_relationship_types.id"],
+            ondelete="RESTRICT",
+            name="fk_graph_relationships_type_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "dimension_id"],
+            ["graph_dimensions.tenant_id", "graph_dimensions.id"],
+            ondelete="SET NULL",
+            name="fk_graph_relationships_dimension_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "context_entity_id"],
+            ["graph_entities.tenant_id", "graph_entities.id"],
+            ondelete="SET NULL",
+            name="fk_graph_relationships_context_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "created_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL",
+            name="fk_graph_relationships_creator_tenant",
+        ),
+        Index("ix_graph_relationships_source", "tenant_id", "source_entity_id", "status"),
+        Index("ix_graph_relationships_target", "tenant_id", "target_entity_id", "status"),
+        Index(
+            "ix_graph_relationships_lookup",
+            "tenant_id",
+            "relationship_type_id",
+            "dimension_id",
+            "context_entity_id",
+        ),
+    )
+
+    source_entity_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    target_entity_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    relationship_type_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    dedupe_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    dimension_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    context_entity_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    strength: Mapped[Decimal | None] = mapped_column(Numeric(6, 5), nullable=True)
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(6, 5), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    properties_json: Mapped[dict[str, Any]] = mapped_column(
+        "properties", JSON_TYPE, default=dict, nullable=False
+    )
+    provenance_json: Mapped[dict[str, Any]] = mapped_column(
+        "provenance", JSON_TYPE, default=dict, nullable=False
+    )
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
+    )
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_by_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+
+
+class Person(UUIDMixin, TenantMixin, Base):
+    """Social identity that may exist before or without a VAYCA account."""
+
+    __tablename__ = "people"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "graph_entity_id", name="uq_people_graph_entity"),
+        ForeignKeyConstraint(
+            ["tenant_id", "graph_entity_id"],
+            ["graph_entities.tenant_id", "graph_entities.id"],
+            ondelete="RESTRICT",
+            name="fk_people_graph_entity_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "linked_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL",
+            name="fk_people_linked_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "created_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL",
+            name="fk_people_creator_tenant",
+        ),
+    )
+
+    graph_entity_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    display_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    linked_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    created_by_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON_TYPE, default=dict, nullable=False
+    )
+
+
+class UserPersonLink(UUIDMixin, TenantMixin, Base):
+    """Verified or explicitly created link between an account and a person."""
+
+    __tablename__ = "user_person_links"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "user_id", "person_id", name="uq_user_person_links"),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_user_person_links_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="CASCADE",
+            name="fk_user_person_links_person_tenant",
+        ),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    person_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    link_type: Mapped[str] = mapped_column(String(32), default="account", nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TripPerson(UUIDMixin, TenantMixin, Base):
+    """Trip participation for a person who may not have an account."""
+
+    __tablename__ = "trip_people"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "trip_id", "person_id", name="uq_trip_people"),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="CASCADE",
+            name="fk_trip_people_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="CASCADE",
+            name="fk_trip_people_person_tenant",
+        ),
+    )
+
+    trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    person_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    role: Mapped[str] = mapped_column(String(32), default="traveler", nullable=False)
+    source: Mapped[str] = mapped_column(String(64), default="manual", nullable=False)
+
+
+class ShareGrant(UUIDMixin, TenantMixin, Base):
+    """Opaque, scoped capability used to start a trip-share claim flow."""
+
+    __tablename__ = "share_grants"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "token_hash", name="uq_share_grants_token_hash"),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="CASCADE",
+            name="fk_share_grants_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "creator_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_share_grants_creator_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "intended_person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="SET NULL",
+            name="fk_share_grants_person_tenant",
+        ),
+        Index("ix_share_grants_trip_status", "tenant_id", "trip_id", "revoked_at", "expires_at"),
+    )
+
+    trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    creator_user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    permission_set: Mapped[dict[str, bool]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    preview_json: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    intended_person_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    recipient_binding: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    max_claims: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    claims_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+
+
+class Invitation(UUIDMixin, TenantMixin, Base):
+    """Recipient-facing lifecycle kept separate from the share capability."""
+
+    __tablename__ = "invitations"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "share_grant_id"],
+            ["share_grants.tenant_id", "share_grants.id"],
+            ondelete="CASCADE",
+            name="fk_invitations_grant_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "inviter_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_invitations_inviter_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="SET NULL",
+            name="fk_invitations_person_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "claimed_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL",
+            name="fk_invitations_claimed_user_tenant",
+        ),
+        Index("ix_invitations_status", "tenant_id", "status", "created_at"),
+    )
+
+    share_grant_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    inviter_user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    person_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    channel: Mapped[str] = mapped_column(String(32), nullable=False)
+    recipient_binding: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    opened_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    claimed_by_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+
+
+class TripAccess(UUIDMixin, TenantMixin, Base):
+    """Persistent post-claim access; owner access remains canonical on trips."""
+
+    __tablename__ = "trip_access"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "trip_id", "user_id", name="uq_trip_access_user"),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="CASCADE",
+            name="fk_trip_access_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_trip_access_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_share_grant_id"],
+            ["share_grants.tenant_id", "share_grants.id"],
+            ondelete="SET NULL",
+            name="fk_trip_access_grant_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "granted_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL",
+            name="fk_trip_access_granter_tenant",
+        ),
+        Index("ix_trip_access_lookup", "tenant_id", "trip_id", "revoked_at"),
+    )
+
+    trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    source_share_grant_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    permission_set: Mapped[dict[str, bool]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    granted_by_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TripLineage(UUIDMixin, TenantMixin, Base):
+    """Immutable parent/child relationship for copied itineraries."""
+
+    __tablename__ = "trip_lineage"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "child_trip_id", name="uq_trip_lineage_child"),
+        ForeignKeyConstraint(
+            ["tenant_id", "parent_trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="RESTRICT",
+            name="fk_trip_lineage_parent_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "child_trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="CASCADE",
+            name="fk_trip_lineage_child_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "copied_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_trip_lineage_copier_tenant",
+        ),
+    )
+
+    parent_trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    child_trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    copied_by_user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+
+
+class TripSave(UUIDMixin, TenantMixin, Base):
+    """A bookmark of another trip that does not mutate its source."""
+
+    __tablename__ = "trip_saves"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "trip_id", "user_id", name="uq_trip_saves_user"),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="CASCADE",
+            name="fk_trip_saves_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_trip_saves_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_share_grant_id"],
+            ["share_grants.tenant_id", "share_grants.id"],
+            ondelete="SET NULL",
+            name="fk_trip_saves_grant_tenant",
+        ),
+    )
+
+    trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    source_share_grant_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+
+
+class FriendRequest(UUIDMixin, TenantMixin, Base):
+    """Explicit friendship workflow; sharing or claiming never creates this row."""
+
+    __tablename__ = "friend_requests"
+    __table_args__ = (
+        CheckConstraint(
+            "sender_person_id <> recipient_person_id", name="ck_friend_request_not_self"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "sender_person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="CASCADE",
+            name="fk_friend_requests_sender_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "recipient_person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="CASCADE",
+            name="fk_friend_requests_recipient_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_share_grant_id"],
+            ["share_grants.tenant_id", "share_grants.id"],
+            ondelete="SET NULL",
+            name="fk_friend_requests_grant_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="SET NULL",
+            name="fk_friend_requests_trip_tenant",
+        ),
+        Index("ix_friend_requests_recipient_status", "tenant_id", "recipient_person_id", "status"),
+    )
+
+    sender_person_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    recipient_person_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    source_share_grant_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    source_trip_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    declined_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    canceled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class SignalType(UUIDMixin, TenantMixin, Base):
+    """Extensible registry for behavioral and outcome signals."""
+
+    __tablename__ = "signal_types"
+    __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_signal_types_key"),)
+
+    key: Mapped[str] = mapped_column(String(100), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    description: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(50), default="v1", nullable=False)
+    active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class Signal(UUIDMixin, TenantMixin, Base):
+    """Structured behavior with actor, target, context, and provenance."""
+
+    __tablename__ = "signals"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_signals_idempotency"),
+        ForeignKeyConstraint(
+            ["tenant_id", "actor_entity_id"],
+            ["graph_entities.tenant_id", "graph_entities.id"],
+            ondelete="CASCADE",
+            name="fk_signals_actor_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "signal_type_id"],
+            ["signal_types.tenant_id", "signal_types.id"],
+            ondelete="RESTRICT",
+            name="fk_signals_type_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "target_entity_id"],
+            ["graph_entities.tenant_id", "graph_entities.id"],
+            ondelete="CASCADE",
+            name="fk_signals_target_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="SET NULL",
+            name="fk_signals_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "context_entity_id"],
+            ["graph_entities.tenant_id", "graph_entities.id"],
+            ondelete="SET NULL",
+            name="fk_signals_context_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "dimension_id"],
+            ["graph_dimensions.tenant_id", "graph_dimensions.id"],
+            ondelete="SET NULL",
+            name="fk_signals_dimension_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "source_person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="SET NULL",
+            name="fk_signals_source_person_tenant",
+        ),
+        Index("ix_signals_actor_time", "tenant_id", "actor_entity_id", "observed_at"),
+        Index("ix_signals_target_time", "tenant_id", "target_entity_id", "observed_at"),
+    )
+
+    actor_entity_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    signal_type_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    target_entity_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    trip_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    context_entity_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    dimension_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    value_numeric: Mapped[Decimal | None] = mapped_column(Numeric(6, 5), nullable=True)
+    explicit_or_inferred: Mapped[str] = mapped_column(
+        String(32), default="explicit", nullable=False
+    )
+    source_person_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    provenance_json: Mapped[dict[str, Any]] = mapped_column(
+        "provenance", JSON_TYPE, default=dict, nullable=False
+    )
+    properties_json: Mapped[dict[str, Any]] = mapped_column(
+        "properties", JSON_TYPE, default=dict, nullable=False
+    )
+    idempotency_key: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
+    )
+
+
+class DomainEvent(UUIDMixin, TenantMixin, Base):
+    """Small durable event record for idempotent domain integrations."""
+
+    __tablename__ = "domain_events"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_domain_events_idempotency"),
+        ForeignKeyConstraint(
+            ["tenant_id", "actor_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL",
+            name="fk_domain_events_actor_tenant",
+        ),
+        Index("ix_domain_events_aggregate", "tenant_id", "aggregate_type", "aggregate_id"),
+        Index("ix_domain_events_processing", "tenant_id", "processing_status", "created_at"),
+    )
+
+    event_type: Mapped[str] = mapped_column(String(200), nullable=False)
+    aggregate_type: Mapped[str] = mapped_column(String(100), nullable=False)
+    aggregate_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    actor_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    schema_version: Mapped[str] = mapped_column(String(50), default="v1", nullable=False)
+    correlation_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    causation_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    processing_status: Mapped[str] = mapped_column(String(32), default="pending", nullable=False)
+    processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
 # ``metadata`` is reserved on SQLAlchemy's declarative base, while it remains
 # the public JSON field name on the domain contracts.  Keep the SQL column name
 # and expose a narrow instance alias after declarative mapping has completed.
@@ -1235,6 +1844,7 @@ for _model in (
     Conversation,
     ConversationParticipant,
     Message,
+    Person,
     TripTraveler,
     TripItem,
     TripItemTraveler,
@@ -1250,26 +1860,43 @@ __all__ = [
     "ChannelIdentity",
     "Conversation",
     "ConversationParticipant",
+    "DomainEvent",
     "ExecutionRecord",
     "ExternalEvent",
+    "FriendRequest",
+    "GraphDimension",
+    "GraphEntity",
+    "GraphEntityType",
+    "GraphRelationship",
+    "GraphRelationshipType",
+    "Invitation",
     "JSON_TYPE",
     "Message",
     "MonitoringObservation",
     "MonitoringSubscription",
+    "Person",
     "Preference",
     "ProposedAction",
     "RecommendationCandidateRecord",
     "RecommendationEventRecord",
     "RecommendationFeatureRecord",
     "RecommendationRequestRecord",
+    "ShareGrant",
+    "Signal",
+    "SignalType",
     "Tenant",
     "TravelPolicy",
     "Trip",
+    "TripAccess",
     "TripDependency",
     "TripItem",
     "TripItemTraveler",
+    "TripLineage",
     "TripMember",
+    "TripPerson",
+    "TripSave",
     "TripTraveler",
+    "UserPersonLink",
     "User",
     "WebhookEvent",
 ]

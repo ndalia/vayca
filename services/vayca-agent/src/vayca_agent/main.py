@@ -9,7 +9,7 @@ import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from enum import Enum
 from typing import Any, NoReturn
 from uuid import UUID, uuid4
@@ -29,7 +29,14 @@ from vayca_agent.api.dependencies import (
 from vayca_agent.api.schemas import (
     ApprovalResponse,
     EventRequest,
+    FriendRequestCreate,
     MessageRequest,
+    PersonCreateRequest,
+    ShareClaimRequest,
+    ShareCreateRequest,
+    TripCopyRequest,
+    TripJoinRequest,
+    TripPersonRequest,
     WhatsAppLinkRequest,
 )
 from vayca_agent.channels.loopmessage import (
@@ -486,6 +493,20 @@ def create_app(
     if injected is not None:
         app.state.container = injected
 
+    from vayca_agent.services.social import ShareConflict, ShareUnavailable
+
+    @app.exception_handler(ShareUnavailable)
+    async def unavailable_share(_request: Request, _exc: ShareUnavailable) -> JSONResponse:
+        return JSONResponse({"detail": "invitation unavailable"}, status_code=404)
+
+    @app.exception_handler(ShareConflict)
+    async def conflicting_share(_request: Request, exc: ShareConflict) -> JSONResponse:
+        return JSONResponse({"detail": str(exc)}, status_code=409)
+
+    @app.exception_handler(TenantScopeError)
+    async def unavailable_tenant_record(_request: Request, _exc: TenantScopeError) -> JSONResponse:
+        return JSONResponse({"detail": "record not found"}, status_code=404)
+
     @app.middleware("http")
     async def request_log(request: Request, call_next):
         request_id = _request_id(request)
@@ -537,6 +558,16 @@ def create_app(
             },
             status_code=200 if healthy else 503,
         )
+
+    @app.get("/v1/capabilities", tags=["agent"])
+    async def list_capabilities(
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        await _authorize(request, active)
+        from vayca_agent.services.capabilities import SOCIAL_CAPABILITIES
+
+        return {"capabilities": SOCIAL_CAPABILITIES.describe()}
 
     @app.post("/v1/channel-links/whatsapp", tags=["agent"])
     async def create_whatsapp_link(
@@ -654,6 +685,303 @@ def create_app(
         if result is None:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="trip not found")
         return _response(result)
+
+    @app.post("/v1/trips/{trip_id}/shares", tags=["sharing"])
+    async def create_trip_share(
+        trip_id: UUID,
+        body: ShareCreateRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import create_share
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        try:
+            async with coordinator._unit_of_work() as uow:
+                result = await create_share(
+                    uow.repository,
+                    scope.tenant_id,
+                    scope.user_id,
+                    trip_id,
+                    permissions=body.permissions,
+                    expires_in=timedelta(seconds=body.expires_in_seconds),
+                    max_claims=body.max_claims,
+                    intended_person_id=body.intended_person_id,
+                    recipient_binding=body.recipient_binding,
+                    channel=body.channel,
+                    include_dates=body.include_dates,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        token = result.pop("token")
+        result.pop("grant_id", None)
+        result["share_url"] = str(request.base_url).rstrip("/") + f"/v1/shares/{token}"
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/shares/{token}", tags=["sharing"])
+    async def preview_trip_share(
+        token: str,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import preview_share
+
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await preview_share(uow.repository, token)
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/shares/{token}/claim", tags=["sharing"])
+    async def claim_trip_share(
+        token: str,
+        body: ShareClaimRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import claim_share
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await claim_share(
+                uow.repository,
+                scope.tenant_id,
+                scope.user_id,
+                token,
+                recipient_binding=body.recipient_binding,
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/shares/{token}/join", tags=["sharing"])
+    async def join_trip_share(
+        token: str,
+        body: ShareClaimRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import claim_share
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await claim_share(
+                uow.repository,
+                scope.tenant_id,
+                scope.user_id,
+                token,
+                recipient_binding=body.recipient_binding,
+                join=True,
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.delete("/v1/shares/{token}", tags=["sharing"])
+    async def revoke_trip_share(
+        token: str,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import revoke_share
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await revoke_share(uow.repository, scope.tenant_id, scope.user_id, token)
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/trips/{trip_id}/access", tags=["sharing"])
+    async def get_trip_access(
+        trip_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import list_trip_access
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await list_trip_access(uow.repository, scope.tenant_id, scope.user_id, trip_id)
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.delete("/v1/trips/{trip_id}/access/{access_user_id}", tags=["sharing"])
+    async def revoke_trip_access(
+        trip_id: UUID,
+        access_user_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import revoke_access
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await revoke_access(
+                uow.repository, scope.tenant_id, scope.user_id, trip_id, access_user_id
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/trips/{trip_id}/save", tags=["sharing"])
+    async def save_shared_trip(
+        trip_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import save_trip
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await save_trip(uow.repository, scope.tenant_id, scope.user_id, trip_id)
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/trips/{trip_id}/copy", tags=["sharing"])
+    async def copy_shared_trip(
+        trip_id: UUID,
+        body: TripCopyRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import copy_trip
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await copy_trip(
+                uow.repository,
+                scope.tenant_id,
+                scope.user_id,
+                trip_id,
+                name=body.name,
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/trips/{trip_id}/join", tags=["sharing"])
+    async def join_trip_by_share(
+        trip_id: UUID,
+        body: TripJoinRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import join_trip
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await join_trip(
+                uow.repository,
+                scope.tenant_id,
+                scope.user_id,
+                trip_id,
+                body.share_token,
+                recipient_binding=body.recipient_binding,
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/trips/{trip_id}/people", tags=["social"])
+    async def add_trip_person_record(
+        trip_id: UUID,
+        body: TripPersonRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import add_trip_person
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await add_trip_person(
+                uow.repository,
+                scope.tenant_id,
+                scope.user_id,
+                trip_id,
+                body.person_id,
+                role=body.role,
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/people", tags=["social"])
+    async def create_person_record(
+        body: PersonCreateRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import create_person
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        try:
+            async with coordinator._unit_of_work() as uow:
+                person = await create_person(
+                    uow.repository,
+                    scope.tenant_id,
+                    scope.user_id,
+                    body.display_name,
+                    metadata=body.metadata,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(
+            content=_jsonable(
+                {
+                    "person_id": person.id,
+                    "display_name": person.display_name,
+                    "status": person.status,
+                }
+            ),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/friend-requests", tags=["social"])
+    async def create_friend_request(
+        body: FriendRequestCreate,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import request_friendship
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await request_friendship(
+                uow.repository,
+                scope.tenant_id,
+                scope.user_id,
+                body.recipient_person_id,
+                source_trip_id=body.source_trip_id,
+                source_share_grant_id=body.source_share_grant_id,
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/friend-requests/{request_id}/accept", tags=["social"])
+    async def accept_friend_request(
+        request_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import decide_friend_request
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await decide_friend_request(
+                uow.repository, scope.tenant_id, scope.user_id, request_id, accept=True
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/friend-requests/{request_id}/decline", tags=["social"])
+    async def decline_friend_request(
+        request_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import decide_friend_request
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await decide_friend_request(
+                uow.repository, scope.tenant_id, scope.user_id, request_id, accept=False
+            )
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
 
     @app.get("/v1/weather", tags=["tools"])
     @app.get("/api/weather", tags=["tools"], include_in_schema=False)

@@ -6,6 +6,8 @@ import re
 def allowed(method: str, path: str) -> bool:
     if path == "/webhooks/whatsapp":
         return method in {"GET", "POST"}
+    if method == "GET" and re.fullmatch(r"/v1/shares/[A-Za-z0-9_-]+", path):
+        return True
     if method == "GET":
         return path in {
             "/health",

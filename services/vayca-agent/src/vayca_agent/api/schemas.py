@@ -26,6 +26,45 @@ class WhatsAppLinkRequest(APIRequestModel):
     expected_phone: str = Field(pattern=r"^\+?[1-9][0-9]{6,14}$")
 
 
+class ShareCreateRequest(APIRequestModel):
+    permissions: dict[str, bool] = Field(default_factory=dict)
+    expires_in_seconds: int = Field(default=7 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
+    max_claims: int = Field(default=1, ge=1, le=100)
+    intended_person_id: UUID | None = None
+    recipient_binding: str | None = Field(default=None, max_length=128)
+    channel: str = Field(default="link", min_length=1, max_length=32)
+    include_dates: bool = False
+
+
+class ShareClaimRequest(APIRequestModel):
+    recipient_binding: str | None = Field(default=None, max_length=128)
+
+
+class TripCopyRequest(APIRequestModel):
+    name: str | None = Field(default=None, max_length=200)
+
+
+class TripJoinRequest(APIRequestModel):
+    share_token: str = Field(min_length=1, max_length=100)
+    recipient_binding: str | None = Field(default=None, max_length=128)
+
+
+class TripPersonRequest(APIRequestModel):
+    person_id: UUID
+    role: str = Field(default="traveler", min_length=1, max_length=32)
+
+
+class PersonCreateRequest(APIRequestModel):
+    display_name: str = Field(min_length=1, max_length=200)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class FriendRequestCreate(APIRequestModel):
+    recipient_person_id: UUID
+    source_trip_id: UUID | None = None
+    source_share_grant_id: UUID | None = None
+
+
 class MessageRequest(APIRequestModel):
     """Message input normalized into an ``IncomingEnvelope``."""
 
@@ -120,4 +159,15 @@ class ApprovalResponse(APIRequestModel):
         }
 
 
-__all__ = ["ApprovalResponse", "EventRequest", "MessageRequest"]
+__all__ = [
+    "ApprovalResponse",
+    "EventRequest",
+    "FriendRequestCreate",
+    "MessageRequest",
+    "PersonCreateRequest",
+    "ShareClaimRequest",
+    "ShareCreateRequest",
+    "TripCopyRequest",
+    "TripJoinRequest",
+    "TripPersonRequest",
+]

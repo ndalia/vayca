@@ -1797,7 +1797,17 @@ class ApplicationCoordinator:
             trip = await repo.get_trip(tenant_id, trip_id)
             if trip is None:
                 return None
-            await self._assert_user_access(repo, request, trip)
+            shared_view = False
+            if trip.owner_user_id != user_id:
+                members = await repo.list_trip_members(tenant_id, trip_id)
+                shared_view = not any(member.user_id == user_id for member in members)
+            try:
+                await self._assert_user_access(repo, request, trip)
+            except TenantScopeError:
+                from .social import can_view_trip
+
+                if not await can_view_trip(repo, tenant_id, user_id, trip_id):
+                    raise
             items = await repo.list_trip_items(tenant_id, trip_id)
             dependencies = await repo.list_trip_dependencies(tenant_id, trip_id)
             travelers = await repo.list_trip_travelers(tenant_id, trip_id)
@@ -1833,19 +1843,47 @@ class ApplicationCoordinator:
                     .order_by(ExecutionRecord.created_at)
                 )
                 executions = list(execution_result.scalars())
+            trip_projection = _trip_projection(trip)
+            items_projection = [_item_projection(item) for item in items]
+            travelers_projection = [_traveler_projection(item) for item in travelers]
+            if shared_view:
+                trip_projection["owner_user_id"] = None
+                safe_metadata = {
+                    "plan_status",
+                    "plan_managed",
+                    "plan_note",
+                    "departure_airport",
+                    "arrival_airport",
+                }
+                for item in items_projection:
+                    item["external_id"] = None
+                    item["confirmation_code"] = None
+                    item["metadata"] = {
+                        key: value
+                        for key, value in (item["metadata"] or {}).items()
+                        if key in safe_metadata
+                    }
+                for traveler in travelers_projection:
+                    traveler["metadata"] = {}
             return {
                 "tenant_id": str(tenant_id),
                 "user_id": str(user_id),
-                "trip": _trip_projection(trip),
-                "items": [_item_projection(item) for item in items],
-                "travelers": [_traveler_projection(item) for item in travelers],
+                "trip": trip_projection,
+                "items": items_projection,
+                "travelers": travelers_projection,
                 "traveler_assignments": [
                     _traveler_assignment_projection(item) for item in traveler_assignments
                 ],
                 "dependencies": [_dependency_projection(item) for item in dependencies],
-                "actions": [_action_projection(action) for action in actions],
-                "approvals": [_approval_projection(approval) for approval in approvals],
-                "executions": [_execution_projection(execution) for execution in executions],
+                "actions": []
+                if shared_view
+                else [_action_projection(action) for action in actions],
+                "approvals": []
+                if shared_view
+                else [_approval_projection(approval) for approval in approvals],
+                "executions": []
+                if shared_view
+                else [_execution_projection(execution) for execution in executions],
             }
 
     async def get_latest_trip(
