@@ -9,9 +9,9 @@
         "domain_affinity": 0.029411764705882353
       },
       "accuracy_by_split": {
-        "dev": 0.038461538461538464,
-        "test": 0.34375,
-        "train": 0.22598870056497175
+        "dev": 0.03125,
+        "test": 0.0,
+        "train": 0.2802197802197802
       },
       "answer_distribution": {
         "INSUFFICIENT_EVIDENCE": 230,
@@ -21,8 +21,8 @@
         "Person 13": 1
       },
       "counterfactual_pair_accuracy": 0.0,
-      "mean_evidence_recall": 0.38970457151051724,
-      "mean_latency_ms": 7.753799808647563,
+      "mean_evidence_recall": 0.3299232476334485,
+      "mean_latency_ms": 8.961043981438939,
       "mean_retrieved_documents": 64.0,
       "non_abstention_accuracy": 0.026595744680851064,
       "predicted_abstention_rate": 0.9787234042553191,
@@ -38,8 +38,8 @@
       },
       "accuracy_by_split": {
         "dev": 0.0,
-        "test": 0.34375,
-        "train": 0.21468926553672316
+        "test": 0.0,
+        "train": 0.2692307692307692
       },
       "answer_distribution": {
         "INSUFFICIENT_EVIDENCE": 233,
@@ -47,8 +47,8 @@
         "Riley": 1
       },
       "counterfactual_pair_accuracy": 0.0,
-      "mean_evidence_recall": 0.3084075634996452,
-      "mean_latency_ms": 1.976465942595709,
+      "mean_evidence_recall": 0.2578371638075236,
+      "mean_latency_ms": 2.11243739232738,
       "mean_retrieved_documents": 64.0,
       "non_abstention_accuracy": 0.010638297872340425,
       "predicted_abstention_rate": 0.9914893617021276,
@@ -87,8 +87,8 @@
       },
       "counterfactual_pair_accuracy": 1.0,
       "mean_evidence_recall": 1.0,
-      "mean_latency_ms": 1.3122462692294032,
-      "mean_retrieved_documents": 4746.889361702128,
+      "mean_latency_ms": 1.3090733825130032,
+      "mean_retrieved_documents": 5901.936170212766,
       "non_abstention_accuracy": 1.0,
       "predicted_abstention_rate": 0.2,
       "question_count": 235
@@ -126,30 +126,30 @@
       },
       "counterfactual_pair_accuracy": 1.0,
       "mean_evidence_recall": 1.0,
-      "mean_latency_ms": 1.6074911805186818,
-      "mean_retrieved_documents": 4746.889361702128,
+      "mean_latency_ms": 1.6704968137151384,
+      "mean_retrieved_documents": 5901.936170212766,
       "non_abstention_accuracy": 1.0,
       "predicted_abstention_rate": 0.2,
       "question_count": 235
     },
     "person_summary": {
-      "abstention_question_accuracy": 0.46808510638297873,
-      "accuracy": 0.49361702127659574,
+      "abstention_question_accuracy": 0.44680851063829785,
+      "accuracy": 0.48936170212765956,
       "accuracy_by_question_type": {
-        "abstention": 0.46808510638297873,
+        "abstention": 0.44680851063829785,
         "cross_domain": 0.4444444444444444,
         "domain_affinity": 0.5058823529411764
       },
       "accuracy_by_split": {
-        "dev": 0.6153846153846154,
-        "test": 0.59375,
-        "train": 0.4576271186440678
+        "dev": 0.625,
+        "test": 0.5714285714285714,
+        "train": 0.45604395604395603
       },
       "answer_distribution": {
         "Ari": 10,
         "Daniel": 4,
-        "HIGH": 25,
-        "INSUFFICIENT_EVIDENCE": 22,
+        "HIGH": 26,
+        "INSUFFICIENT_EVIDENCE": 21,
         "Jordan": 6,
         "Leah": 12,
         "Maya": 10,
@@ -166,10 +166,50 @@
       },
       "counterfactual_pair_accuracy": 0.2222222222222222,
       "mean_evidence_recall": 1.0,
-      "mean_latency_ms": 0.020026800004725762,
-      "mean_retrieved_documents": 50.00425531914894,
+      "mean_latency_ms": 0.019781042306505618,
+      "mean_retrieved_documents": 57.723404255319146,
       "non_abstention_accuracy": 0.5,
-      "predicted_abstention_rate": 0.09361702127659574,
+      "predicted_abstention_rate": 0.08936170212765958,
+      "question_count": 235
+    },
+    "person_summary_plus_social_context_graph": {
+      "abstention_question_accuracy": 0.6595744680851063,
+      "accuracy": 0.9319148936170213,
+      "accuracy_by_question_type": {
+        "abstention": 0.6595744680851063,
+        "cross_domain": 1.0,
+        "domain_affinity": 1.0
+      },
+      "accuracy_by_split": {
+        "dev": 1.0,
+        "test": 1.0,
+        "train": 0.9120879120879121
+      },
+      "answer_distribution": {
+        "Ari": 17,
+        "Daniel": 7,
+        "HIGH": 16,
+        "INSUFFICIENT_EVIDENCE": 31,
+        "Jordan": 10,
+        "Leah": 16,
+        "Maya": 11,
+        "Morgan": 20,
+        "Noah": 14,
+        "Person 13": 11,
+        "Person 14": 15,
+        "Person 15": 14,
+        "Person 16": 3,
+        "Priya": 7,
+        "Riley": 20,
+        "Sam": 7,
+        "Taylor": 16
+      },
+      "counterfactual_pair_accuracy": 1.0,
+      "mean_evidence_recall": 1.0,
+      "mean_latency_ms": 0.04441844735373842,
+      "mean_retrieved_documents": 240.8808510638298,
+      "non_abstention_accuracy": 1.0,
+      "predicted_abstention_rate": 0.13191489361702127,
       "question_count": 235
     },
     "social_context_graph": {
@@ -205,8 +245,8 @@
       },
       "counterfactual_pair_accuracy": 1.0,
       "mean_evidence_recall": 1.0,
-      "mean_latency_ms": 0.03456920286283848,
-      "mean_retrieved_documents": 171.8595744680851,
+      "mean_latency_ms": 0.03459221297042801,
+      "mean_retrieved_documents": 183.15744680851063,
       "non_abstention_accuracy": 1.0,
       "predicted_abstention_rate": 0.2,
       "question_count": 235
@@ -221,16 +261,16 @@
       },
       "accuracy_by_split": {
         "dev": 0.0,
-        "test": 0.3125,
-        "train": 0.20903954802259886
+        "test": 0.0,
+        "train": 0.25824175824175827
       },
       "answer_distribution": {
         "INSUFFICIENT_EVIDENCE": 235
       },
       "counterfactual_pair_accuracy": 0.0,
       "mean_evidence_recall": 0.0,
-      "mean_latency_ms": 0.005866812066511905,
-      "mean_retrieved_documents": 75.97872340425532,
+      "mean_latency_ms": 0.008841450920605913,
+      "mean_retrieved_documents": 80.39574468085107,
       "non_abstention_accuracy": 0.0,
       "predicted_abstention_rate": 1.0,
       "question_count": 235
@@ -242,6 +282,6 @@
   "phase": "II",
   "question_count": 235,
   "reasoner": "deterministic_scoring_v1",
-  "run_id": "20260909T032727Z-phase2",
+  "run_id": "20260909T060852Z-phase2",
   "source": "epinions"
 }

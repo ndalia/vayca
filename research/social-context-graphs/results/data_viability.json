@@ -20,9 +20,9 @@
       "Taylor": 16
     },
     "answer_position_distribution": {
-      "0": 61,
-      "1": 92,
-      "2": 82
+      "0": 79,
+      "1": 86,
+      "2": 70
     },
     "by_question_type": {
       "abstention": 47,
@@ -30,24 +30,25 @@
       "domain_affinity": 170
     },
     "by_split": {
-      "dev": 26,
-      "test": 32,
-      "train": 177
+      "dev": 32,
+      "test": 21,
+      "train": 182
     },
     "domain_distribution": {
-      "books": 13,
+      "books": 14,
       "business_technology": 2,
       "games": 5,
-      "home_garden": 12,
-      "hotels_travel": 9,
-      "kids_family": 34,
-      "media": 2,
-      "movies": 61,
-      "music": 8,
-      "online_stores_services": 31,
+      "home_garden": 22,
+      "hotels_travel": 6,
+      "kids_family": 29,
+      "magazines_newspapers": 9,
+      "media": 3,
+      "movies": 54,
+      "music": 9,
+      "online_stores_services": 28,
       "personal_finance": 1,
-      "restaurants_gourmet": 38,
-      "wellness_beauty": 19
+      "restaurants_gourmet": 39,
+      "wellness_beauty": 14
     },
     "insufficient_evidence_ratio": 0.2,
     "name_distribution": {
@@ -69,9 +70,13 @@
       "Sam": 11,
       "Taylor": 38
     },
-    "split_names": ["dev", "test", "train"],
+    "split_names": [
+      "dev",
+      "test",
+      "train"
+    ],
     "total_questions": 235,
-    "world_count": 122
+    "world_count": 118
   },
   "cross_domain_evidence": {
     "counts_by_minimum_overlap_and_gap": {
@@ -314,7 +319,6 @@
     "qualifying_worlds": 298
   },
   "recommendation": "GO",
-  "run_id": "20260909T032644Z-744dc6b3",
   "social_overlap": {
     "by_domain": {
       "books": {
@@ -469,7 +473,12 @@
       }
     },
     "pairs_with_any_overlap": 27134,
-    "thresholds": [2, 3, 5, 10]
+    "thresholds": [
+      2,
+      3,
+      5,
+      10
+    ]
   },
   "source": "epinions",
   "timestamp_coverage": {
