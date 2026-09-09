@@ -877,10 +877,14 @@ async def plan_reply(coordinator, envelope):
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
             }
+            choices = recommendation_choices(result["options"], selection_token)
             lines = [f"A few ideas for {view['trip']['name']}:"]
             for index, option in enumerate(result["options"], 1):
-                lines.append(f"\n{index}. {option['title'][:80]}\n{option['reason'][:100]}")
-            if result["options"] and (coordinator.itinerary_base_url or "").startswith("https://"):
+                prefix = "•" if choices else f"{index}."
+                lines.append(f"\n{prefix} {option['title'][:80]}\n{option['reason'][:100]}")
+            if choices:
+                reply = "\n".join(lines) + "\n\nTap an idea to review it. Nothing is booked."
+            elif result["options"] and (coordinator.itinerary_base_url or "").startswith("https://"):
                 editor = await editor_reply(coordinator, uow.repository, envelope, view)
                 link = next(line for line in editor.splitlines() if line.startswith("https://"))
                 reply = (
@@ -906,7 +910,7 @@ async def plan_reply(coordinator, envelope):
                 uow.repository,
                 envelope,
                 reply,
-                choices=recommendation_choices(result["options"], selection_token),
+                choices=choices,
             )
     if intent == "view":
         async with coordinator._unit_of_work() as uow:
