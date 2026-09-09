@@ -200,7 +200,7 @@ a {
 
 .hero-content h1 span:last-child {
   animation-delay: 220ms;
-  color: rgba(255, 255, 255, 0.7);
+  color: var(--cobalt-bright);
 }
 
 .hero-copy {
@@ -621,7 +621,7 @@ a {
   align-items: end;
   min-height: 360px;
   padding: clamp(74px, 8vw, 112px) clamp(20px, 6vw, 88px);
-  background: var(--sand);
+  background: var(--navy);
 }
 
 .final-cta .section-index {
@@ -634,22 +634,54 @@ a {
 }
 
 .final-cta .section-index b {
-  color: var(--navy);
+  color: white;
 }
 
-.final-cta .eyebrow {
-  color: var(--navy);
+.final-cta .section-index {
+  color: var(--cobalt-bright);
+}
+
+.principle {
+  margin: 0 0 24px;
+  color: white;
+  font: 400 clamp(1.35rem, 2.4vw, 2.2rem) / 1.05 var(--serif);
+  letter-spacing: -0.04em;
+}
+
+.principle span {
+  color: var(--cobalt-bright);
+}
+
+.final-cta h2 {
+  color: white;
 }
 
 .final-main p:last-child {
   margin: 22px 0 0;
-  color: rgba(13, 27, 42, 0.68);
+  color: rgba(255, 255, 255, 0.66);
 }
 
 .final-actions {
   grid-column: 2;
   align-self: end;
   margin: 0;
+}
+
+.final-actions .button {
+  min-height: 54px;
+  padding-inline: 24px;
+  border-radius: 10px;
+  box-shadow: 0 12px 26px rgba(0, 0, 0, 0.2);
+}
+
+.final-actions .button-cobalt {
+  background: var(--cobalt-bright);
+  color: var(--navy);
+}
+
+.final-actions .button-cobalt:hover,
+.final-actions .button-cobalt:focus-visible {
+  background: white;
 }
 
 footer {
