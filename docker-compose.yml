@@ -14,8 +14,8 @@ services:
       retries: 10
   agent-migrate:
     build:
-      context: ./services/vayca-agent
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/vayca-agent/Dockerfile
     environment:
       APP_ENV: development
       DATABASE_URL: postgresql+psycopg://vayca:vayca@postgres:5432/vayca
@@ -26,8 +26,8 @@ services:
     restart: 'no'
   agent:
     build:
-      context: ./services/vayca-agent
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/vayca-agent/Dockerfile
     environment:
       APP_ENV: development
       DATABASE_URL: postgresql+psycopg://vayca:vayca@postgres:5432/vayca
@@ -65,8 +65,8 @@ services:
   agent-worker:
     profiles: ['monitor']
     build:
-      context: ./services/vayca-agent
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/vayca-agent/Dockerfile
     environment:
       APP_ENV: development
       DATABASE_URL: postgresql+psycopg://vayca:vayca@postgres:5432/vayca

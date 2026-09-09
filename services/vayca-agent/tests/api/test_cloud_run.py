@@ -33,6 +33,11 @@ async def test_public_boundary_and_embedded_worker_lifecycle(monkeypatch):
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             assert (await client.get("/health")).status_code == 200
+            home = await client.get("/")
+            assert home.status_code == 200
+            assert "VAYCA" in home.text
+            for path in ("/styles.css", "/script.js", "/assets/hero-train.jpg"):
+                assert (await client.get(path)).status_code == 200
             for path in ("/docs", "/openapi.json", "/ready", "/v1/trips", "/itinerary/api/admin"):
                 assert (await client.get(path)).status_code == 404
             assert (await client.get("/itinerary")).status_code == 200

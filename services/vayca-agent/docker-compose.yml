@@ -16,7 +16,9 @@ services:
       retries: 10
 
   agent:
-    build: .
+    build:
+      context: ../..
+      dockerfile: services/vayca-agent/Dockerfile
     environment:
       APP_ENV: development
       DATABASE_URL: postgresql+psycopg://vayca:vayca@postgres:5432/vayca

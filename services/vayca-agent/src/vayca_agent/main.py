@@ -11,11 +11,13 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import date, datetime, timedelta
 from enum import Enum
+from pathlib import Path
 from typing import Any, NoReturn
 from uuid import UUID, uuid4
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request, status
-from fastapi.responses import JSONResponse, PlainTextResponse
+from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse
+from fastapi.staticfiles import StaticFiles
 from langgraph.types import Command
 
 from vayca_agent.api.dependencies import (
@@ -66,6 +68,24 @@ from vayca_agent.providers.errors import ProviderError
 
 class RuntimeUnavailable(RuntimeError):
     """Raised when a deployment has not supplied its application runtime."""
+
+
+def _marketing_directory() -> Path:
+    bundled = Path(__file__).resolve().parents[2] / "marketing"
+    if bundled.is_dir():
+        return bundled
+    return Path(__file__).resolve().parents[4] / "marketing"
+
+
+MARKETING_DIRECTORY = _marketing_directory()
+MARKETING_HEADERS = {
+    "Cache-Control": "public, max-age=300",
+    "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; "
+    "script-src 'self'; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
 
 
 class _UnavailableCoordinator:
@@ -492,6 +512,11 @@ def create_app(
     app.state.settings = settings
     if injected is not None:
         app.state.container = injected
+    app.mount(
+        "/assets",
+        StaticFiles(directory=MARKETING_DIRECTORY / "assets"),
+        name="marketing-assets",
+    )
 
     from vayca_agent.services.social import ShareConflict, ShareUnavailable
 
@@ -543,6 +568,18 @@ def create_app(
             "service": str(getattr(settings, "app_name", "vayca-agent")),
             "environment": _settings_env(settings),
         }
+
+    @app.get("/", include_in_schema=False)
+    async def marketing_home() -> FileResponse:
+        return FileResponse(MARKETING_DIRECTORY / "index.html", headers=MARKETING_HEADERS)
+
+    @app.get("/styles.css", include_in_schema=False)
+    async def marketing_styles() -> FileResponse:
+        return FileResponse(MARKETING_DIRECTORY / "styles.css", headers=MARKETING_HEADERS)
+
+    @app.get("/script.js", include_in_schema=False)
+    async def marketing_script() -> FileResponse:
+        return FileResponse(MARKETING_DIRECTORY / "script.js", headers=MARKETING_HEADERS)
 
     @app.get("/ready", tags=["system"])
     async def ready(active: AppContainer = Depends(get_container)) -> JSONResponse:

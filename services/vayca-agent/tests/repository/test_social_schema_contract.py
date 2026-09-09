@@ -74,6 +74,10 @@ def test_share_tokens_are_hashed_and_permissions_are_bounded() -> None:
 
 def test_share_preview_is_public_but_claim_and_social_mutations_are_private() -> None:
     token = "a" * 43
+    assert allowed("GET", "/") is True
+    assert allowed("GET", "/styles.css") is True
+    assert allowed("GET", "/assets/hero-train.jpg") is True
+    assert allowed("POST", "/assets/hero-train.jpg") is False
     assert allowed("GET", f"/v1/shares/{token}") is True
     assert allowed("POST", f"/v1/shares/{token}/claim") is False
     assert allowed("POST", "/v1/people") is False

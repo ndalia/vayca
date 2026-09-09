@@ -10,12 +10,15 @@ def allowed(method: str, path: str) -> bool:
         return True
     if method == "GET":
         return path in {
+            "/",
             "/health",
             "/itinerary",
             "/itinerary/assets/editor.js",
             "/itinerary/assets/style.css",
             "/itinerary/api",
-        }
+            "/script.js",
+            "/styles.css",
+        } or path.startswith("/assets/")
     if method == "POST":
         return path in {"/itinerary/api/items", "/itinerary/api/recommendations"}
     return method == "PUT" and bool(

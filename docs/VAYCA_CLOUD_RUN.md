@@ -17,6 +17,8 @@ No trip state is stored on the Cloud Run container filesystem. Cloud Run replace
 
 The service is publicly invokable for Meta. Application routing allows only the WhatsApp webhook, token-protected itinerary editor/data routes, static editor assets, and payload-free `/health`. Other routes, including `/v1/*`, `/docs`, `/openapi.json` and `/ready`, return 404. WhatsApp POSTs require the configured Meta app signature. Itinerary data requires a bearer grant; loading the editor shell alone does not expose trip data.
 
+The same Cloud Run hostname also serves the public static marketing page at `/` with `/styles.css`, `/script.js`, and `/assets/*`. Those files are bundled from the repository's `marketing/` directory; they do not expose trip data or private media.
+
 Cloud Run probes restart an instance whose embedded worker has stopped. Database worker heartbeats retain their existing inbox/delivery health checks. This deployment does not start the separate paid flight-monitor polling loop or enable new paid reminder sends.
 
 ## Updates

@@ -42,7 +42,7 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
       - name: Build tested source
         run: |
-          BUILD_ID=$(gcloud builds submit services/vayca-agent --project="$PROJECT_ID" --region="$REGION" \
+          BUILD_ID=$(gcloud builds submit . --project="$PROJECT_ID" --region="$REGION" \
             --config=services/vayca-agent/cloudbuild.yaml \
             --substitutions="_IMAGE=$REGION-docker.pkg.dev/$PROJECT_ID/vayca/agent:$SOURCE_SHA" \
             --service-account="projects/$PROJECT_ID/serviceAccounts/vayca-build@$PROJECT_ID.iam.gserviceaccount.com" \
@@ -68,6 +68,9 @@ jobs:
           test -n "$CANDIDATE_URL"
           curl --fail --silent --show-error "$CANDIDATE_URL/health"
           curl --fail --silent --show-error "$CANDIDATE_URL/itinerary" --output /dev/null
+          for path in / /styles.css /script.js /assets/hero-train.jpg; do
+            curl --fail --silent --show-error "$CANDIDATE_URL$path" --output /dev/null
+          done
           for path in /docs /openapi.json /ready /v1/trips; do
             test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$CANDIDATE_URL$path")" = 404
           done
