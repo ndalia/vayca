@@ -114,6 +114,8 @@ def is_broad_sightseeing_request(query: str) -> bool:
     """Identify broad sightseeing asks that need a destination starter set."""
 
     lowered = " ".join(query.casefold().replace("’", "'").split())
+    if re.search(r"\b(?:full|whole|complete|day.by.day) itinerary\b", lowered):
+        return True
     def present(cue: str) -> bool:
         return bool(re.search(rf"(?<!\w){re.escape(cue)}(?!\w)", lowered))
     if any(present(cue) for cue in (*_SPECIFIC_ACTIVITY_CUES, *_LOGISTICS_CUES)):

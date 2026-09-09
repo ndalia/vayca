@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from vayca_agent.api.dependencies import get_container
 from vayca_agent.db.models import Conversation
 from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.recommendation import is_broad_sightseeing_request
 from vayca_agent.services.plans import (
     PlanConflict,
     PlanCreate,
@@ -19,6 +20,7 @@ from vayca_agent.services.plans import (
     save_plan,
 )
 from vayca_agent.services.recommendations import RecommendationRequest, recommend
+from vayca_agent.services.sightseeing import QUESTIONS
 
 router = APIRouter(prefix="/itinerary", tags=["itinerary"])
 ASSETS = Path(__file__).parents[1] / "static" / "itinerary"
@@ -74,6 +76,10 @@ async def get_agenda(auth=Depends(access)):
             and datetime.fromisoformat(recent["expires_at"]) > datetime.now(UTC)
             else None
         )
+        if result["recommendations"] is None:
+            result["recommendations"] = conversation.metadata_json.get("itinerary_drafts", {}).get(
+                str(scope[2])
+            )
     return JSONResponse(result, headers=HEADERS)
 
 
@@ -86,7 +92,13 @@ async def add_item(data: PlanCreate, auth=Depends(access)):
 async def recommendations(data: RecommendationRequest, auth=Depends(access)):
     coordinator, scope, token = auth
     try:
-        result = await recommend(coordinator, scope, data.query, mode=data.mode)
+        if is_broad_sightseeing_request(data.query) and data.sightseeing is None:
+            return JSONResponse(
+                {"questions": list(QUESTIONS), "query": data.query}, headers=HEADERS
+            )
+        result = await recommend(
+            coordinator, scope, data.query, mode=data.mode, sightseeing=data.sightseeing
+        )
         async with coordinator._unit_of_work() as uow:
             await grant_scope(uow.repository, token)
             conversation = await uow.repository.session.get(Conversation, UUID(token.split(".")[0]))
@@ -97,6 +109,16 @@ async def recommendations(data: RecommendationRequest, auth=Depends(access)):
                     "trip_id": str(scope[2]),
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
+                **(
+                    {
+                        "itinerary_drafts": {
+                            **conversation.metadata_json.get("itinerary_drafts", {}),
+                            str(scope[2]): result,
+                        }
+                    }
+                    if result.get("itinerary")
+                    else {}
+                ),
             }
         return JSONResponse(result, headers=HEADERS)
     except TenantScopeError as exc:

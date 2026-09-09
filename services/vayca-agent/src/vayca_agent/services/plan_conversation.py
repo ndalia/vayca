@@ -15,6 +15,7 @@ from vayca_agent.recommendation import is_broad_sightseeing_request
 
 from .outbox import queue_reply
 from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
+from .sightseeing import parse_answer, question_for, trip_days
 from .trip_creation import (
     TripCreation,
     is_trip_creation_request,
@@ -22,6 +23,15 @@ from .trip_creation import (
     trip_creation_question,
 )
 from .user_memory import save_memory
+
+
+def sightseeing_prompt(state):
+    question = question_for(state["answers"])
+    return question["text"], [
+        {"id": f"vayca:sightseeing:{state['token']}:{index}", "title": label}
+        for index, label in enumerate(question["options"])
+    ]
+
 
 TRIP_PREFERENCE_QUESTIONS = (
     (
@@ -266,7 +276,8 @@ def plan_intent(text):
         r"(?:book|reserve) (?:me |us )?(?:a )?table|"
         r"(?:what|which|any|find|recommend\w*).{0,40}restaurants?|"
         r"(?:top|main|famous|iconic|best|must[- ]see)\s+(?:things|attractions?|"
-        r"sights?|landmarks?)|(?:full|whole|complete)\s+itinerary\s+(?:for|in)\b)\b",
+        r"sights?|landmarks?)|(?:full|whole|complete)\s+itinerary\s+(?:for|in)|"
+        r"(?:build|make|create|draft|design|put together).{0,35}\bitinerary)\b",
         text,
     ):
         return "recommend"
@@ -483,7 +494,10 @@ def agenda_text(view):
 
 
 async def plan_reply(coordinator, envelope):
+    from .runtime import _query_intent
+
     clicked = str(envelope.metadata.get("interactive_reply_id") or "")
+    planning_answers = None
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
         conversation = await repo.find_conversation_by_thread(
@@ -497,6 +511,72 @@ async def plan_reply(coordinator, envelope):
             return None
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
+        planning = metadata.get("itinerary_question")
+        if clicked.startswith("vayca:sightseeing:") and not planning:
+            return "That planning question expired. Ask me to plan your trip again."
+        if planning:
+            if datetime.fromisoformat(planning["expires_at"]) <= datetime.now(UTC):
+                conversation.metadata_json = {**metadata, "itinerary_question": None}
+                if clicked.startswith("vayca:sightseeing:"):
+                    return "That planning question expired. Ask me to plan your trip again."
+            else:
+                question = question_for(planning["answers"])
+                choice = None
+                if clicked.startswith("vayca:sightseeing:"):
+                    parts = clicked.split(":")
+                    if len(parts) != 4 or parts[2] != planning["token"]:
+                        return "That choice expired. Please use the latest planning question."
+                    try:
+                        choice = int(parts[3])
+                    except ValueError:
+                        choice = -1
+                answer = parse_answer(question, envelope.text, choice)
+                if answer is not None:
+                    await owned_trip(
+                        repo, envelope.tenant_id, envelope.user_id, UUID(planning["trip_id"])
+                    )
+                    planning = {
+                        **planning,
+                        "answers": {**planning["answers"], question["key"]: answer},
+                        "token": str(uuid4()),
+                    }
+                    if question_for(planning["answers"]):
+                        conversation.metadata_json = {**metadata, "itinerary_question": planning}
+                        prompt, choices = sightseeing_prompt(planning)
+                        return await queue_reply(
+                            coordinator, repo, envelope, prompt, choices=choices
+                        )
+                    planning_answers = planning["answers"]
+                    metadata = {
+                        **metadata,
+                        "itinerary_question": None,
+                        "sightseeing_preferences": {
+                            **metadata.get("sightseeing_preferences", {}),
+                            planning["trip_id"]: planning_answers,
+                        },
+                        "active_trip_id": planning["trip_id"],
+                        "plan_clarification": None,
+                        "pending_trip_preference": None,
+                        "recommendation_question": None,
+                    }
+                    conversation.metadata_json = metadata
+                    envelope = envelope.model_copy(update={"text": planning["query"]})
+                    clicked = ""
+                elif envelope.text.casefold().strip() in {
+                    "cancel",
+                    "cancel planning",
+                    "never mind",
+                }:
+                    conversation.metadata_json = {**metadata, "itinerary_question": None}
+                    return await queue_reply(coordinator, repo, envelope, "Planning paused.")
+                elif (
+                    not plan_intent(envelope.text)
+                    and not _query_intent(envelope.text)
+                    and not envelope.attachments
+                    and not re.match(r"^(?:stop|forget|remember)\b", envelope.text, re.I)
+                ):
+                    prompt, choices = sightseeing_prompt(planning)
+                    return await queue_reply(coordinator, repo, envelope, prompt, choices=choices)
         flow_response = envelope.metadata.get("flow_response")
         if not clicked and isinstance(flow_response, Mapping):
             if flow_response.get("form") == "vayca_recommendations_v1":
@@ -512,8 +592,6 @@ async def plan_reply(coordinator, envelope):
                     selected = selected.get("id") or selected.get("value")
                 if isinstance(selected, str) and selected.startswith("vayca:recommendation:"):
                     clicked = selected
-        from .runtime import _query_intent
-
         if clicked.startswith("vayca:recommendation:"):
             parts = clicked.split(":")
             recent = metadata.get("recommendation_options")
@@ -771,7 +849,11 @@ async def plan_reply(coordinator, envelope):
     if len(text) > 2000:
         return "Please send one plan at a time, under 2,000 characters."
     selected = (
-        await coordinator.get_trip(envelope.tenant_id, envelope.user_id, UUID(question["trip_id"]))
+        await coordinator.get_trip(envelope.tenant_id, envelope.user_id, UUID(planning["trip_id"]))
+        if planning_answers is not None
+        else await coordinator.get_trip(
+            envelope.tenant_id, envelope.user_id, UUID(question["trip_id"])
+        )
         if answering_interests
         else await coordinator.get_query_trip(envelope)
     )
@@ -818,6 +900,39 @@ async def plan_reply(coordinator, envelope):
 
         from .recommendations import recommend
 
+        if is_broad_sightseeing_request(text) and planning_answers is None:
+            days = len(trip_days(view))
+            state = {
+                "trip_id": str(trip_id),
+                "query": text[:300],
+                "answers": {},
+                "token": str(uuid4()),
+                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            }
+            async with coordinator._unit_of_work() as uow:
+                row = await uow.repository.find_conversation_by_thread(
+                    envelope.tenant_id,
+                    owner_user_id=envelope.user_id,
+                    provider=envelope.provider,
+                    channel=envelope.channel,
+                    external_thread_id=envelope.external_thread_id,
+                )
+                await uow.repository.session.refresh(row, with_for_update=True)
+                row.metadata_json = {
+                    **row.metadata_json,
+                    "itinerary_question": state,
+                    "pending_trip_preference": None,
+                    "recommendation_question": None,
+                    "plan_clarification": None,
+                }
+                prompt, choices = sightseeing_prompt(state)
+                return await queue_reply(
+                    coordinator,
+                    uow.repository,
+                    envelope,
+                    f"Let's shape your {days}-day {view['trip']['name']} plan.\n{prompt}",
+                    choices=choices,
+                )
         interests = metadata.get("trip_interests", {}).get(str(trip_id), {}).get("text", "")
         if not interests and not is_broad_sightseeing_request(text):
             async with coordinator._unit_of_work() as uow:
@@ -911,6 +1026,7 @@ async def plan_reply(coordinator, envelope):
                 "interests": interests,
                 "run_id": envelope.metadata.get("agent_run_id"),
                 "received_at": envelope.timestamp,
+                "sightseeing": planning_answers,
                 "mode": (
                     RecommendationMode.DISCOVERY
                     if any(term in lowered for term in ("hidden gem", "offbeat", "niche"))
@@ -966,6 +1082,16 @@ async def plan_reply(coordinator, envelope):
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "plan_clarification": None,
+                **(
+                    {
+                        "itinerary_drafts": {
+                            **conversation.metadata_json.get("itinerary_drafts", {}),
+                            str(trip_id): result,
+                        }
+                    }
+                    if result.get("itinerary")
+                    else {}
+                ),
                 "recommendation_options": {
                     "trip_id": str(trip_id),
                     "selection_token": selection_token,
@@ -983,7 +1109,22 @@ async def plan_reply(coordinator, envelope):
             )
             heading = "Starter itinerary" if is_broad_sightseeing_request(text) else "Ideas"
             lines = [f"*{heading} for {view['trip']['name']}*"]
-            for index, option in enumerate(result["options"], 1):
+            draft = result.get("itinerary")
+            if draft:
+                choices = None
+                lines.append(
+                    f"{draft['planned_count']} of {draft['target_count']} new stops · "
+                    f"{len(draft['days'])} days"
+                )
+                for day in draft["days"][:3]:
+                    names = [result["options"][i]["title"][:35] for i in day["option_indices"]]
+                    lines.append(f"\n{day['date'][5:]} · " + (" → ".join(names) or "Open time"))
+                if len(draft["days"]) > 3:
+                    lines.append(f"\nAll {len(draft['days'])} days are in your plan link.")
+                lines.append("\nDraft order; hours and travel times need checking.")
+                if draft["planned_count"] < draft["target_count"]:
+                    lines.append("Some slots remain open: too few distinct nearby places verified.")
+            for index, option in enumerate([] if draft else result["options"], 1):
                 prefix = "•" if choices else f"{index}."
                 title = option["title"][:80]
                 lines.append(

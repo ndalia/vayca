@@ -88,7 +88,9 @@ def _tokens(value: str) -> set[str]:
 def _filter_entity_type(
     request: RecommendationRequest, candidate: RecommendationCandidate
 ) -> FilterDecision:
-    if request.entity_type in {"activity", "any"} and is_broad_sightseeing_request(request.query):
+    if request.entity_type in {"activity", "any"} and (
+        request.sightseeing or is_broad_sightseeing_request(request.query)
+    ):
         generic_types = {
             "airport",
             "airport_terminal",
@@ -575,7 +577,7 @@ class RecommendationEngine:
         raw = await provider.search(request, limit=min(100, max(request.limit * 10, 20)))
         provider_calls = int(getattr(provider, "last_search_provider_calls", 1))
         provider_cache_hit = bool(getattr(provider, "last_search_cache_hit", False))
-        provider_failures = 0
+        provider_failures = int(getattr(provider, "last_search_provider_failures", 0))
         if routing_provider is not None:
             raw, route_calls, route_failures = await _route_annotated_places(
                 raw,

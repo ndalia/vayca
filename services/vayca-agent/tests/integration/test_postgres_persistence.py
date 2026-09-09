@@ -234,7 +234,7 @@ async def test_named_itinerary_overrides_active_trip(engine):
     )
     assert isinstance(mismatch, str) and "Which trip?" in mismatch
     # Initial interests are resumed for the original trip, without contaminating another trip.
-    query = envelope.model_copy(update={"text": "What should we do in Seattle?"})
+    query = envelope.model_copy(update={"text": "Recommend a museum in Seattle"})
     assert "what sounds fun" in await runtime._trip_query_reply(query)
     calls = []
 
@@ -280,7 +280,7 @@ async def test_named_itinerary_overrides_active_trip(engine):
     assert "1. Museum" in await runtime._trip_query_reply(query)
     assert len(calls) == 2  # Uses the saved trip answer; does not ask again.
     assert "what sounds fun" in await runtime._trip_query_reply(
-        envelope.model_copy(update={"text": "Recommend things to do for my STL trip"})
+        envelope.model_copy(update={"text": "Recommend a museum for my STL trip"})
     )
     async with coordinator._unit_of_work() as uow:
         conversation = await uow.repository.find_conversation_by_thread(

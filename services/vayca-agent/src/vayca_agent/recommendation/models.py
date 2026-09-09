@@ -314,6 +314,11 @@ class SocialRecommendationSignal(DomainModel):
     interaction: str = Field(min_length=1, max_length=40)
 
 
+class SightseeingPreferences(DomainModel):
+    famous_share: float = Field(ge=0, le=1)
+    stops_per_day: int = Field(ge=1, le=6)
+
+
 class RecommendationRequest(DomainModel):
     """Stable input contract consumed by retrieval, ranking and explanations."""
 
@@ -325,7 +330,8 @@ class RecommendationRequest(DomainModel):
     intent: RecommendationIntent | None = None
     constraints: RecommendationConstraints = Field(default_factory=RecommendationConstraints)
     context: TripContext = Field(default_factory=TripContext)
-    limit: int = Field(default=5, ge=1, le=20)
+    limit: int = Field(default=5, ge=1, le=180)
+    sightseeing: SightseeingPreferences | None = None
     pack_id: str | None = Field(default=None, max_length=100)
     pack_version: int | None = Field(default=None, ge=1)
     policy: str = Field(default="PROVEN_ONLY", max_length=80)
@@ -445,9 +451,9 @@ class RecommendationResult(DomainModel):
     filtered_count: int = Field(ge=0)
     filter_reasons: dict[str, int] = Field(default_factory=dict)
     candidate_evaluations: list[RecommendationCandidateEvaluation] = Field(
-        default_factory=list, max_length=100
+        default_factory=list, max_length=200
     )
-    results: list[RankedCandidate] = Field(default_factory=list, max_length=20)
+    results: list[RankedCandidate] = Field(default_factory=list, max_length=180)
     policy: str = "PROVEN_ONLY"
     requested_count: int = Field(default=0, ge=0)
     returned_count: int = Field(default=0, ge=0)

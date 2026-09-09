@@ -29,14 +29,17 @@ from vayca_agent.recommendation import (
 from vayca_agent.recommendation import (
     RecommendationRequest as PipelineRequest,
 )
+from vayca_agent.recommendation.models import SightseeingPreferences
 
 from .plans import agenda
+from .sightseeing import build_day_draft, trip_days
 from .trip_dna import build_trip_dna
 
 
 class RecommendationRequest(BaseModel):
     query: str = Field(min_length=5, max_length=300)
     mode: RecommendationMode = RecommendationMode.SAFE
+    sightseeing: SightseeingPreferences | None = None
 
 
 class Option(BaseModel):
@@ -255,6 +258,10 @@ def _google_options(result):
                 if isinstance(place.metadata.get("outdoor"), bool)
                 else None,
             ).model_dump()
+            | {
+                "place_id": place.id,
+                "discovery_lane": place.metadata.get("discovery_lane"),
+            }
         )
     return options
 
@@ -448,6 +455,7 @@ async def recommend(
     run_id=None,
     received_at=None,
     mode=RecommendationMode.SAFE,
+    sightseeing=None,
 ):
     backend = getattr(coordinator, "recommendation_backend", "web")
     if backend in {"google_places", "overture_google"}:
@@ -456,8 +464,12 @@ async def recommend(
     elif coordinator.recommendation_client is None and coordinator.recommendation_provider is None:
         raise ValueError("Web recommendations are not configured.")
     tenant_id, user_id, trip_id = scope
+    if sightseeing is not None:
+        sightseeing = SightseeingPreferences.model_validate(sightseeing)
+        if backend not in {"google_places", "overture_google"}:
+            raise ValueError("Full trip planning needs Google Places configured.")
     recommendation_request_id = uuid4()
-    pack = _recommendation_pack(query)
+    pack = default_pack_loader().load("general") if sightseeing else _recommendation_pack(query)
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
         view = await agenda(repo, *scope)
@@ -525,6 +537,8 @@ async def recommend(
         received_at=received_at,
     )
     context = context.model_copy(update={"trip_id": trip_id})
+    if sightseeing:
+        context = TripContext(trip_id=trip_id, destination=view["trip"]["destination"])
     parsed_intent, parsed_constraints = parse_recommendation_query(
         " ".join(part for part in (query, effective_interests) if part)
     )
@@ -535,6 +549,8 @@ async def recommend(
         else mode
     )
     requested_limit = 8 if is_broad_sightseeing_request(query) else 3
+    if sightseeing:
+        requested_limit = min(180, len(trip_days(view)) * sightseeing.stops_per_day * 2)
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,
         user_id=user_id,
@@ -544,6 +560,7 @@ async def recommend(
         constraints=parsed_constraints,
         context=context,
         limit=requested_limit,
+        sightseeing=sightseeing,
         pack_id=pack.id,
         pack_version=pack.version,
         policy=getattr(coordinator, "recommendation_policy", "PROVEN_ONLY"),
@@ -715,6 +732,7 @@ async def recommend(
         )
     return {
         "options": options,
+        "itinerary": build_day_draft(options, view, sightseeing) if sightseeing else None,
         "recommendation": {
             "request_id": str(recommendation_request_id),
             "pack_id": ranking.pack_id,

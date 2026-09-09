@@ -330,9 +330,39 @@ document.addEventListener('visibilitychange', refreshOnReturn);
 function renderRecommendations(result) {
   $('options').replaceChildren();
   $('research-message').textContent = result?.notice || '';
+  if (result?.questions) {
+    const answers = {};
+    const ask = (index) => {
+      $('options').replaceChildren();
+      const question = result.questions[index];
+      $('options').append(element('p', question.text));
+      question.options.forEach((label, choice) => {
+        const button = element('button', label, 'quiet');
+        button.addEventListener('click', async () => {
+          answers[question.key] = question.values[choice];
+          if (index + 1 < result.questions.length) return ask(index + 1);
+          $('options').replaceChildren();
+          $('research-message').textContent = 'Building your days from nearby places…';
+          try {
+            renderRecommendations(
+              await api('/recommendations', {
+                method: 'POST',
+                body: JSON.stringify({ query: result.query, sightseeing: answers }),
+              }),
+            );
+          } catch (error) {
+            $('research-message').textContent = error.message;
+          }
+        });
+        $('options').append(button);
+      });
+    };
+    ask(0);
+    return;
+  }
   if (!result?.options?.length) return;
   document.querySelector('.research').open = true;
-  result.options.forEach((option) => {
+  const renderOption = (option, container, suggestedDate) => {
     const row = element('article', null, 'option');
     row.append(element('h3', option.title), element('p', option.reason));
     const source = element('a', 'Source: ' + option.source_title);
@@ -358,13 +388,40 @@ function renderRecommendations(result) {
         status: 'idea',
         kind: option.kind,
         location: option.location,
-        note: option.reason + '\nSource: ' + option.source_url,
+        note:
+          (suggestedDate ? 'Suggested day: ' + suggestedDate + '\n' : '') +
+          option.reason +
+          '\nSource: ' +
+          option.source_url,
       }),
     );
     actions.append(button);
     row.append(actions);
-    $('options').append(row);
-  });
+    container.append(row);
+  };
+  if (result.itinerary) {
+    const draft = result.itinerary;
+    $('research-message').textContent =
+      `${draft.planned_count} of ${draft.target_count} new stops. ` + draft.notice;
+    draft.days.forEach((day) => {
+      const group = element('details');
+      group.append(
+        element('summary', dayText(day.date) + ' · ' + day.option_indices.length + ' ideas'),
+      );
+      if (day.existing_item_ids.length)
+        group.append(
+          element('p', day.existing_item_ids.length + ' existing plans kept; see your timeline.'),
+        );
+      if (day.unfilled_stops)
+        group.append(
+          element('p', day.unfilled_stops + ' open slots — more nearby places need checking.'),
+        );
+      day.option_indices.forEach((index) => renderOption(result.options[index], group, day.date));
+      $('options').append(group);
+    });
+  } else {
+    result.options.forEach((option) => renderOption(option, $('options')));
+  }
 }
 $('research-form').addEventListener('submit', async (event) => {
   event.preventDefault();

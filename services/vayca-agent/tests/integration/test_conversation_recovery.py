@@ -264,7 +264,7 @@ async def test_conversation_command_commits_reply_or_rolls_back(
     if command in {"clarify", "trip_question"}:
         assert after["metadata"]["plan_clarification"] == text
     if command == "recommend":
-        assert after["metadata"]["recommendation_question"]["query"] == text
+        assert after["metadata"]["itinerary_question"]["query"] == text
     if command == "feedback":
         assert [kind for _, kind in after["audits"]].count("agent.feedback") == 1
     assert [row for row in after["preferences"] if row[0] == peer] == [

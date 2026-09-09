@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -265,6 +266,11 @@ class OvertureGooglePlaceProvider:
         self.shortlist_multiplier = max(1, shortlist_multiplier)
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
+        if request.sightseeing:
+            places = await self.enrichment.search(request, limit=limit)
+            self.last_search_provider_calls = self.enrichment.last_search_provider_calls
+            self.last_search_provider_failures = self.enrichment.last_search_provider_failures
+            return places
         discovered = await self.discovery.search(request, limit=min(100, max(limit * 5, 20)))
         shortlist = [
             place
@@ -360,6 +366,9 @@ class GooglePlacesProvider:
         self.last_search_provider_calls = 0
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
+        self.last_search_provider_failures = 0
+        if request.sightseeing is not None:
+            return await self._sightseeing_search(request)
         query = _provider_query(request)
         places = await self._search_values(query, limit=limit)
         entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
@@ -370,6 +379,53 @@ class GooglePlacesProvider:
             )
             if place is not None
         ]
+
+    async def _sightseeing_search(self, request):
+        destination = request.context.destination
+        if not destination:
+            raise ValueError("A destination is required to plan sightseeing")
+        themes = (
+            "landmarks and monuments",
+            "museums and cultural attractions",
+            "parks and gardens",
+            "neighborhoods and markets",
+        )
+        lanes = [("famous", "famous must-see"), ("local", "less-known local")]
+        if request.sightseeing.famous_share == 0:
+            lanes = lanes[1:]
+        elif request.sightseeing.famous_share == 1:
+            lanes = lanes[:1]
+        places, failures = [], 0
+        # Interleave lanes so a smaller budget still searches both styles.
+        searches = [
+            (lane, f"{prefix} {theme} in {destination}")
+            for theme in themes
+            for lane, prefix in lanes
+        ][: request.provider_call_budget]
+        semaphore = asyncio.Semaphore(2)
+
+        async def search(query):
+            async with semaphore:
+                try:
+                    return await self._search_values(query, limit=20)
+                except (httpx.HTTPError, ValueError):
+                    return None
+
+        batches = await asyncio.gather(*(search(query) for _, query in searches))
+        for (lane, _), values in zip(searches, batches, strict=True):
+            if values is None:
+                failures += 1
+                continue
+            for value in values:
+                place = self._normalize(value, "activity", len(places) + 1)
+                if place:
+                    place.metadata["discovery_lane"] = lane
+                    places.append(place)
+        self.last_search_provider_calls = len(searches)
+        self.last_search_provider_failures = failures
+        if not places and failures:
+            raise ValueError("Sightseeing searches failed")
+        return places
 
     async def enrich(self, place: Place) -> Place:
         query = " ".join(part for part in (place.name, place.address) if part)
@@ -613,13 +669,18 @@ class CachedPlaceProvider:
         if cached is not None and cached[0] > now:
             self.last_search_cache_hit = True
             self.last_search_provider_calls = 0
+            self.last_search_provider_failures = 0
             return list(cached[1])
         self.last_search_cache_hit = False
         places = tuple(await self.provider.search(request, limit=limit))
         self.last_search_provider_calls = int(
             getattr(self.provider, "last_search_provider_calls", 1)
         )
-        self._put(self._search_cache, key, places, now)
+        self.last_search_provider_failures = int(
+            getattr(self.provider, "last_search_provider_failures", 0)
+        )
+        if not self.last_search_provider_failures:
+            self._put(self._search_cache, key, places, now)
         return list(places)
 
     async def details(self, place: Place) -> Place:
@@ -672,6 +733,7 @@ def _request_cache_key(request: RecommendationRequest, limit: int) -> str:
         "constraints": request.constraints.model_dump(mode="json"),
         "context": context,
         "limit": limit,
+        "sightseeing": request.sightseeing.model_dump() if request.sightseeing else None,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
 

@@ -94,7 +94,7 @@ async def test_plan_reply_state_is_atomic(engine, monkeypatch, command, fault): 
             "plan_clarification": "Add lunch with friends",
             "recommendation_question": {
                 "trip_id": str(trip.id),
-                "query": "What should I do?",
+                "query": "Recommend a museum",
                 "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
             },
             "trip_interests": {}
@@ -154,7 +154,7 @@ async def test_plan_reply_state_is_atomic(engine, monkeypatch, command, fault): 
     text = (
         "Museums, under $30"
         if command.startswith("interest")
-        else "What should I do?"
+        else "Recommend a museum"
         if command.startswith("recommend")
         else "What am I doing tomorrow?"
         if command.startswith("tomorrow")

@@ -76,6 +76,9 @@ class RecommendationStore:
                         "source": "recommendation_pipeline",
                         "policy": request.policy,
                         "provider_call_budget": request.provider_call_budget,
+                        "sightseeing": request.sightseeing.model_dump()
+                        if request.sightseeing
+                        else None,
                     },
                 )
             )

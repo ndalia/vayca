@@ -80,6 +80,27 @@ Places API (New) adapter and the same deterministic ranking pipeline. Results li
 they are suggestions, not reservations. Leave the provider as `web` to keep the existing OpenAI
 web-search path.
 
+## Multi-day sightseeing drafts
+
+Broad sightseeing requests now ask two trip-specific questions before searching, even when a
+profile already exists: famous/local balance and activities per day. WhatsApp presents three
+tap choices for each and also accepts explicit percentages and 1–6 activities per day. The
+private editor asks the same questions. Choices are stored with the owning conversation and
+trip, and stale buttons cannot answer a newer question.
+
+Google Places searches up to eight category/style combinations, two at a time, within the
+configured provider call budget. Source and quality gates still apply. A ten-day trip targets
+30 stops at three per day or 50 at five per day. Existing dated commitments consume capacity;
+existing titles and duplicate places are excluded. Missing coordinates and unsuitable results
+leave visible open slots rather than fabricated places. Trips are bounded to 30 days per draft.
+
+The famous/local split is a retrieval preference, not a verified measure of how famous a venue
+is. Days use straight-line geographic proximity (an 8 km group radius) and do not claim walking
+times, opening hours, ticket availability, or exact schedules. Drafts persist in the owned
+conversation and remain available through refreshed private links. Each day expands into its
+sources and editable ideas; saving an idea preserves the suggested day in its notes. Existing
+bookings are never overwritten. Full route-time and opening-hour scheduling remain future work.
+
 ## Verification
 
 - 58 service/channel/API/graph/schema tests and 7 isolated PostgreSQL tests passed.

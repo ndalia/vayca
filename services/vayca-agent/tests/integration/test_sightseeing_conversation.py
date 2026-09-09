@@ -1,0 +1,113 @@
+"""Questionnaire to persisted day draft through the real inbox and private editor."""
+
+from datetime import date
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select
+from tests.integration.test_channel_linking import envelope, setup
+from tests.integration.test_inbox import runtime_for
+from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
+
+from vayca_agent.api.itinerary import get_agenda
+from vayca_agent.db.models import Conversation, OutboundDelivery, TripItem
+from vayca_agent.db.session import UnitOfWork
+from vayca_agent.recommendation import Place, StaticPlaceProvider
+from vayca_agent.services.inbox import process, receive
+from vayca_agent.services.plans import issue_grant
+
+
+@pytest.mark.asyncio
+async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(engine):  # noqa: F811
+    factory, tenant, _, owner, peer = await setup(engine)
+    runtime = runtime_for(factory, [])
+    runtime.coordinator.itinerary_base_url = "https://example.com"
+    runtime.coordinator.recommendation_backend = "google_places"
+    runtime.coordinator.place_provider = StaticPlaceProvider(
+        [
+            Place(
+                id=f"place-{i}",
+                provider="google_places",
+                provider_id=f"place-{i}",
+                entity_type="activity",
+                name=f"Attraction {i}",
+                address=f"{i} Paris Street",
+                categories=["tourist_attraction"],
+                website=f"https://example.com/place/{i}",
+                rating=4.8,
+                review_count=10000,
+                latitude=48.85 + (i % 10) * 0.001,
+                longitude=2.3 + (i // 10) * 0.001,
+                metadata={
+                    "business_status": "OPERATIONAL",
+                    "existence_confidence": 0.95,
+                    "discovery_lane": "famous" if i < 40 else "local",
+                },
+            )
+            for i in range(80)
+        ]
+    )
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    message, _ = await runtime.coordinator.persist_message(
+        source, thread_id=source.external_thread_id
+    )
+    async with UnitOfWork(factory) as uow:
+        trip = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Paris",
+            destination="Paris",
+            starts_on=date(2026, 10, 1),
+            ends_on=date(2026, 10, 10),
+            timezone="Europe/Paris",
+        )
+        row = await uow.session.get(Conversation, message.conversation_id)
+        row.metadata_json = {
+            "active_trip_id": str(trip.id),
+            "trip_interests": {str(trip.id): {"text": "Culture"}},
+        }
+
+    async def send(text, click=None):
+        incoming = envelope(tenant, text).model_copy(
+            update={"user_id": owner, "metadata": {"interactive_reply_id": click} if click else {}}
+        )
+        job = await receive(
+            runtime.coordinator,
+            incoming,
+            "whatsapp",
+            incoming.external_message_id,
+            {},
+            incoming.external_thread_id,
+        )
+        assert await process(runtime, tenant, UUID(job["work_id"])) == "completed"
+        async with factory() as session:
+            row = await session.scalar(
+                select(OutboundDelivery).order_by(OutboundDelivery.created_at.desc()).limit(1)
+            )
+            return row.message
+
+    first = await send("Give me a whole itinerary for Paris")
+    assert "balance" in first["text"]
+    buttons = first["metadata"]["whatsapp_choices"]
+    second = await send("50/50 mix", buttons[1]["id"])
+    assert "activities per day" in second["text"]
+    stale = await send("80% famous", buttons[0]["id"])
+    assert "expired" in stale["text"]
+    result = await send("5 · Packed", second["metadata"]["whatsapp_choices"][2]["id"])
+    assert "50 of 50" in result["text"]
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        assert row.metadata_json["itinerary_question"] is None
+        draft = row.metadata_json["itinerary_drafts"][str(trip.id)]
+        assert draft["itinerary"]["planned_count"] == 50
+        assert len(draft["itinerary"]["days"]) == 10
+        assert not list(await uow.session.scalars(select(TripItem)))
+        # Expiring transient recommendations leaves the owned draft reachable by a new link.
+        row.metadata_json = {**row.metadata_json, "recommendation_options": None}
+        token = await issue_grant(uow.repo, source, trip.id)
+    response = await get_agenda((runtime.coordinator, (tenant, owner, trip.id), token))
+    import json
+
+    assert json.loads(response.body)["recommendations"]["itinerary"]["planned_count"] == 50
+    next_request = await send("More recommendations for Paris")
+    assert "balance" in next_request["text"]  # Stored tastes never bypass confirmation.
