@@ -9,7 +9,12 @@ from vayca_agent.recommendation import (
     default_pack_loader,
 )
 from vayca_agent.recommendation.models import SightseeingPreferences
-from vayca_agent.services.sightseeing import QUESTIONS, build_day_draft, parse_answer
+from vayca_agent.services.sightseeing import (
+    QUESTIONS,
+    _opening_windows,
+    build_day_draft,
+    parse_answer,
+)
 
 
 def example_view():
@@ -100,6 +105,7 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
     def respond(request):
         import json
 
+        assert "places.regularOpeningHours" in request.headers["X-Goog-FieldMask"]
         query = json.loads(request.content)
         queries.append(query)
         return httpx.Response(
@@ -110,6 +116,7 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
                         "id": f"{len(queries)}-{i}",
                         "displayName": {"text": f"Place {len(queries)}-{i}"},
                         "location": {"latitude": 48.85, "longitude": 2.3},
+                        "regularOpeningHours": {"periods": [{"open": {"day": 0}}]},
                     }
                     for i in range(20)
                 ]
@@ -135,3 +142,104 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
     assert len(places) == result.retrieved_count == 160
     assert {p.metadata["discovery_lane"] for p in places} == {"famous", "local"}
     assert all(q["pageSize"] == 20 and q["textQuery"].endswith("in Paris") for q in queries)
+    assert all(p.metadata["regular_opening_hours"] for p in places)
+
+
+def test_timed_drafts_respect_hours_durations_meals_and_reuse_closed_candidates_later():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-02"
+    options = example_options()[:10]
+    for option in options:
+        option["categories"] = ["museum"]
+        option["regular_opening_hours"] = {
+            "periods": [{"open": {"day": 5, "hour": 9}, "close": {"day": 5, "hour": 18}}]
+        }
+    draft = build_day_draft(options, view, SightseeingPreferences(famous_share=1, stops_per_day=5))
+    assert draft["days"][0]["schedule"] == []  # Closed Thursday, retained for Friday.
+    schedule = draft["days"][1]["schedule"]
+    assert len(schedule) == 3  # Five two-hour visits cannot fit a nine-hour day.
+    assert draft["planned_count"] == 3
+    for stop in schedule:
+        assert stop["visit_minutes"] == 120
+        assert stop["hours_status"] == "regular_hours"
+        assert stop["ends_local"] <= "2026-10-02T18:00"
+        assert (
+            stop["ends_local"] <= "2026-10-02T12:30" or stop["starts_local"] >= "2026-10-02T13:30"
+        )
+    assert schedule[1]["travel_minutes"] > 0
+
+
+def test_existing_bookings_block_time_across_midnight_in_trip_timezone_without_mutation():
+    from copy import deepcopy
+
+    view = example_view()
+    view["trip"].update(ends_on="2026-10-01", timezone="Europe/Paris")
+    view["items"] = [
+        {
+            "id": "flight",
+            "title": "Overnight flight",
+            "kind": "flight",
+            "status": "planned",
+            "starts_at": "2026-09-30T22:00:00+00:00",
+            "ends_at": "2026-10-01T08:00:00+00:00",
+            "starts_local": "2026-09-30T15:00",
+            "ends_local": "2026-10-01T10:00",
+        },
+        {
+            "id": "lunch",
+            "title": "Lunch booking",
+            "kind": "dining",
+            "status": "planned",
+            "starts_local": "2026-10-01T12:00",
+            "ends_local": "2026-10-01T14:00",
+        },
+        {
+            "id": "hotel",
+            "title": "Hotel",
+            "kind": "hotel",
+            "status": "planned",
+            "starts_local": "2026-10-01T00:00",
+            "ends_local": "2026-10-02T23:00",
+        },
+    ]
+    original = deepcopy(view)
+    draft = build_day_draft(
+        example_options(), view, SightseeingPreferences(famous_share=1, stops_per_day=5)
+    )
+    day = draft["days"][0]
+    assert day["existing_item_ids"] == ["flight", "lunch"]
+    assert day["schedule"][0]["starts_local"] == "2026-10-01T14:30"
+    assert day["schedule"][0]["travel_source"] == "unknown_transfer"
+    assert day["schedule"][0]["travel_minutes"] is None
+    assert len(day["schedule"]) == 3
+    assert day["warnings"]
+    assert view == original
+    del view["items"][0]["ends_at"]
+    del view["items"][0]["ends_local"]
+    draft = build_day_draft(
+        example_options(), view, SightseeingPreferences(famous_share=1, stops_per_day=5)
+    )
+    assert draft["planned_count"] == 0  # Unknown flight end is not free time.
+
+
+@pytest.mark.parametrize(
+    "periods,day,windows,status",
+    [
+        ([{"open": {"day": 0}}], "2026-10-01", [(0, 1440)], "regular_hours"),
+        (
+            [{"open": {"day": 6, "hour": 22}, "close": {"day": 0, "hour": 10}}],
+            "2026-10-04",
+            [(0, 600)],
+            "regular_hours",
+        ),
+        ([], "2026-10-01", [], "regular_hours"),
+        ([{"open": {"day": 4, "hour": 25}}], "2026-10-01", [(0, 1440)], "unknown"),
+        ([{"open": {}}], "2026-10-01", [(0, 1440)], "unknown"),
+        (None, "2026-10-01", [(0, 1440)], "unknown"),
+    ],
+)
+def test_regular_hours_handle_week_wrap_and_missing_evidence(periods, day, windows, status):
+    assert _opening_windows({"regular_opening_hours": {"periods": periods}}, day) == (
+        windows,
+        status,
+    )

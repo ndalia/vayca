@@ -1121,9 +1121,15 @@ async def plan_reply(coordinator, envelope):
                     lines.append(f"\n{day['date'][5:]} · " + (" → ".join(names) or "Open time"))
                 if len(draft["days"]) > 3:
                     lines.append(f"\nAll {len(draft['days'])} days are in your plan link.")
-                lines.append("\nDraft order; hours and travel times need checking.")
+                lines.append(
+                    "\nTimed draft with breaks and booking buffers. "
+                    "Visit/walk times are estimates; confirm hours and tickets."
+                )
                 if draft["planned_count"] < draft["target_count"]:
-                    lines.append("Some slots remain open: too few distinct nearby places verified.")
+                    lines.append(
+                        "Some slots remain open: not enough nearby places fit "
+                        "the available time and known hours."
+                    )
             for index, option in enumerate([] if draft else result["options"], 1):
                 prefix = "•" if choices else f"{index}."
                 title = option["title"][:80]

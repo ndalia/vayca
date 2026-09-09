@@ -407,7 +407,7 @@ class GooglePlacesProvider:
         async def search(query):
             async with semaphore:
                 try:
-                    return await self._search_values(query, limit=20)
+                    return await self._search_values(query, limit=20, opening_hours=True)
                 except (httpx.HTTPError, ValueError):
                     return None
 
@@ -440,13 +440,16 @@ class GooglePlacesProvider:
         ]
         return normalized[0] if normalized else place
 
-    async def _search_values(self, query: str, *, limit: int) -> list[dict]:
+    async def _search_values(
+        self, query: str, *, limit: int, opening_hours: bool = False
+    ) -> list[dict]:
         self.last_search_provider_calls = 1
         response = await self._client.post(
             f"{self._base_url}/places:searchText",
             headers={
                 "X-Goog-Api-Key": self._api_key,
-                "X-Goog-FieldMask": self.field_mask,
+                "X-Goog-FieldMask": self.field_mask
+                + (",places.regularOpeningHours" if opening_hours else ""),
             },
             json={"textQuery": query, "pageSize": min(max(limit, 1), 20)},
         )
@@ -544,6 +547,7 @@ class GooglePlacesProvider:
             metadata={
                 "retrieval_position": position,
                 "google_types": types,
+                "regular_opening_hours": value.get("regularOpeningHours"),
                 "business_status": _text(value.get("businessStatus")),
                 "existence_confidence": 0.95,
                 "evidence_source_count": 1,

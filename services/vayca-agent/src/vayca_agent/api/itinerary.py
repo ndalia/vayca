@@ -11,6 +11,7 @@ from vayca_agent.api.dependencies import get_container
 from vayca_agent.db.models import Conversation
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.recommendation import is_broad_sightseeing_request
+from vayca_agent.recommendation.models import SightseeingPreferences
 from vayca_agent.services.plans import (
     PlanConflict,
     PlanCreate,
@@ -20,7 +21,7 @@ from vayca_agent.services.plans import (
     save_plan,
 )
 from vayca_agent.services.recommendations import RecommendationRequest, recommend
-from vayca_agent.services.sightseeing import QUESTIONS
+from vayca_agent.services.sightseeing import QUESTIONS, build_day_draft
 
 router = APIRouter(prefix="/itinerary", tags=["itinerary"])
 ASSETS = Path(__file__).parents[1] / "static" / "itinerary"
@@ -80,6 +81,17 @@ async def get_agenda(auth=Depends(access)):
             result["recommendations"] = conversation.metadata_json.get("itinerary_drafts", {}).get(
                 str(scope[2])
             )
+        suggestions = result["recommendations"]
+        if suggestions and suggestions.get("itinerary"):
+            # Replan from current owned commitments without another provider call or DB write.
+            result["recommendations"] = {
+                **suggestions,
+                "itinerary": build_day_draft(
+                    suggestions["options"],
+                    result,
+                    SightseeingPreferences(**suggestions["itinerary"]["preferences"]),
+                ),
+            }
     return JSONResponse(result, headers=HEADERS)
 
 

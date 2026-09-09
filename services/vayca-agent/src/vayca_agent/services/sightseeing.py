@@ -2,7 +2,8 @@
 
 import math
 import re
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from vayca_agent.recommendation.models import SightseeingPreferences
 
@@ -70,16 +71,119 @@ def _distance(a, b):
     return 6371 * 2 * math.asin(min(1, math.sqrt(h)))
 
 
+def _opening_windows(option, day):
+    """Regular weekly hours, not a promise about holidays or ticket availability."""
+    hours = option.get("regular_opening_hours")
+    periods = hours.get("periods") if isinstance(hours, dict) else None
+    if not isinstance(periods, list):
+        return [(0, 1440)], "unknown"
+    windows = []
+    weekday = (date.fromisoformat(day).weekday() + 1) % 7
+
+    def minute(point):
+        if "day" not in point:
+            raise ValueError("Missing opening day")
+        values = [point.get(key, 0) for key in ("day", "hour", "minute")]
+        if any(type(v) is not int for v in values) or not all(
+            0 <= v < bound for v, bound in zip(values, (7, 24, 60), strict=True)
+        ):
+            raise ValueError("Invalid opening point")
+        return values[0] * 1440 + values[1] * 60 + values[2]
+
+    try:
+        for period in periods:
+            opened = minute(period["open"])
+            if "close" not in period:
+                if opened == 0:
+                    return [(0, 1440)], "regular_hours"
+                raise ValueError("Incomplete opening period")
+            closed = minute(period["close"])
+            if closed <= opened:
+                closed += 7 * 1440
+            for offset in (-7 * 1440, 0, 7 * 1440):
+                start = max(0, opened + offset - weekday * 1440)
+                end = min(1440, closed + offset - weekday * 1440)
+                if start < end:
+                    windows.append((start, end))
+    except (KeyError, TypeError, ValueError, AttributeError):
+        return [(0, 1440)], "unknown"
+    return sorted(windows), "regular_hours"
+
+
+def _visit_minutes(option):
+    # ponytail: category estimates; replace with user/venue durations when available.
+    categories = set(option.get("categories") or [])
+    if categories & {"amusement_park", "theme_park", "zoo"}:
+        return 300
+    if categories & {"museum", "art_gallery", "aquarium"}:
+        return 120
+    return 60
+
+
+def _busy_windows(existing, day, timezone):
+    midnight = datetime.fromisoformat(day)
+    fixed, busy, warnings = [], [], []
+    for item in existing:
+        if item.get("kind") == "hotel":
+            continue  # A hotel stay is not an all-day appointment.
+        points = []
+        for edge in ("starts", "ends"):
+            value = item.get(edge + "_at") if timezone else None
+            if value:
+                point = datetime.fromisoformat(value).astimezone(ZoneInfo(timezone))
+                point = point.replace(tzinfo=None)
+            else:
+                value = item.get(edge + "_local")
+                point = datetime.fromisoformat(value) if value else None
+            points.append(point)
+        start, end = points
+        if start is None:
+            continue
+        missing_end = end is None or end <= start
+        if missing_end:
+            end = start + timedelta(hours=24 if item.get("kind") == "flight" else 1)
+        before, after = (120, 60) if item.get("kind") == "flight" else (30, 30)
+        lower = (start - midnight).total_seconds() / 60 - before
+        upper = (end - midnight).total_seconds() / 60 + after
+        if lower < 1440 and upper > 0:
+            fixed.append(item)
+            busy.append((max(0, lower), min(1440, upper)))
+            if missing_end:
+                warnings.append(
+                    "An existing plan has no end time; its reserved time needs confirmation."
+                )
+    if fixed:
+        warnings.append("Travel to existing bookings is unknown; buffers are estimates.")
+    if not any(i.get("kind") == "dining" for i in fixed):
+        busy.append((750, 810))  # Keep a lunch break unless a meal is already planned.
+    return fixed, sorted(busy), warnings
+
+
+def _fit_stop(option, day, earliest, busy):
+    windows, status = _opening_windows(option, day)
+    duration = _visit_minutes(option)
+    for opened, closed in windows:
+        start = max(540, earliest, opened)
+        for lower, upper in busy:
+            if start < upper and start + duration > lower:
+                start = upper
+        if start + duration <= min(1080, closed):
+            return int(start), duration, status
+    return None
+
+
 def build_day_draft(options, view, preferences: SightseeingPreferences):
     """Group unique verified places; existing commitments consume daily capacity."""
     days = trip_days(view)
     existing = [i for i in view["items"] if i["status"] != "cancelled"]
     capacities = []
     for day in days:
-        fixed = [i for i in existing if (i.get("starts_local") or "").startswith(day)]
+        fixed, busy, warnings = _busy_windows(existing, day, view["trip"].get("timezone"))
         occupied = sum(i.get("kind") not in {"hotel", "transit"} for i in fixed)
-        capacities.append((day, fixed, max(0, preferences.stops_per_day - occupied)))
-    target = sum(capacity for _, _, capacity in capacities)
+        capacities.append(
+            (day, fixed, max(0, preferences.stops_per_day - occupied), busy, warnings)
+        )
+    target = sum(capacity for _, _, capacity, _, _ in capacities)
     known_titles = {i["title"].casefold().strip() for i in existing}
     candidates, seen = [], set()
     for index, option in enumerate(options):
@@ -97,36 +201,62 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
     chosen += [i for i in candidates if i not in chosen][: target - len(chosen)]
     reserves = [i for i in candidates if i not in chosen]
     draft = []
-    for day, fixed, capacity in capacities:
-        stops = []
-        if capacity and chosen:
-            # Prefer a group that fills the day over an isolated out-of-town attraction.
-            seed = next(
-                (
-                    i
-                    for i in chosen
-                    if sum(_distance(options[i], options[j]) <= 8 for j in [*chosen, *reserves])
-                    >= capacity
-                ),
-                chosen[0],
-            )
-            chosen.remove(seed)
-            stops.append(seed)
-        while stops and len(stops) < capacity:
-            nearby = [i for i in chosen if _distance(options[stops[0]], options[i]) <= 8]
-            if not nearby:
-                nearby = [i for i in reserves if _distance(options[stops[0]], options[i]) <= 8]
-            if not nearby:
+    for day, fixed, capacity, busy, warnings in capacities:
+        stops, schedule = [], []
+        cursor = 540
+        while len(stops) < capacity:
+            fits = []
+            for pool in (chosen, reserves):
+                for index in pool:
+                    option = options[index]
+                    if stops and _distance(options[stops[0]], option) > 8:
+                        continue
+                    # ponytail: buffered walking estimate, not a fetched route or transit ETA.
+                    travel = (
+                        math.ceil(_distance(options[stops[-1]], option) * 1.3 / 4 * 60) + 10
+                        if stops
+                        else 0
+                    )
+                    fit = _fit_stop(option, day, cursor + travel, busy)
+                    if fit:
+                        neighbors = sum(
+                            _distance(option, options[j]) <= 8 for j in [*chosen, *reserves]
+                        )
+                        fits.append(
+                            (fit[0], not stops and neighbors < capacity, travel, index, fit)
+                        )
+                if fits:
+                    break
+            if not fits:
                 break
-            nearest = min(nearby, key=lambda i: (_distance(options[stops[-1]], options[i]), i))
-            stops.append(nearest)
-            (chosen if nearest in chosen else reserves).remove(nearest)
+            _, _, travel, index, (start, duration, hours) = min(fits)
+            transfer_unknown = not stops or (
+                bool(fixed) and any(cursor < upper and start >= lower for lower, upper in busy)
+            )
+            stops.append(index)
+            (chosen if index in chosen else reserves).remove(index)
+            cursor = start + duration
+            schedule.append(
+                {
+                    "option_index": index,
+                    "starts_local": f"{day}T{start // 60:02d}:{start % 60:02d}",
+                    "ends_local": f"{day}T{cursor // 60:02d}:{cursor % 60:02d}",
+                    "visit_minutes": duration,
+                    "travel_minutes": None if transfer_unknown else travel,
+                    "travel_source": "unknown_transfer" if transfer_unknown else "estimated_walk",
+                    "hours_status": hours,
+                }
+            )
+        if any(s["hours_status"] == "unknown" for s in schedule):
+            warnings.append("Opening hours are missing for some stops.")
         draft.append(
             {
                 "date": day,
                 "option_indices": stops,
                 "existing_item_ids": [i["id"] for i in fixed],
                 "unfilled_stops": capacity - len(stops),
+                "schedule": schedule,
+                "warnings": warnings,
             }
         )
     selected = [i for day in draft for i in day["option_indices"]]
@@ -136,6 +266,8 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
         "target_count": target,
         "planned_count": len(selected),
         "famous_count": sum(options[i].get("discovery_lane") == "famous" for i in selected),
-        "notice": "Draft day order, grouped by approximate distance. Check opening hours and "
-        "travel times before scheduling. Existing plans are preserved.",
+        "notice": "Provisional 9am–6pm plan in the trip's timezone, with a meal break. "
+        "Visit lengths and walking times are estimates; regular opening hours are checked when "
+        "available. Confirm holiday hours, tickets and travel before booking. "
+        "Existing plans are preserved.",
     }

@@ -14,7 +14,7 @@ from vayca_agent.db.models import Conversation, OutboundDelivery, TripItem
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.recommendation import Place, StaticPlaceProvider
 from vayca_agent.services.inbox import process, receive
-from vayca_agent.services.plans import issue_grant
+from vayca_agent.services.plans import PlanInput, issue_grant, save_plan
 
 
 @pytest.mark.asyncio
@@ -109,5 +109,32 @@ async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(e
     import json
 
     assert json.loads(response.body)["recommendations"]["itinerary"]["planned_count"] == 50
+    for day in json.loads(response.body)["recommendations"]["itinerary"]["days"]:
+        assert len(day["schedule"]) == 5
+        assert [stop["option_index"] for stop in day["schedule"]] == day["option_indices"]
+        assert all(stop["ends_local"] <= day["date"] + "T18:00" for stop in day["schedule"])
+        assert day["warnings"]  # Missing hours remain explicit after persistence and reload.
+    async with UnitOfWork(factory) as uow:
+        await save_plan(
+            uow.repo,
+            tenant,
+            owner,
+            trip.id,
+            PlanInput(
+                title="Long lunch with friends",
+                kind="dining",
+                status="booked",
+                starts_local="2026-10-01T11:30",
+                duration_minutes=180,
+                timezone="Europe/Paris",
+            ),
+        )
+    refreshed = await get_agenda((runtime.coordinator, (tenant, owner, trip.id), token))
+    first_day = json.loads(refreshed.body)["recommendations"]["itinerary"]["days"][0]
+    assert len(first_day["existing_item_ids"]) == 1
+    for stop in first_day["schedule"]:
+        assert (
+            stop["ends_local"] <= "2026-10-01T11:00" or stop["starts_local"] >= "2026-10-01T15:00"
+        )
     next_request = await send("More recommendations for Paris")
     assert "balance" in next_request["text"]  # Stored tastes never bypass confirmation.

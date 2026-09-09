@@ -362,9 +362,33 @@ function renderRecommendations(result) {
   }
   if (!result?.options?.length) return;
   document.querySelector('.research').open = true;
-  const renderOption = (option, container, suggestedDate) => {
+  const renderOption = (option, container, suggestedDate, scheduled) => {
     const row = element('article', null, 'option');
     row.append(element('h3', option.title), element('p', option.reason));
+    if (scheduled) {
+      const clock = (value) =>
+        new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+      row.append(
+        element(
+          'p',
+          `${clock(scheduled.starts_local)}–${clock(scheduled.ends_local)} · ~${scheduled.visit_minutes} min visit`,
+        ),
+      );
+      row.append(
+        element(
+          'p',
+          (scheduled.travel_source === 'unknown_transfer'
+            ? 'Transfer to this stop needs checking · '
+            : scheduled.travel_minutes
+              ? `~${scheduled.travel_minutes} min estimated walk/buffer from previous stop · `
+              : '') +
+            (scheduled.hours_status === 'regular_hours'
+              ? 'Fits regular hours; confirm for your date.'
+              : 'Opening hours need checking.'),
+          'optional',
+        ),
+      );
+    }
     const source = element('a', 'Source: ' + option.source_title);
     source.href = option.source_url;
     source.target = '_blank';
@@ -390,6 +414,9 @@ function renderRecommendations(result) {
         location: option.location,
         note:
           (suggestedDate ? 'Suggested day: ' + suggestedDate + '\n' : '') +
+          (scheduled
+            ? `Provisional time: ${scheduled.starts_local.slice(11)}–${scheduled.ends_local.slice(11)}; confirm hours and travel.\n`
+            : '') +
           option.reason +
           '\nSource: ' +
           option.source_url,
@@ -414,9 +441,21 @@ function renderRecommendations(result) {
         );
       if (day.unfilled_stops)
         group.append(
-          element('p', day.unfilled_stops + ' open slots — more nearby places need checking.'),
+          element(
+            'p',
+            day.unfilled_stops +
+              ' open slots — no more nearby places fit the checked time windows.',
+          ),
         );
-      day.option_indices.forEach((index) => renderOption(result.options[index], group, day.date));
+      (day.warnings || []).forEach((warning) => group.append(element('p', warning, 'optional')));
+      day.option_indices.forEach((index) =>
+        renderOption(
+          result.options[index],
+          group,
+          day.date,
+          day.schedule?.find((stop) => stop.option_index === index),
+        ),
+      );
       $('options').append(group);
     });
   } else {
