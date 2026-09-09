@@ -97,21 +97,29 @@ def _observed_documents(world: EgoWorld) -> list[MemoryDocument]:
     return documents
 
 
-def _derived_documents(world: EgoWorld) -> list[MemoryDocument]:
+def _derived_documents(
+    world: EgoWorld, redact_derived_values: bool = False
+) -> list[MemoryDocument]:
     documents: list[MemoryDocument] = []
     for edge in sorted(world.relationships, key=lambda item: item.relationship_id):
         if edge.provenance != "derived" or edge.domain_id is None or edge.weight is None:
             continue
         source = world.pseudonyms.get(edge.source_user_id, "Person")
         target = world.pseudonyms.get(edge.target_user_id, "Person")
+        text = (
+            f"{source} has a domain-conditioned behavioral-affinity relationship with "
+            f"{target} in {edge.domain_id}."
+            if redact_derived_values
+            else (
+                f"{source}'s {edge.domain_id} behavioral affinity with {target} is "
+                f"{edge.weight:.4f}; support is {edge.support_count} shared items and "
+                f"confidence is {edge.confidence:.4f}."
+            )
+        )
         documents.append(
             MemoryDocument(
                 document_id=f"derived:{edge.relationship_id}",
-                text=(
-                    f"{source}'s {edge.domain_id} behavioral affinity with {target} is "
-                    f"{edge.weight:.4f}; support is {edge.support_count} shared items and "
-                    f"confidence is {edge.confidence:.4f}."
-                ),
+                text=text,
                 kind="derived_affinity",
                 payload={
                     "source_user_id": edge.source_user_id,
@@ -158,7 +166,9 @@ def _summary_documents(world: EgoWorld) -> list[MemoryDocument]:
     return documents
 
 
-def build_memory(world: EgoWorld, architecture: str) -> list[MemoryDocument]:
+def build_memory(
+    world: EgoWorld, architecture: str, redact_derived_values: bool = False
+) -> list[MemoryDocument]:
     """Build one bounded memory representation without exposing raw IDs in text."""
 
     if architecture not in ARCHITECTURES:
@@ -168,7 +178,9 @@ def build_memory(world: EgoWorld, architecture: str) -> list[MemoryDocument]:
     elif architecture == "static_social_graph":
         documents = _observed_documents(world)
     elif architecture == "social_context_graph":
-        documents = _observed_documents(world) + _derived_documents(world)
+        documents = _observed_documents(world) + _derived_documents(
+            world, redact_derived_values
+        )
     elif architecture == "generic_knowledge_graph":
         documents = _rating_documents(world, knowledge_graph=True) + _observed_documents(world)
     else:

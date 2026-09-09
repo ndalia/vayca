@@ -14,6 +14,15 @@ def test_phase2_memory_text_keeps_raw_ids_out_of_model_context(worlds):
             )
 
 
+def test_phase2_label_blind_memory_hides_derived_values(worlds):
+    documents = build_memory(worlds[0], "social_context_graph", redact_derived_values=True)
+    derived = [document for document in documents if document.kind == "derived_affinity"]
+    assert derived
+    assert all("support is" not in document.text for document in derived)
+    assert all("confidence is" not in document.text for document in derived)
+    assert all("behavioral affinity" not in document.text for document in derived)
+
+
 def test_phase2_offline_harness_runs_every_architecture(worlds, graph_data, config):
     _, _, _, affinities = graph_data
     questions = generate_questions(worlds, affinities, config)

@@ -134,8 +134,22 @@ UV_CACHE_DIR=.uv-cache uv run python scripts/run_phase2_llm.py \
 ```
 
 Use `--splits train dev test` for a full run or `--question-limit 1` for a seven-architecture
-connectivity smoke test. The default `configs/models.yaml` remains `provider: none`, so ordinary
+connectivity smoke test. Add `--redact-derived-values` for a label-blind SCG control that removes
+affinity weight, support, and confidence from derived-edge text while keeping the same questions.
+The default `configs/models.yaml` remains `provider: none`, so ordinary
 preprocessing and offline evaluations never make an API call.
+
+Audit a completed run and an optional label-blind control with:
+
+```bash
+UV_CACHE_DIR=.uv-cache uv run python scripts/audit_phase2.py \
+  --run results/phase2-llm/<run>/results.jsonl \
+  --redacted-run results/phase2-llm/<control-run>/results.jsonl
+```
+
+The audit reports candidate-position balance, accuracy by question type and gold position,
+evidence recall, paired bootstrap intervals, sign-flip diagnostics, and the paired label-blind
+comparison. It does not turn this small benchmark into a causal or unbiased estimate.
 
 ## Architecture
 

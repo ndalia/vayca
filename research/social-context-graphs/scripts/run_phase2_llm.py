@@ -72,6 +72,11 @@ def main() -> None:
     parser.add_argument("--splits", nargs="+", choices=("train", "dev", "test"), default=["test"])
     parser.add_argument("--question-limit", type=int)
     parser.add_argument("--architectures", nargs="+", choices=ARCHITECTURES, default=ARCHITECTURES)
+    parser.add_argument(
+        "--redact-derived-values",
+        action="store_true",
+        help="Remove SCG affinity values, support, and confidence from model-facing text",
+    )
     parser.add_argument("--processed-dir", help="Generated Phase I table directory")
     parser.add_argument("--benchmark-dir", help="Generated benchmark directory")
     parser.add_argument("--output-dir", help="Results directory")
@@ -104,8 +109,11 @@ def main() -> None:
         run_id,
         tuple(args.architectures),
         args.question_limit,
+        args.redact_derived_values,
     )
-    stats = summarize_phase2_llm(results, split_questions, client.model)
+    stats = summarize_phase2_llm(
+        results, split_questions, client.model, args.redact_derived_values
+    )
     viability_path = results_root / "data_viability.json"
     if viability_path.exists():
         viability = read_json(viability_path)
@@ -128,6 +136,7 @@ def main() -> None:
             "splits": args.splits,
             "question_limit_per_split": args.question_limit,
             "architectures": args.architectures,
+            "redact_derived_values": args.redact_derived_values,
             "config": config,
         },
     )

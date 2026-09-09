@@ -161,6 +161,7 @@ def evaluate_phase2_llm(
     experiment_id: str,
     architectures: tuple[str, ...] = ARCHITECTURES,
     question_limit_per_split: int | None = None,
+    redact_derived_values: bool = False,
 ) -> list[ExperimentResult]:
     """Evaluate identical prompts with one fixed downstream model."""
 
@@ -179,7 +180,7 @@ def evaluate_phase2_llm(
         seen_by_split: defaultdict[str, int] = defaultdict(int)
         for world_id in sorted(questions_by_world):
             world = world_by_id[world_id]
-            documents = build_memory(world, architecture)
+            documents = build_memory(world, architecture, redact_derived_values)
             retriever = _Retriever(documents, architecture, config)
             for split, question in questions_by_world[world_id]:
                 if (
@@ -218,8 +219,12 @@ def evaluate_phase2_llm(
                     ).hexdigest(),
                     "response_preview": response.text[:500],
                     "usage": response.usage,
-                    "prompt_template": "phase2_v1",
+                    "prompt_template": (
+                        "phase2_v1_label_blind" if redact_derived_values else "phase2_v1"
+                    ),
                     "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
+                    "prompt_char_count": len(prompt),
+                    "redact_derived_values": redact_derived_values,
                 }
                 if question.metadata.get("counterfactual_pair_id"):
                     metadata["counterfactual_pair_id"] = question.metadata[
@@ -243,6 +248,7 @@ def summarize_phase2_llm(
     results: list[ExperimentResult],
     split_questions: dict[str, list[BenchmarkQuestion]],
     model: str,
+    redact_derived_values: bool = False,
 ) -> dict[str, Any]:
     """Attach model provenance to the shared Phase II summary."""
 
@@ -259,6 +265,7 @@ def summarize_phase2_llm(
             "reasoner": "openai_responses_v1",
             "llm_status": "run",
             "llm_model": model,
+            "redact_derived_values": redact_derived_values,
             "llm_note": "Opt-in OpenAI Responses API run; model is recorded for reproducibility.",
         }
     )
@@ -273,6 +280,7 @@ def phase2_llm_markdown(stats: dict[str, Any], run_id: str) -> str:
         f"- Model: `{stats['llm_model']}`",
         f"- Questions: {stats['question_count']}",
         "- Reasoner: `openai_responses_v1`",
+        f"- Derived SCG values redacted: `{stats.get('redact_derived_values', False)}`",
         "",
         "| Architecture | Accuracy | Non-abstention | Abstention | Evidence recall | Mean docs |",
         "|---|---:|---:|---:|---:|---:|",
