@@ -1,0 +1,9 @@
+{"user_id":"u1","business_id":"b1","stars":5,"date":"2020-01-01 00:00:00","text":"coffee"}
+{"user_id":"u1","business_id":"b2","stars":4,"date":"2020-01-02 00:00:00","text":"books"}
+{"user_id":"u1","business_id":"b3","stars":3,"date":"2020-01-03 00:00:00","text":"film"}
+{"user_id":"u2","business_id":"b1","stars":4,"date":"2020-01-01 00:00:00","text":"coffee"}
+{"user_id":"u2","business_id":"b3","stars":5,"date":"2020-01-02 00:00:00","text":"film"}
+{"user_id":"u2","business_id":"b4","stars":4,"date":"2020-01-03 00:00:00","text":"music"}
+{"user_id":"u3","business_id":"b2","stars":5,"date":"2020-01-01 00:00:00","text":"books"}
+{"user_id":"u3","business_id":"b4","stars":4,"date":"2020-01-02 00:00:00","text":"music"}
+{"user_id":"u3","business_id":"b5","stars":5,"date":"2020-01-03 00:00:00","text":"tea"}

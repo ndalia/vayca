@@ -81,6 +81,15 @@ The adapter preserves review text, business categories, and undirected `friend` 
 The Yelp files are not bundled, scraped, or downloaded automatically because access is governed by
 Yelp's [developer terms](https://terms.yelp.com/developers/api_terms/20250909_en_us/).
 
+The committed `data/fixtures/yelp/` directory is a tiny synthetic Yelp-shaped fixture: 3 users, 5
+businesses, 9 reviews, and 2 undirected friend edges. It is for adapter and pipeline smoke tests,
+not for scientific model comparison. Inspect it with `make inspect-yelp-fixture` and run all
+recommendation conditions with `make demo-yelp`.
+
+Yelp businesses can have several categories. The adapter retains all normalized categories on each
+item, while using the first category as the deterministic canonical `domain_id` for an interaction;
+the inspector reports both catalog-category and primary-interaction domain counts.
+
 Douban accepts common local `ratings.csv`/`ratings.dat` files or `user_movie.dat`,
 `user_book.dat`, and `user_music.dat`, plus an optional `user_friend.dat`/`friends.csv` file.
 Item type/domain is inferred from the source file when it is not explicitly present. The adapter
@@ -97,6 +106,8 @@ Run these from `research/social-context-graphs`:
 ```bash
 make install
 make demo             # complete synthetic Phase I run
+make inspect-yelp-fixture
+make demo-yelp
 make test
 ```
 
@@ -141,6 +152,20 @@ UV_CACHE_DIR=.uv-cache uv run python scripts/run_experiment.py \
   --dataset douban --model relationship_aware --max-users 100
 ```
 
+Inspect any local adapter before running a recommendation experiment:
+
+```bash
+UV_CACHE_DIR=.uv-cache uv run python scripts/inspect_dataset.py \
+  --dataset yelp --input-dir data/raw/yelp \
+  --output results/yelp_dataset_report.json
+```
+
+For a real local Yelp export, place the three JSONL files in `data/raw/yelp/` and run this
+inspection first. Use the resulting eligible-user count to choose `--max-users`; do not treat the
+committed fixture's results as evidence. Yelp content should remain in local, license-compliant
+offline analysis and must not be sent to a generative model unless the applicable license expressly
+permits that use.
+
 The supported deterministic conditions are `popularity`, `collaborative_filtering`,
 `matrix_factorization`, `history_only`, `random_users`, `direct_social_neighbors`,
 `similarity_social_neighbors`, `graph_context`, and `relationship_aware`. Every condition uses
@@ -166,8 +191,9 @@ UV_CACHE_DIR=.uv-cache uv run python scripts/run_experiment.py \
 LLM responses are cached by model and exact prompt in SQLite, and the API key is read without
 executing or printing the environment file. Prompt templates live in `prompts/`; changing the
 semantic representation does not change evaluation code. The LLM path is networked: obtain
-explicit approval before sending real dataset-derived context to an external model; synthetic
-fixtures are sufficient to smoke-test the path and cache.
+explicit approval before sending non-Yelp real dataset-derived context to an external model;
+synthetic fixtures are sufficient to smoke-test the path and cache. Do not send Yelp review or
+other Yelp Content to a generative model unless the applicable Yelp license expressly permits it.
 
 ## Phase II local harness
 
