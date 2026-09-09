@@ -17,6 +17,36 @@ from .trip_creation import (
     parse_trip_request,
     trip_creation_question,
 )
+from .user_memory import save_memory
+
+TRIP_PREFERENCE_QUESTIONS = (
+    (
+        "travel_style",
+        "For this trip, do you prefer a slower local feel or a packed sightseeing plan?",
+    ),
+    (
+        "activity_style",
+        "Should I lean toward food, culture, outdoors, nightlife, or a mix?",
+    ),
+    (
+        "budget_style",
+        "Should I keep recommendations budget-conscious, mid-range, or include a splurge?",
+    ),
+)
+
+
+def next_trip_preference(existing_keys):
+    """Ask one durable preference at a time while the travel profile is still sparse."""
+
+    known = set(existing_keys)
+    return next(
+        (
+            {"key": key, "text": text}
+            for key, text in TRIP_PREFERENCE_QUESTIONS
+            if key not in known
+        ),
+        None,
+    )
 
 
 class DraftPlan(BaseModel):
@@ -194,14 +224,39 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 timezone=request.timezone,
                 trip_id=trip_id,
             )
+        known_preferences = [
+            key
+            for key, _ in TRIP_PREFERENCE_QUESTIONS
+            if await repo.get_preference(
+                envelope.tenant_id, user_id=envelope.user_id, preference_key=key
+            )
+        ]
+        preference = next_trip_preference(known_preferences)
+        preference_state = (
+            {
+                "trip_id": str(trip.id),
+                "key": preference["key"],
+                "question": preference["text"],
+                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            }
+            if preference
+            else None
+        )
         conversation.metadata_json = {
             **conversation.metadata_json,
             "active_trip_id": str(trip.id),
             "pending_trip_creation": None,
             "plan_clarification": None,
             "recommendation_question": None,
+            "pending_trip_preference": preference_state,
         }
-        return await queue_reply(coordinator, repo, envelope, _trip_creation_text(trip))
+        reply = _trip_creation_text(trip)
+        if preference:
+            reply += (
+                f"\n\nOne quick question so I can tailor it: {preference['text']} "
+                "Reply in a phrase, or say “surprise me”."
+            )
+        return await queue_reply(coordinator, repo, envelope, reply)
 
 
 async def editor_reply(coordinator, repo, envelope, view):
@@ -288,6 +343,8 @@ async def plan_reply(coordinator, envelope):
             return None
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
+        from .runtime import _query_intent
+
         if clicked.startswith("vayca:plan:"):
             parts = clicked.split(":")
             pending = metadata.get("pending_plan")
@@ -338,8 +395,51 @@ async def plan_reply(coordinator, envelope):
                 f"Saved: {item['title']} — {item['status']}. "
                 "Your existing itinerary link includes this plan. Return to it or tap Refresh.",
             )
+        pending_preference = metadata.get("pending_trip_preference")
+        if pending_preference:
+            expires_at = datetime.fromisoformat(pending_preference["expires_at"])
+            if expires_at <= datetime.now(UTC):
+                metadata = {**metadata, "pending_trip_preference": None}
+                conversation.metadata_json = metadata
+                pending_preference = None
+            elif (
+                not clicked
+                and not envelope.attachments
+                and not plan_intent(envelope.text)
+                and not _query_intent(envelope.text)
+                and not re.match(r"^(?:stop|forget|remember|cancel)\b", envelope.text, re.I)
+            ):
+                if not envelope.text.strip() or len(envelope.text) > 300:
+                    return "Tell me your preference in a short message, or say “surprise me”."
+                answer = envelope.text.strip()
+                await save_memory(
+                    uow.repository,
+                    envelope,
+                    pending_preference["key"],
+                    answer,
+                    evidence={
+                        "trip_id": pending_preference["trip_id"],
+                        "question": pending_preference["question"],
+                    },
+                )
+                trip_interests = dict(metadata.get("trip_interests", {}))
+                trip_interests[pending_preference["trip_id"]] = {
+                    "text": answer,
+                    "source_message_id": str(envelope.envelope_id),
+                }
+                conversation.metadata_json = {
+                    **metadata,
+                    "pending_trip_preference": None,
+                    "trip_interests": trip_interests,
+                }
+                return await queue_reply(
+                    coordinator,
+                    uow.repository,
+                    envelope,
+                    f"Got it — I'll use that when shaping this trip and future ideas. "
+                    f"You can change your {pending_preference['key'].replace('_', ' ')} anytime.",
+                )
         question = metadata.get("recommendation_question")
-        from .runtime import _query_intent
 
         answering_interests = (
             question

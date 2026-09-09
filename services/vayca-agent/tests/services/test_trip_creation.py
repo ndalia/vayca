@@ -1,6 +1,6 @@
 from datetime import date
 
-from vayca_agent.services.plan_conversation import plan_intent, plan_request
+from vayca_agent.services.plan_conversation import next_trip_preference, plan_intent, plan_request
 from vayca_agent.services.trip_creation import (
     date_question,
     is_trip_creation_request,
@@ -72,3 +72,12 @@ def test_destination_matching_covers_created_trips_and_flight_trips() -> None:
 
     assert any(kind == "destination" and "paris" in values for kind, values in clues)
     assert destination_timezone("Paris") == "Europe/Paris"
+
+
+def test_trip_preference_questions_are_incremental() -> None:
+    first = next_trip_preference([])
+    second = next_trip_preference([first["key"]])
+
+    assert first["key"] == "travel_style"
+    assert second["key"] == "activity_style"
+    assert next_trip_preference(["travel_style", "activity_style", "budget_style"]) is None
