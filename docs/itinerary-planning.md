@@ -74,6 +74,11 @@ discarded. Sources are displayed as clickable links. Choosing an option opens an
 it is not persisted until Save. Hours, availability, travel-time buffers and weather suitability
 are not guaranteed by this MVP and should be checked before committing to a plan.
 
+Set `RECOMMENDATION_PROVIDER=google_places` with `GOOGLE_PLACES_API_KEY` to use the provider-neutral
+Places API (New) adapter and the same deterministic ranking pipeline. Results link to Google Maps;
+they are suggestions, not reservations. Leave the provider as `web` to keep the existing OpenAI
+web-search path.
+
 ## Verification
 
 - 58 service/channel/API/graph/schema tests and 7 isolated PostgreSQL tests passed.

@@ -20,6 +20,7 @@ from .models import (
 )
 from .providers import (
     CachedPlaceProvider,
+    GooglePlacesProvider,
     PlaceProvider,
     SearchProviderPlaceAdapter,
     StaticPlaceProvider,
@@ -28,6 +29,7 @@ from .providers import (
 __all__ = [
     "ComponentRegistry",
     "CachedPlaceProvider",
+    "GooglePlacesProvider",
     "LoadedRecommendationPack",
     "Place",
     "PlaceProvider",

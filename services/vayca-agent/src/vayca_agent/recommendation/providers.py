@@ -8,6 +8,8 @@ from collections.abc import Sequence
 from time import monotonic
 from typing import Protocol
 
+import httpx
+
 from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
@@ -70,6 +72,102 @@ class SearchProviderPlaceAdapter:
         )
 
 
+class GooglePlacesProvider:
+    """Minimal Places API (New) adapter returning normalized place facts."""
+
+    name = "google_places"
+    field_mask = ",".join(
+        (
+            "places.id",
+            "places.displayName",
+            "places.formattedAddress",
+            "places.location",
+            "places.primaryType",
+            "places.types",
+            "places.rating",
+            "places.userRatingCount",
+            "places.priceLevel",
+            "places.googleMapsUri",
+        )
+    )
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+        base_url: str = "https://places.googleapis.com/v1",
+    ) -> None:
+        if not api_key.strip():
+            raise ValueError("Google Places API key is required")
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self._client = client or httpx.AsyncClient(timeout=15)
+        self._owns_client = client is None
+
+    async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
+        query = request.query
+        if request.context.destination:
+            query = f"{query} in {request.context.destination}"
+        response = await self._client.post(
+            f"{self._base_url}/places:searchText",
+            headers={
+                "X-Goog-Api-Key": self._api_key,
+                "X-Goog-FieldMask": self.field_mask,
+            },
+            json={"textQuery": query, "pageSize": min(max(limit, 1), 20)},
+        )
+        response.raise_for_status()
+        payload = response.json()
+        places = payload.get("places") if isinstance(payload, dict) else None
+        if not isinstance(places, list):
+            raise ValueError("Google Places response did not include places")
+        entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
+        return [
+            place
+            for place in (
+                self._normalize(item, entity_type, index)
+                for index, item in enumerate(places, 1)
+            )
+            if place is not None
+        ]
+
+    async def details(self, place: Place) -> Place:
+        return place
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    def _normalize(self, value, entity_type: str, position: int) -> Place | None:
+        if not isinstance(value, dict) or not isinstance(value.get("id"), str):
+            return None
+        display_name = value.get("displayName")
+        name = display_name.get("text") if isinstance(display_name, dict) else None
+        if not isinstance(name, str) or not name.strip():
+            return None
+        location = value.get("location") if isinstance(value.get("location"), dict) else {}
+        types = _texts(value.get("types"))
+        primary_type = _text(value.get("primaryType"))
+        categories = [primary_type, *types] if primary_type else types
+        return Place(
+            id=f"{self.name}:{value['id']}",
+            entity_type=entity_type,
+            provider=self.name,
+            provider_id=value["id"],
+            name=name.strip(),
+            address=_text(value.get("formattedAddress")),
+            latitude=_number(location.get("latitude"), -90, 90),
+            longitude=_number(location.get("longitude"), -180, 180),
+            categories=list(dict.fromkeys(categories)),
+            price_level=_google_price_level(value.get("priceLevel")),
+            rating=_number(value.get("rating"), 0, 5),
+            review_count=_integer(value.get("userRatingCount"), 0, None),
+            website=_text(value.get("googleMapsUri")),
+            metadata={"retrieval_position": position, "google_types": types},
+        )
+
+
 class CachedPlaceProvider:
     """Bounded per-process cache for normalized provider results."""
 
@@ -113,6 +211,13 @@ class CachedPlaceProvider:
         detailed = await self.provider.details(place)
         self._put(self._details_cache, key, detailed, now)
         return detailed
+
+    async def aclose(self) -> None:
+        close = getattr(self.provider, "aclose", None)
+        if close is not None:
+            result = close()
+            if hasattr(result, "__await__"):
+                await result
 
     def clear(self) -> None:
         self._search_cache.clear()
@@ -173,6 +278,16 @@ def _integer(value, minimum: int, maximum: int | None) -> int | None:
     ):
         return value
     return None
+
+
+def _google_price_level(value) -> int | None:
+    return {
+        "PRICE_LEVEL_FREE": 1,
+        "PRICE_LEVEL_INEXPENSIVE": 1,
+        "PRICE_LEVEL_MODERATE": 2,
+        "PRICE_LEVEL_EXPENSIVE": 3,
+        "PRICE_LEVEL_VERY_EXPENSIVE": 4,
+    }.get(value)
 
 
 class StaticPlaceProvider:

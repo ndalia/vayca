@@ -217,6 +217,39 @@ def rank_verified_options(
     return ranked_options, result
 
 
+def _google_options(result):
+    """Turn ranked Google Places into the existing read-only option contract."""
+
+    options = []
+    for ranked in result.results:
+        place = ranked.place
+        source_url = place.website
+        if not source_url or not public_source(source_url):
+            continue
+        options.append(
+            Option(
+                title=place.name,
+                kind="dining" if place.entity_type == "restaurant" else "activity",
+                location=place.address or "See Google Maps",
+                reason="; ".join(ranked.reasons[:2]) or "Matches your request.",
+                source_url=source_url,
+                source_title="Google Maps",
+                price_level=place.price_level,
+                rating=place.rating,
+                review_count=place.review_count,
+                categories=place.categories[:20],
+                cuisines=place.cuisines[:20],
+                dietary_features=place.dietary_features[:20],
+                latitude=place.latitude,
+                longitude=place.longitude,
+                outdoor=place.metadata.get("outdoor")
+                if isinstance(place.metadata.get("outdoor"), bool)
+                else None,
+            ).model_dump()
+        )
+    return options
+
+
 async def _explicit_taste(repo, tenant_id, user_id):
     return await repo.session.execute(
         select(Preference)
@@ -231,7 +264,11 @@ async def _explicit_taste(repo, tenant_id, user_id):
 
 
 async def recommend(coordinator, scope, query, *, interests="", run_id=None):
-    if coordinator.recommendation_client is None and coordinator.recommendation_provider is None:
+    backend = getattr(coordinator, "recommendation_backend", "web")
+    if backend == "google_places":
+        if coordinator.place_provider is None:
+            raise ValueError("Google Places recommendations are not configured.")
+    elif coordinator.recommendation_client is None and coordinator.recommendation_provider is None:
         raise ValueError("Web recommendations are not configured.")
     tenant_id, user_id, trip_id = scope
     recommendation_request_id = uuid4()
@@ -343,16 +380,28 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 taste_evidence_keys=taste_evidence_keys,
             )
             store_started = True
-        from .modeling import ModelRequest, ModelRouter, ModelTask, ModelTier, OpenAIProvider
-
-        router = getattr(coordinator, "model_router", None)
-        provider = getattr(coordinator, "recommendation_provider", None)
-        if router is None and provider is None and coordinator.recommendation_client is not None:
-            provider = OpenAIProvider(
-                coordinator.recommendation_client, coordinator.recommendation_model
+        if backend == "google_places":
+            ranking = await default_engine().recommend(
+                coordinator.place_provider, pipeline_request, pack
             )
-            router = ModelRouter({ModelTier.BALANCED: provider})
-        if router is not None and provider is not None:
+            options = _google_options(ranking)
+            result = None
+        else:
+            from .modeling import ModelRequest, ModelRouter, ModelTask, ModelTier, OpenAIProvider
+
+            router = getattr(coordinator, "model_router", None)
+            provider = getattr(coordinator, "recommendation_provider", None)
+            if (
+                router is None
+                and provider is None
+                and coordinator.recommendation_client is not None
+            ):
+                provider = OpenAIProvider(
+                    coordinator.recommendation_client, coordinator.recommendation_model
+                )
+                router = ModelRouter({ModelTier.BALANCED: provider})
+            if router is None or provider is None:
+                raise ValueError("Web recommendations are not configured.")
             result = await router.generate_structured(
                 ModelRequest(
                     messages=messages,
@@ -378,19 +427,17 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 ),
                 verify=lambda response: isinstance(response.structured_output, Options),
             )
-        else:
-            raise ValueError("Web recommendations are not configured.")
-        verified = verified_options(result)
-        options, ranking = rank_verified_options(
-            verified,
-            query=query,
-            destination=view["trip"]["destination"],
-            trip_id=trip_id,
-            user_id=user_id,
-            interests=effective_interests,
-            request_id=recommendation_request_id,
-            pipeline_request=pipeline_request,
-        )
+            verified = verified_options(result)
+            options, ranking = rank_verified_options(
+                verified,
+                query=query,
+                destination=view["trip"]["destination"],
+                trip_id=trip_id,
+                user_id=user_id,
+                interests=effective_interests,
+                request_id=recommendation_request_id,
+                pipeline_request=pipeline_request,
+            )
         if store is not None:
             await store.complete_request(tenant_id, user_id, pipeline_request, ranking)
     except Exception:
@@ -413,7 +460,12 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 entity_id=trip_id,
                 details={"status": "failed"},
             )
-        raise ValueError("Web research is unavailable right now. No plans were added.") from None
+        message = (
+            "Google Places is unavailable right now. No plans were added."
+            if backend == "google_places"
+            else "Web research is unavailable right now. No plans were added."
+        )
+        raise ValueError(message) from None
     async with coordinator._unit_of_work() as uow:
         usage = getattr(result, "usage", None)
         await uow.repository.create_audit_log(

@@ -12,6 +12,7 @@ ModelRole = Literal["planner", "fast", "extractor", "research", "balanced", "rea
 FlightProviderName = Literal["fake", "flightaware", "airlabs", "aerodatabox"]
 WeatherProviderName = Literal["fake", "open-meteo", "weatherapi"]
 SearchProviderName = Literal["fake"]
+RecommendationProviderName = Literal["web", "google_places"]
 
 
 class Settings(BaseSettings):
@@ -50,7 +51,21 @@ class Settings(BaseSettings):
     whatsapp_tenant_id: UUID | None = None
     whatsapp_user_id: UUID | None = None
     whatsapp_onboarding_flow_id: str | None = None
+    whatsapp_preference_flow_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "WHATSAPP_PREFERENCE_FLOW_ID", "VAYCA_WHATSAPP_PREFERENCE_FLOW_ID"
+        ),
+    )
     itinerary_base_url: str | None = None
+    recommendation_provider: RecommendationProviderName = Field(
+        default="web",
+        validation_alias=AliasChoices("RECOMMENDATION_PROVIDER", "VAYCA_RECOMMENDATION_PROVIDER"),
+    )
+    google_places_api_key: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("GOOGLE_PLACES_API_KEY", "GOOGLE_MAPS_API_KEY"),
+    )
     recommendation_model: str = "gpt-4.1-mini"
     recommendation_cache_ttl_seconds: float = Field(
         default=300,

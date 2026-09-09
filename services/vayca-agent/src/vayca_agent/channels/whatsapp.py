@@ -364,8 +364,24 @@ class WhatsAppChannelAdapter:
                 "action": {"name": "cta_url", "parameters": dict(cta)},
             }
         elif isinstance(flow, Mapping):
-            # Draft-only MVP: publishing and paid reminders require separate activation.
-            if not str(flow.get("id", "")).isdigit() or not flow.get("token"):
+            flow_id = str(flow.get("id", ""))
+            token = flow.get("token")
+            screen = flow.get("screen", "WELCOME")
+            mode = flow.get("mode", "draft")
+            cta = flow.get("cta", "Get started")
+            data = flow.get("data")
+            if (
+                not flow_id.isdigit()
+                or not isinstance(token, str)
+                or not token
+                or not isinstance(screen, str)
+                or not 1 <= len(screen) <= 100
+                or not isinstance(mode, str)
+                or mode not in {"draft", "published"}
+                or not isinstance(cta, str)
+                or not 1 <= len(cta) <= 20
+                or (data is not None and not isinstance(data, Mapping))
+            ):
                 raise ValueError("Flow requires its configured ID and a scoped token")
             payload.pop("text")
             payload["type"] = "interactive"
@@ -376,12 +392,15 @@ class WhatsAppChannelAdapter:
                     "name": "flow",
                     "parameters": {
                         "flow_message_version": "3",
-                        "mode": "draft",
-                        "flow_id": str(flow["id"]),
-                        "flow_token": str(flow["token"]),
-                        "flow_cta": "Get started",
+                        "mode": mode,
+                        "flow_id": flow_id,
+                        "flow_token": token,
+                        "flow_cta": cta,
                         "flow_action": "navigate",
-                        "flow_action_payload": {"screen": "WELCOME"},
+                        "flow_action_payload": {
+                            "screen": screen,
+                            **({"data": dict(data)} if isinstance(data, Mapping) else {}),
+                        },
                     },
                 },
             }

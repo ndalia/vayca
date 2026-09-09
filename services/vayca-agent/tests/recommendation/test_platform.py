@@ -1,11 +1,14 @@
+import json
 from pathlib import Path
 from uuid import uuid4
 
+import httpx
 import pytest
 
 from vayca_agent.domain.providers import SearchResult
 from vayca_agent.recommendation import (
     CachedPlaceProvider,
+    GooglePlacesProvider,
     Place,
     RecommendationConstraints,
     RecommendationIntent,
@@ -148,6 +151,54 @@ async def test_search_provider_adapter_normalizes_metadata():
     assert places[0].provider == "search"
     assert places[0].rating == 4.5
     assert places[0].categories == ["cafe"]
+
+
+@pytest.mark.asyncio
+async def test_google_places_provider_uses_field_mask_and_normalizes_results():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(
+            200,
+            json={
+                "places": [
+                    {
+                        "id": "ChIJcafe",
+                        "displayName": {"text": "Cafe"},
+                        "formattedAddress": "1 Main St, Seattle, WA",
+                        "location": {"latitude": 47.6, "longitude": -122.3},
+                        "primaryType": "cafe",
+                        "types": ["cafe", "restaurant"],
+                        "rating": 4.6,
+                        "userRatingCount": 120,
+                        "priceLevel": "PRICE_LEVEL_MODERATE",
+                        "googleMapsUri": "https://www.google.com/maps/place/Cafe",
+                    }
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GooglePlacesProvider(
+            "google-key", client=client, base_url="https://places.test/v1"
+        )
+        places = await provider.search(
+            RecommendationRequest(
+                entity_type="restaurant",
+                query="coffee",
+                context=TripContext(destination="Seattle"),
+            ),
+            limit=3,
+        )
+
+    assert requests[0].url == "https://places.test/v1/places:searchText"
+    assert requests[0].headers["X-Goog-Api-Key"] == "google-key"
+    assert "places.googleMapsUri" in requests[0].headers["X-Goog-FieldMask"]
+    assert json.loads(requests[0].content) == {"textQuery": "coffee in Seattle", "pageSize": 3}
+    assert places[0].provider == "google_places"
+    assert places[0].price_level == 2
+    assert places[0].website == "https://www.google.com/maps/place/Cafe"
 
 
 @pytest.mark.asyncio

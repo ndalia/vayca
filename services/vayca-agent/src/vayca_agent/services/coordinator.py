@@ -109,11 +109,13 @@ class ApplicationCoordinator:
     weather_service: Any | None = None
     flight_service: FlightService | None = None
     onboarding_flow_id: str | None = None
+    preference_flow_id: str | None = None
     learning_model: Any | None = None
     planning_model: Any | None = None
     itinerary_base_url: str | None = None
     recommendation_client: Any | None = None
     recommendation_model: str = "gpt-4.1-mini"
+    recommendation_backend: str = "web"
     recommendation_cache_ttl_seconds: float = 300
     recommendation_cache_max_entries: int = 256
     recommendation_provider: Any | None = None
@@ -159,6 +161,11 @@ class ApplicationCoordinator:
             await self.recommendation_provider.aclose()
         elif self.recommendation_client is not None:
             await self.recommendation_client.close()
+        place_close = getattr(self.place_provider, "aclose", None)
+        if place_close is not None and self.place_provider is not self.recommendation_provider:
+            result = place_close()
+            if hasattr(result, "__await__"):
+                await result
         registry = self.provider_registry
         providers = getattr(registry, "_providers", {}) if registry is not None else {}
         closed: set[int] = set()
@@ -1966,6 +1973,72 @@ class ApplicationCoordinator:
             await uow.session.refresh(conversation, with_for_update=True)
             return _home_base_question(conversation, source_id)
 
+    async def _preference_flow_reply(self, repo, envelope, conversation, metadata, response):
+        pending = metadata.get("pending_trip_preference") or metadata.get(
+            "recommendation_question"
+        )
+        if not isinstance(pending, Mapping) or not pending.get("flow_token"):
+            return "That preference form expired. Ask for recommendations again to get a fresh one."
+        expires_at = _parse_datetime(pending.get("expires_at"))
+        if expires_at is None or expires_at <= datetime.now(UTC):
+            conversation.metadata_json = {
+                **metadata,
+                "pending_trip_preference": None,
+                "recommendation_question": None,
+            }
+            return await queue_reply(
+                self,
+                repo,
+                envelope,
+                "That preference form expired. Ask for recommendations again to get a fresh one.",
+            )
+        if response.get("flow_token") != pending["flow_token"]:
+            return "That preference form expired or isn't yours. Ask again for a fresh one."
+        options = list(pending.get("options") or pending.get("preference_options") or ())
+        selected = response.get("preference_option") or response.get("choice")
+        if selected is None:
+            selected = response.get("option")
+        if isinstance(selected, str) and selected.strip().casefold() in {"1", "2"}:
+            index = int(selected.strip()) - 1
+            selected = options[index] if index < len(options) else None
+        if not isinstance(selected, str) or selected.strip().casefold() not in {
+            option.casefold() for option in options
+        }:
+            return "Choose one of the options in the form, then send it again."
+        answer = next(
+            option for option in options if option.casefold() == selected.strip().casefold()
+        )
+        key = pending.get("key") or pending.get("preference_key")
+        if not isinstance(key, str) or not key:
+            return "That preference form is missing its question. Ask again for a fresh one."
+        await save_memory(
+            repo,
+            envelope,
+            key,
+            answer,
+            evidence={"trip_id": pending.get("trip_id"), "question": pending.get("question")},
+        )
+        trip_interests = dict(metadata.get("trip_interests", {}))
+        trip_id = pending.get("trip_id")
+        if isinstance(trip_id, str):
+            trip_interests[trip_id] = {
+                "text": answer,
+                "source_message_id": str(envelope.envelope_id),
+            }
+        conversation.metadata_json = {
+            **metadata,
+            "pending_trip_preference": None,
+            "recommendation_question": None,
+            "trip_interests": trip_interests,
+        }
+        return await queue_reply(
+            self,
+            repo,
+            envelope,
+            f"Got it — I'll use that when shaping this trip and future ideas. "
+            f"You can change your {key.replace('_', ' ')} anytime.",
+        )
+
     async def intake_reply(self, envelope: Any) -> str | None:
         async with self._unit_of_work() as uow:
             work = await check_inbox_claim(uow.session)
@@ -2156,6 +2229,10 @@ class ApplicationCoordinator:
                     )
             if "flow_response" in envelope.metadata:
                 response = envelope.metadata["flow_response"]
+                if isinstance(response, Mapping) and response.get("form") == "vayca_preference_v1":
+                    return await self._preference_flow_reply(
+                        repo, envelope, conversation, metadata, response
+                    )
                 if (
                     not isinstance(response, Mapping)
                     or response.get("form") != "vayca_onboarding_v1"

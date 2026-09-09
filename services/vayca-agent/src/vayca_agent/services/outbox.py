@@ -108,7 +108,7 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     return delivery, inserted
 
 
-async def queue_reply(coordinator, repo, envelope, reply, *, choices=None):
+async def queue_reply(coordinator, repo, envelope, reply, *, choices=None, flow=None):
     """Commit a command's acknowledgement in the same transaction as its state."""
     if active_inbox.get() is not None:
         payload = envelope.metadata
@@ -142,6 +142,7 @@ async def queue_reply(coordinator, repo, envelope, reply, *, choices=None):
                     "idempotency_key": key,
                     **({"whatsapp_choices": choices} if interactive else {}),
                     **({"whatsapp_cta": cta} if cta else {}),
+                    **({"whatsapp_flow": flow} if flow else {}),
                 },
             ),
             key=key,

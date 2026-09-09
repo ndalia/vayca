@@ -203,12 +203,23 @@ async def test_whatsapp_draft_flow_send_and_completion():
         result = await adapter.send(
             message(
                 Channel.WHATSAPP,
-                whatsapp_flow={"id": "456", "token": "scoped-token"},
+                whatsapp_flow={
+                    "id": "456",
+                    "token": "scoped-token",
+                    "screen": "PREFERENCE",
+                    "cta": "Choose",
+                    "data": {"form": "vayca_preference_v1", "options": ["Slow", "Packed"]},
+                },
             )
         )
     assert result.accepted
     assert sent[0]["type"] == "interactive"
     assert sent[0]["interactive"]["action"]["parameters"]["mode"] == "draft"
+    assert sent[0]["interactive"]["action"]["parameters"]["flow_cta"] == "Choose"
+    assert sent[0]["interactive"]["action"]["parameters"]["flow_action_payload"] == {
+        "screen": "PREFERENCE",
+        "data": {"form": "vayca_preference_v1", "options": ["Slow", "Packed"]},
+    }
     payload = {
         "entry": [
             {

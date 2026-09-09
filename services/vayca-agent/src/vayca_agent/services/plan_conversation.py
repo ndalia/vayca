@@ -77,10 +77,53 @@ def preference_answer(question, answer):
 def preference_prompt(preference):
     options = preference.get("options") or ()
     choices = "\n".join(f"{index}. {option}" for index, option in enumerate(options, 1))
+    instruction = (
+        "Tap an option below, or tell me your own preference."
+        if preference.get("flow_token")
+        else "Reply with 1 or 2, or tell me your own preference."
+    )
     return (
         f"{preference['text']}\n{choices}\n"
-        "Reply with 1 or 2, or tell me your own preference."
+        f"{instruction}"
     )
+
+
+def preference_flow(coordinator, envelope, preference):
+    """Return a scoped Meta Flow payload, retaining text fallback when unconfigured."""
+
+    flow_id = getattr(coordinator, "preference_flow_id", None)
+    token = preference.get("flow_token")
+    if envelope.channel.value != "whatsapp" or not flow_id or not token:
+        return None
+    return {
+        "id": str(flow_id),
+        "token": token,
+        "screen": "PREFERENCE",
+        "cta": "Choose",
+        "data": {
+            "form": "vayca_preference_v1",
+            "question": preference["text"],
+            "options": list(preference.get("options") or ()),
+        },
+    }
+
+
+def preference_choices(coordinator, envelope, preference):
+    """Use native WhatsApp buttons until a dedicated Flow ID is configured."""
+
+    if preference_flow(coordinator, envelope, preference) or envelope.channel.value != "whatsapp":
+        return None
+    token = preference.get("flow_token")
+    options = preference.get("options") or ()
+    if not token or not options:
+        return None
+    return [
+        {
+            "id": f"vayca:preference:{token}:{index}",
+            "title": str(option).split("—", 1)[0].strip()[:20] or f"Option {index}",
+        }
+        for index, option in enumerate(options, 1)
+    ][:3]
 
 
 class DraftPlan(BaseModel):
@@ -272,6 +315,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 "key": preference["key"],
                 "question": preference["text"],
                 "options": preference["options"],
+                "flow_token": str(uuid4()),
                 "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
             }
             if preference
@@ -290,7 +334,14 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             reply += "\n\nOne quick question so I can tailor it:\n" + preference_prompt(
                 preference
             )
-        return await queue_reply(coordinator, repo, envelope, reply)
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            reply,
+            choices=preference_choices(coordinator, envelope, preference_state or {}),
+            flow=preference_flow(coordinator, envelope, preference_state or {}),
+        )
 
 
 async def editor_reply(coordinator, repo, envelope, view):
@@ -436,6 +487,19 @@ async def plan_reply(coordinator, envelope):
                 metadata = {**metadata, "pending_trip_preference": None}
                 conversation.metadata_json = metadata
                 pending_preference = None
+            elif clicked.startswith("vayca:preference:"):
+                parts = clicked.split(":")
+                if len(parts) != 4 or parts[2] != pending_preference.get("flow_token"):
+                    return "That preference option expired. Ask for the question again."
+                try:
+                    selected = int(parts[3]) - 1
+                except ValueError:
+                    selected = -1
+                options = list(pending_preference.get("options") or ())
+                if not 0 <= selected < len(options):
+                    return "That preference option expired. Ask for the question again."
+                envelope = envelope.model_copy(update={"text": options[selected]})
+                clicked = ""
             elif (
                 not clicked
                 and not envelope.attachments
@@ -478,6 +542,19 @@ async def plan_reply(coordinator, envelope):
                 conversation.metadata_json = metadata
                 pending_preference = None
         question = metadata.get("recommendation_question")
+        if question and clicked.startswith("vayca:preference:"):
+            parts = clicked.split(":")
+            if len(parts) != 4 or parts[2] != question.get("flow_token"):
+                return "That preference option expired. Ask for the question again."
+            try:
+                selected = int(parts[3]) - 1
+            except ValueError:
+                selected = -1
+            options = list(question.get("preference_options") or ())
+            if not 0 <= selected < len(options):
+                return "That preference option expired. Ask for the question again."
+            envelope = envelope.model_copy(update={"text": options[selected]})
+            clicked = ""
 
         answering_interests = (
             question
@@ -621,9 +698,14 @@ async def plan_reply(coordinator, envelope):
                 recommendation_question = {
                     "trip_id": str(trip_id),
                     "query": text[:300],
+                    "flow_token": str(uuid4()),
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 }
                 if preference:
+                    preference = {
+                        **preference,
+                        "flow_token": recommendation_question["flow_token"],
+                    }
                     recommendation_question.update(
                         preference_key=preference["key"],
                         preference_prompt=preference["text"],
@@ -656,7 +738,33 @@ async def plan_reply(coordinator, envelope):
                         "shopping, or something else? Any budget or things to avoid?\n"
                         "I'll use your answer for this trip. You can also say “surprise me”."
                     )
-                return await queue_reply(coordinator, uow.repository, envelope, reply)
+                return await queue_reply(
+                    coordinator,
+                    uow.repository,
+                    envelope,
+                    reply,
+                    flow=preference_flow(
+                        coordinator,
+                        envelope,
+                        {
+                            "text": preference["text"],
+                            "options": preference["options"],
+                            "flow_token": recommendation_question.get("flow_token"),
+                        }
+                        if preference
+                        else {},
+                    ),
+                    choices=preference_choices(
+                        coordinator,
+                        envelope,
+                        {
+                            "options": preference["options"],
+                            "flow_token": recommendation_question.get("flow_token"),
+                        }
+                        if preference
+                        else {},
+                    ),
+                )
         result = None
         try:
             result = await recommend(

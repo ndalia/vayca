@@ -928,11 +928,24 @@ def create_runtime(
         channel_registry=channels,
         unit_of_work_factory=unit_of_work_factory,
         onboarding_flow_id=getattr(settings, "whatsapp_onboarding_flow_id", None),
+        preference_flow_id=getattr(settings, "whatsapp_preference_flow_id", None),
         itinerary_base_url=getattr(settings, "itinerary_base_url", None),
+        recommendation_backend=getattr(settings, "recommendation_provider", "web"),
         recommendation_cache_ttl_seconds=getattr(settings, "recommendation_cache_ttl_seconds", 300),
         recommendation_cache_max_entries=getattr(settings, "recommendation_cache_max_entries", 256),
         **service_overrides,
     )
+    if coordinator.recommendation_backend == "google_places":
+        places_key = getattr(settings, "google_places_api_key", None)
+        if not places_key:
+            raise ValueError("GOOGLE_PLACES_API_KEY is required for Google Places recommendations")
+        from vayca_agent.recommendation import CachedPlaceProvider, GooglePlacesProvider
+
+        coordinator.place_provider = CachedPlaceProvider(
+            GooglePlacesProvider(places_key.get_secret_value()),
+            ttl_seconds=coordinator.recommendation_cache_ttl_seconds,
+            max_entries=coordinator.recommendation_cache_max_entries,
+        )
     model = None
     if getattr(settings, "openai_api_key", None):
         from openai import AsyncOpenAI
