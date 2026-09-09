@@ -33,6 +33,7 @@ def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
     assert is_trip_creation_request("I'm planning for a trip to Paris in October")
     assert plan_intent("I'm planning a trip to Paris in October") == "create"
     assert plan_intent("What restaurants are good for my trip to Paris?") == "recommend"
+    assert plan_intent("Ask for more recs for the Paris trip") == "recommend"
 
 
 def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:

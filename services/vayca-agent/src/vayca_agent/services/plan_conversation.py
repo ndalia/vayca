@@ -235,7 +235,7 @@ def plan_intent(text):
     if is_trip_creation_request(text):
         return "create"
     if re.search(
-        r"\b(?:recommend\w*|suggest\w*|things to do|help me plan|what (?:can|should|could) "
+        r"\b(?:recommend\w*|recs|suggest\w*|things to do|help me plan|what (?:can|should|could) "
         r"(?:i|we) (?:do|visit|see)|anything fun|ideas for|where (?:can|should|could) "
         r"(?:i|we) (?:eat|dine)|find (?:me |us )?(?:a |some )?restaurants?|"
         r"(?:book|reserve) (?:me |us )?(?:a )?table|"
