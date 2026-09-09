@@ -74,12 +74,11 @@ class PlaceResolver:
 
     def candidates(self, incoming: Place, existing: list[Place], *, limit: int = 5):
         scored = [
-            PlaceMatchCandidate(place=item, match=self.score(incoming, item))
-            for item in existing
+            PlaceMatchCandidate(place=item, match=self.score(incoming, item)) for item in existing
         ]
-        scored = sorted(
-            scored, key=lambda item: (-item.match.score, item.place.name.lower())
-        )[:limit]
+        scored = sorted(scored, key=lambda item: (-item.match.score, item.place.name.lower()))[
+            :limit
+        ]
         if len(scored) > 1 and scored[0].match.score - scored[1].match.score < 0.1:
             scored[0] = scored[0].model_copy(
                 update={"match": scored[0].match.model_copy(update={"ambiguous": True})}

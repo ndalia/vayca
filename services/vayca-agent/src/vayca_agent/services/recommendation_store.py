@@ -359,9 +359,7 @@ async def _upsert_canonical_place(
                 alternate_categories=list(place.categories[1:10]),
                 website=None if google_restricted else place.website,
                 phone=None if google_restricted else place.phone,
-                operating_status=str(
-                    place.metadata.get("business_status") or "UNKNOWN"
-                )[:64],
+                operating_status=str(place.metadata.get("business_status") or "UNKNOWN")[:64],
                 last_verified_at=datetime.now(UTC),
             )
             session.add(canonical)

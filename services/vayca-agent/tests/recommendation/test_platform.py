@@ -262,9 +262,7 @@ async def test_google_routes_provider_normalizes_duration_and_distance():
         return httpx.Response(200, json={"routes": [{"duration": "90s", "distanceMeters": 1500}]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
-        provider = GoogleRoutesProvider(
-            "google-key", client=client, base_url="https://routes.test"
-        )
+        provider = GoogleRoutesProvider("google-key", client=client, base_url="https://routes.test")
         route = await provider.route("Start", "End", travel_mode="driving")
 
     assert requests[0].url == "https://routes.test/directions/v2:computeRoutes"

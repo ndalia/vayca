@@ -141,9 +141,7 @@ class RecommendationPolicy(DomainModel):
         },
         max_length=12,
     )
-    intent_profiles: list[RecommendationWeightProfile] = Field(
-        default_factory=list, max_length=12
-    )
+    intent_profiles: list[RecommendationWeightProfile] = Field(default_factory=list, max_length=12)
 
     @model_validator(mode="after")
     def validate_weights(self) -> RecommendationPolicy:

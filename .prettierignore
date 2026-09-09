@@ -1,0 +1,5 @@
+# These fixtures are newline-delimited JSON, despite their legacy .json names.
+research/social-context-graphs/data/fixtures/yelp/*.json
+
+# Research reports are generated artifacts, not source files.
+research/social-context-graphs/results/

@@ -372,9 +372,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
         }
         reply = _trip_creation_text(trip)
         if preference:
-            reply += "\n\nOne quick question so I can tailor it:\n" + preference_prompt(
-                preference
-            )
+            reply += "\n\nOne quick question so I can tailor it:\n" + preference_prompt(preference)
         return await queue_reply(
             coordinator,
             repo,
@@ -830,9 +828,8 @@ async def plan_reply(coordinator, envelope):
                     "recommendation_question": recommendation_question,
                 }
                 if preference:
-                    reply = (
-                        f"For {view['trip']['name']}, what sounds fun?\n"
-                        + preference_prompt(preference)
+                    reply = f"For {view['trip']['name']}, what sounds fun?\n" + preference_prompt(
+                        preference
                     )
                 elif re.search(
                     r"\b(?:eat|dine|dining|food|restaurants?|table|dinner|lunch|breakfast)\b",
@@ -934,12 +931,12 @@ async def plan_reply(coordinator, envelope):
             lines = [f"*Ideas for {view['trip']['name']}*"]
             for index, option in enumerate(result["options"], 1):
                 prefix = "•" if choices else f"{index}."
-                lines.append(
-                    f"\n{prefix} *{option['title'][:80]}*\n{option['reason'][:100]}"
-                )
+                lines.append(f"\n{prefix} *{option['title'][:80]}*\n{option['reason'][:100]}")
             if choices:
                 reply = "\n".join(lines) + "\n\nTap a button below to review it. Nothing is booked."
-            elif result["options"] and (coordinator.itinerary_base_url or "").startswith("https://"):
+            elif result["options"] and (coordinator.itinerary_base_url or "").startswith(
+                "https://"
+            ):
                 editor = await editor_reply(coordinator, uow.repository, envelope, view)
                 link = next(line for line in editor.splitlines() if line.startswith("https://"))
                 reply = (

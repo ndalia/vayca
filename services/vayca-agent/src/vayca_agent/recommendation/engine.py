@@ -688,11 +688,7 @@ def _diversify(items, limit: int, policy) -> tuple[RankedCandidate, ...]:
         best_score = ordered[0].score
         eligible = [item for item in ordered if item.score >= best_score - floor]
         candidate = next(
-            (
-                item
-                for item in eligible
-                if not _place_group(item.place).intersection(used)
-            ),
+            (item for item in eligible if not _place_group(item.place).intersection(used)),
             eligible[0],
         )
         selected.append(candidate)
@@ -733,14 +729,16 @@ def _score_weights(request: RecommendationRequest, policy):
             profile_id = profile.id
             base.update(profile.weights)
             break
-    if request.context.location_intent in {
-        LocationIntent.ALONG_ROUTE,
-        LocationIntent.BETWEEN_STOPS,
-        LocationIntent.WITHIN_ITINERARY_GAP,
-    } and profile_id == "default":
-        route_profile = next(
-            (profile for profile in profiles if profile.id == "along_route"), None
-        )
+    if (
+        request.context.location_intent
+        in {
+            LocationIntent.ALONG_ROUTE,
+            LocationIntent.BETWEEN_STOPS,
+            LocationIntent.WITHIN_ITINERARY_GAP,
+        }
+        and profile_id == "default"
+    ):
+        route_profile = next((profile for profile in profiles if profile.id == "along_route"), None)
         if route_profile is not None:
             profile_id = route_profile.id
             base.update(route_profile.weights)

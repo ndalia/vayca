@@ -84,9 +84,7 @@ class Settings(BaseSettings):
     )
     overture_places_base_url: str | None = Field(
         default=None,
-        validation_alias=AliasChoices(
-            "OVERTURE_PLACES_BASE_URL", "VAYCA_OVERTURE_PLACES_BASE_URL"
-        ),
+        validation_alias=AliasChoices("OVERTURE_PLACES_BASE_URL", "VAYCA_OVERTURE_PLACES_BASE_URL"),
     )
     recommendation_model: str = "gpt-4.1-mini"
     recommendation_cache_ttl_seconds: float = Field(

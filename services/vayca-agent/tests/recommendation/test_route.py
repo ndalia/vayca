@@ -82,9 +82,7 @@ def test_existing_maps_provider_can_supply_incremental_route_facts():
 
     async def run():
         adapter = MapsRoutingAdapter(FixtureMaps())
-        estimate = await adapter.route_via(
-            "start", cafe, "end", travel_mode="walking"
-        )
+        estimate = await adapter.route_via("start", cafe, "end", travel_mode="walking")
         return estimate
 
     estimate = asyncio.run(run())

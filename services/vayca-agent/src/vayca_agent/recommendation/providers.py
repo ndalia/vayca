@@ -165,8 +165,7 @@ class OverturePlaceProvider:
         return [
             place
             for place in (
-                self._normalize(value, entity_type, index)
-                for index, value in enumerate(values, 1)
+                self._normalize(value, entity_type, index) for index, value in enumerate(values, 1)
             )
             if place is not None
         ]
@@ -265,17 +264,17 @@ class OvertureGooglePlaceProvider:
         self.shortlist_multiplier = max(1, shortlist_multiplier)
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
-        discovered = await self.discovery.search(
-            request, limit=min(100, max(limit * 5, 20))
-        )
+        discovered = await self.discovery.search(request, limit=min(100, max(limit * 5, 20)))
         shortlist = [
             place
             for place in discovered
             if float(place.metadata.get("existence_confidence", 0)) >= 0.5
-        ][: min(
-            max(limit * self.shortlist_multiplier, limit),
-            max(0, request.provider_call_budget - 1),
-        )]
+        ][
+            : min(
+                max(limit * self.shortlist_multiplier, limit),
+                max(0, request.provider_call_budget - 1),
+            )
+        ]
         enriched: list[Place] = []
         self.last_search_provider_calls = 1
         for place in shortlist:
@@ -366,8 +365,7 @@ class GooglePlacesProvider:
         return [
             place
             for place in (
-                self._normalize(item, entity_type, index)
-                for index, item in enumerate(places, 1)
+                self._normalize(item, entity_type, index) for index, item in enumerate(places, 1)
             )
             if place is not None
         ]
@@ -379,8 +377,7 @@ class GooglePlacesProvider:
         normalized = [
             item
             for item in (
-                self._normalize(value, entity_type, index)
-                for index, value in enumerate(values, 1)
+                self._normalize(value, entity_type, index) for index, value in enumerate(values, 1)
             )
             if item is not None
         ]
@@ -682,7 +679,8 @@ def _provider_query(request: RecommendationRequest) -> str:
     query = request.query
     context = request.context
     if (
-        context.location_intent in {
+        context.location_intent
+        in {
             LocationIntent.ALONG_ROUTE,
             LocationIntent.BETWEEN_STOPS,
             LocationIntent.WITHIN_ITINERARY_GAP,

@@ -284,11 +284,7 @@ def _trip_recommendation_context(
     location_intent = LocationIntent.FLEXIBLE
     if any(term in lowered for term in ("along the way", "on the way", "between")):
         location_intent = LocationIntent.ALONG_ROUTE
-    elif (
-        "next stop" in lowered
-        or "next activity" in lowered
-        or "near there" in lowered
-    ):
+    elif "next stop" in lowered or "next activity" in lowered or "near there" in lowered:
         location_intent = LocationIntent.NEAR_NEXT_ITINERARY_STOP
     elif "before that" in lowered or "before my reservation" in lowered:
         location_intent = LocationIntent.WITHIN_ITINERARY_GAP
@@ -345,9 +341,7 @@ def _trip_recommendation_context(
         if isinstance(item.get("location"), str) and item["location"].strip()
     ]
     upcoming_items = [
-        item
-        for item in scheduled
-        if datetime.fromisoformat(item["starts_at"]) >= now
+        item for item in scheduled if datetime.fromisoformat(item["starts_at"]) >= now
     ]
     user_state = next(
         (

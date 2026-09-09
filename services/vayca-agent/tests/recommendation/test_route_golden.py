@@ -19,9 +19,7 @@ from vayca_agent.recommendation import (
 )
 
 CASES = json.loads(
-    (
-        Path(__file__).resolve().parents[2] / "evals" / "recommendation_route_golden.json"
-    ).read_text()
+    (Path(__file__).resolve().parents[2] / "evals" / "recommendation_route_golden.json").read_text()
 )
 
 

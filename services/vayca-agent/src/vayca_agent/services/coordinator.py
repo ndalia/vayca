@@ -1989,9 +1989,7 @@ class ApplicationCoordinator:
             return _home_base_question(conversation, source_id)
 
     async def _preference_flow_reply(self, repo, envelope, conversation, metadata, response):
-        pending = metadata.get("pending_trip_preference") or metadata.get(
-            "recommendation_question"
-        )
+        pending = metadata.get("pending_trip_preference") or metadata.get("recommendation_question")
         if not isinstance(pending, Mapping) or not pending.get("flow_token"):
             return "That preference form expired. Ask for recommendations again to get a fresh one."
         expires_at = _parse_datetime(pending.get("expires_at"))
