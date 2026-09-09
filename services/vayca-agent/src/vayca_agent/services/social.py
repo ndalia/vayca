@@ -73,8 +73,7 @@ def _permissions(value: dict[str, bool] | None) -> dict[str, bool]:
     if unknown:
         raise ValueError("unknown trip share permission")
     result = {
-        key: bool(requested.get(key, default))
-        for key, default in DEFAULT_PERMISSIONS.items()
+        key: bool(requested.get(key, default)) for key, default in DEFAULT_PERMISSIONS.items()
     }
     if not result["view"]:
         raise ValueError("trip share must include view permission")
@@ -498,9 +497,7 @@ async def claim_share(
     recipient_binding: str | None = None,
     join: bool = False,
 ):
-    grant = await _resolve_share(
-        repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True
-    )
+    grant = await _resolve_share(repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True)
     if await repo.get_user(tenant_id, user_id) is None:
         raise TenantScopeError("user is not in tenant scope")
     if grant.recipient_binding and not secrets.compare_digest(
@@ -605,9 +602,7 @@ async def claim_share(
 
 
 async def revoke_share(repo, tenant_id: UUID, owner_user_id: UUID, token: str):
-    grant = await _resolve_share(
-        repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True
-    )
+    grant = await _resolve_share(repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True)
     if grant.creator_user_id != owner_user_id:
         raise TenantScopeError("share is not managed by this user")
     grant.revoked_at = _now()
@@ -630,12 +625,18 @@ async def list_trip_access(repo, tenant_id: UUID, owner_user_id: UUID, trip_id: 
     if trip is None or trip.owner_user_id != owner_user_id:
         raise TenantScopeError("trip is not available")
     rows = (
-        await repo.session.execute(
-            select(TripAccess,)
-            .where(TripAccess.tenant_id == tenant_id, TripAccess.trip_id == trip_id)
-            .order_by(TripAccess.created_at)
+        (
+            await repo.session.execute(
+                select(
+                    TripAccess,
+                )
+                .where(TripAccess.tenant_id == tenant_id, TripAccess.trip_id == trip_id)
+                .order_by(TripAccess.created_at)
+            )
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     result = []
     for row in rows:
         user = await repo.get_user(tenant_id, row.user_id)
@@ -993,9 +994,7 @@ async def request_friendship(
     sender = await ensure_user_person(repo, tenant_id, sender_user_id)
     recipient = (
         await repo.session.execute(
-            select(Person).where(
-                Person.tenant_id == tenant_id, Person.id == recipient_person_id
-            )
+            select(Person).where(Person.tenant_id == tenant_id, Person.id == recipient_person_id)
         )
     ).scalar_one_or_none()
     if recipient is None:
@@ -1158,9 +1157,7 @@ async def record_signal(
         "idempotency_key": idempotency_key,
     }
     if idempotency_key:
-        row, _ = await repo._insert_idempotent(
-            Signal, values, ("tenant_id", "idempotency_key")
-        )
+        row, _ = await repo._insert_idempotent(Signal, values, ("tenant_id", "idempotency_key"))
         return row
     row = Signal(**values)
     repo.session.add(row)

@@ -129,11 +129,7 @@ def build_trip_dna(trip: Any, items: Sequence[Any], preferences: Sequence[Any] =
         if isinstance(starts_on, date) and isinstance(ends_on, date)
         else 1
     )
-    activity_count = sum(
-        count
-        for kind, count in ordered_counts
-        if kind not in {"flight", "hotel"}
-    )
+    activity_count = sum(count for kind, count in ordered_counts if kind not in {"flight", "hotel"})
     rate = activity_count / duration_days
     pace: TripPace = (
         "unknown"
@@ -163,15 +159,19 @@ async def load_owned_trip_dna(repo: Any, tenant_id: UUID, user_id: UUID, trip_id
     trip = await owned_trip(repo, tenant_id, user_id, trip_id)
     items = await repo.list_trip_items(tenant_id, trip_id)
     preferences = (
-        await repo.session.execute(
-            select(Preference)
-            .where(
-                Preference.tenant_id == tenant_id,
-                Preference.user_id == user_id,
-                Preference.source == "user_explicit",
+        (
+            await repo.session.execute(
+                select(Preference)
+                .where(
+                    Preference.tenant_id == tenant_id,
+                    Preference.user_id == user_id,
+                    Preference.source == "user_explicit",
+                )
+                .order_by(Preference.preference_key)
+                .limit(20)
             )
-            .order_by(Preference.preference_key)
-            .limit(20)
         )
-    ).scalars().all()
+        .scalars()
+        .all()
+    )
     return build_trip_dna(trip, items, preferences)
