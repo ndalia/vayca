@@ -117,8 +117,13 @@ class RecommendationStore:
                     filter_reason=evaluation.filter_reason,
                     rank_position=evaluation.rank_position,
                     score=_decimal(evaluation.score),
-                    place_snapshot=evaluation.place.model_dump(mode="json"),
-                    data_provenance={"source": "normalized_provider"},
+                    place_snapshot=_place_snapshot(evaluation.place),
+                    data_provenance={
+                        "source": "normalized_provider",
+                        "assessment": evaluation.assessment.model_dump(mode="json")
+                        if evaluation.assessment
+                        else None,
+                    },
                 )
                 uow.session.add(candidate)
                 await uow.session.flush()
@@ -245,3 +250,17 @@ class RecommendationStore:
 
 def _decimal(value: float | None) -> Decimal | None:
     return Decimal(str(value)) if value is not None else None
+
+
+def _place_snapshot(place) -> dict[str, Any]:
+    """Keep provider identifiers, not restricted Google Places payloads."""
+
+    if place.provider == "google_places":
+        return {
+            "id": place.id,
+            "provider": place.provider,
+            "provider_id": place.provider_id,
+            "entity_type": place.entity_type,
+            "retention": "identifier_only",
+        }
+    return place.model_dump(mode="json")

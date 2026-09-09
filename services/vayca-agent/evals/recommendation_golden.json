@@ -1,0 +1,22 @@
+[
+  {
+    "case_id": "review-volume-beats-perfect-tiny-rating",
+    "query": "Italian dinner",
+    "places": [
+      {"name": "Perfect Eight", "rating": 5.0, "review_count": 8},
+      {"name": "Established Four Seven", "rating": 4.7, "review_count": 3200}
+    ],
+    "expected_top": "Established Four Seven",
+    "expected_excluded": ["Perfect Eight"]
+  },
+  {
+    "case_id": "closed-place-is-never-padded",
+    "query": "dinner",
+    "places": [
+      {"name": "Closed", "rating": 4.9, "review_count": 2000, "status": "CLOSED_PERMANENTLY"},
+      {"name": "Reliable", "rating": 4.6, "review_count": 900}
+    ],
+    "expected_top": "Reliable",
+    "expected_excluded": ["Closed"]
+  }
+]

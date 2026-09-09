@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Sequence
+import re
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import Protocol
 
@@ -13,7 +15,8 @@ import httpx
 from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
-from .models import Place, RecommendationRequest
+from .models import Place, ProviderEvidence, RecommendationRequest
+from .route import PlaceRouteEstimate, RouteEstimate
 
 
 class PlaceProvider(Protocol):
@@ -26,6 +29,34 @@ class PlaceProvider(Protocol):
 
     async def details(self, place: Place) -> Place:
         """Refresh one normalized candidate when a provider supports details."""
+
+
+class EvidenceProvider(Protocol):
+    name: str
+
+    async def evidence(self, place: Place) -> Sequence[ProviderEvidence]:
+        """Return fresh, provider-scoped observations for one candidate."""
+
+
+class EditorialProvider(Protocol):
+    name: str
+
+    async def evidence(self, place: Place) -> Sequence[ProviderEvidence]:
+        """Return structured editorial/curation facts with source provenance."""
+
+
+class AvailabilityProvider(Protocol):
+    name: str
+
+    async def availability(self, place: Place, *, at) -> Mapping[str, object]:
+        """Return current availability facts without turning them into bookings."""
+
+
+class PersonalizationProvider(Protocol):
+    name: str
+
+    async def signals(self, request: RecommendationRequest, places: Sequence[Place]):
+        """Return user/cohort/social signals scoped to the authenticated request."""
 
 
 class SearchProviderPlaceAdapter:
@@ -48,6 +79,23 @@ class SearchProviderPlaceAdapter:
 
     async def details(self, place: Place) -> Place:
         return place
+
+    async def evidence(self, place: Place) -> list[ProviderEvidence]:
+        """Expose short-lived derived evidence without retaining raw provider payloads."""
+
+        observed_at = datetime.now(UTC)
+        return [
+            ProviderEvidence(
+                source_type="place_provider",
+                source_name=self.name,
+                signal_type="existence",
+                value=True,
+                normalized_value=float(place.metadata.get("existence_confidence", 0.95)),
+                observed_at=observed_at,
+                expires_at=observed_at + timedelta(hours=24),
+                reliability_weight=0.8,
+            )
+        ]
 
     def _place(self, result: SearchResult, entity_type: str, position: int) -> Place:
         metadata = dict(result.metadata)
@@ -87,6 +135,7 @@ class GooglePlacesProvider:
             "places.rating",
             "places.userRatingCount",
             "places.priceLevel",
+            "places.businessStatus",
             "places.googleMapsUri",
         )
     )
@@ -135,6 +184,23 @@ class GooglePlacesProvider:
     async def details(self, place: Place) -> Place:
         return place
 
+    async def evidence(self, place: Place) -> list[ProviderEvidence]:
+        """Expose short-lived derived evidence without retaining raw provider payloads."""
+
+        observed_at = datetime.now(UTC)
+        return [
+            ProviderEvidence(
+                source_type="place_provider",
+                source_name=self.name,
+                signal_type="existence",
+                value=True,
+                normalized_value=float(place.metadata.get("existence_confidence", 0.95)),
+                observed_at=observed_at,
+                expires_at=observed_at + timedelta(hours=24),
+                reliability_weight=0.8,
+            )
+        ]
+
     async def aclose(self) -> None:
         if self._owns_client:
             await self._client.aclose()
@@ -164,8 +230,96 @@ class GooglePlacesProvider:
             rating=_number(value.get("rating"), 0, 5),
             review_count=_integer(value.get("userRatingCount"), 0, None),
             website=_text(value.get("googleMapsUri")),
-            metadata={"retrieval_position": position, "google_types": types},
+            metadata={
+                "retrieval_position": position,
+                "google_types": types,
+                "business_status": _text(value.get("businessStatus")),
+                "existence_confidence": 0.95,
+                "evidence_source_count": 1,
+            },
         )
+
+
+class GoogleRoutesProvider:
+    """Bounded Google Routes adapter for actual detour estimates."""
+
+    name = "google_routes"
+    field_mask = "routes.duration,routes.distanceMeters"
+
+    def __init__(
+        self,
+        api_key: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+        base_url: str = "https://routes.googleapis.com",
+    ) -> None:
+        if not api_key.strip():
+            raise ValueError("Google Routes API key is required")
+        self._api_key = api_key
+        self._base_url = base_url.rstrip("/")
+        self._client = client or httpx.AsyncClient(timeout=15)
+        self._owns_client = client is None
+
+    async def route(self, origin: str, destination: str, *, travel_mode: str) -> RouteEstimate:
+        mode = {
+            "walking": "WALK",
+            "driving": "DRIVE",
+            "bicycling": "BICYCLE",
+            "transit": "TRANSIT",
+        }.get(travel_mode.casefold(), "WALK")
+        payload = {
+            "origin": {"address": origin},
+            "destination": {"address": destination},
+            "travelMode": mode,
+        }
+        if mode == "DRIVE":
+            payload["routingPreference"] = "TRAFFIC_AWARE"
+        response = await self._client.post(
+            f"{self._base_url}/directions/v2:computeRoutes",
+            headers={
+                "X-Goog-Api-Key": self._api_key,
+                "X-Goog-FieldMask": self.field_mask,
+            },
+            json=payload,
+        )
+        response.raise_for_status()
+        payload = response.json()
+        routes = payload.get("routes") if isinstance(payload, dict) else None
+        route = routes[0] if isinstance(routes, list) and routes else None
+        if not isinstance(route, dict):
+            raise ValueError("Google Routes response did not include a route")
+        duration = _duration_seconds(route.get("duration"))
+        distance = route.get("distanceMeters")
+        if duration is None or not isinstance(distance, (int, float)):
+            raise ValueError("Google Routes response omitted duration or distance")
+        return RouteEstimate(
+            origin=origin,
+            destination=destination,
+            travel_mode=travel_mode,
+            duration_minutes=duration / 60,
+            distance_km=float(distance) / 1000,
+        )
+
+    async def route_via(
+        self,
+        origin: str,
+        place: Place,
+        destination: str,
+        *,
+        travel_mode: str,
+    ) -> PlaceRouteEstimate:
+        place_location = place.address or place.name
+        first = await self.route(origin, place_location, travel_mode=travel_mode)
+        second = await self.route(place_location, destination, travel_mode=travel_mode)
+        return PlaceRouteEstimate(
+            place_id=place.id,
+            with_place_minutes=first.duration_minutes + second.duration_minutes,
+            detour_distance_km=first.distance_km + second.distance_km,
+        )
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
 
 
 class CachedPlaceProvider:
@@ -288,6 +442,13 @@ def _google_price_level(value) -> int | None:
         "PRICE_LEVEL_EXPENSIVE": 3,
         "PRICE_LEVEL_VERY_EXPENSIVE": 4,
     }.get(value)
+
+
+def _duration_seconds(value) -> float | None:
+    if not isinstance(value, str):
+        return None
+    match = re.fullmatch(r"(\d+(?:\.\d+)?)s", value)
+    return float(match.group(1)) if match else None
 
 
 class StaticPlaceProvider:

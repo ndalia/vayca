@@ -13,6 +13,8 @@ from sqlalchemy import func, select
 
 from vayca_agent.db.models import AuditLog, Preference
 from vayca_agent.recommendation import (
+    DetourPreference,
+    LocationIntent,
     Place,
     RecommendationCandidate,
     RecommendationIntent,
@@ -263,7 +265,65 @@ async def _explicit_taste(repo, tenant_id, user_id):
     )
 
 
-async def recommend(coordinator, scope, query, *, interests="", run_id=None):
+def _trip_recommendation_context(view, query: str, *, received_at: datetime | None = None):
+    """Derive bounded route context from known itinerary items; never invent a location."""
+
+    lowered = query.casefold()
+    location_intent = LocationIntent.FLEXIBLE
+    if any(term in lowered for term in ("along the way", "on the way", "between")):
+        location_intent = LocationIntent.ALONG_ROUTE
+    elif "next stop" in lowered or "next activity" in lowered:
+        location_intent = LocationIntent.NEAR_NEXT_ITINERARY_STOP
+    elif "hotel" in lowered:
+        location_intent = LocationIntent.NEAR_HOTEL
+    elif any(term in lowered for term in ("nearby", "near me", "around here")):
+        location_intent = LocationIntent.NEAR_CURRENT_LOCATION
+    detour = DetourPreference.UNKNOWN
+    if any(
+        term in lowered
+        for term in ("nothing out of the way", "stay close", "close to the itinerary")
+    ):
+        detour = DetourPreference.MINIMIZE_DETOURS
+    elif any(
+        term in lowered
+        for term in ("worth going out of the way", "absolute best", "worth the detour")
+    ):
+        detour = DetourPreference.DESTINATION_WORTHY
+    now = received_at or datetime.now(UTC)
+    scheduled = [
+        item
+        for item in view["items"]
+        if item.get("starts_at") and item.get("status") != "cancelled"
+    ]
+    upcoming = next(
+        (item for item in scheduled if datetime.fromisoformat(item["starts_at"]) >= now),
+        None,
+    )
+    previous = next(
+        (item for item in reversed(scheduled) if datetime.fromisoformat(item["starts_at"]) < now),
+        None,
+    )
+    available = None
+    if upcoming:
+        available = max(
+            0,
+            int((datetime.fromisoformat(upcoming["starts_at"]) - now).total_seconds() / 60),
+        )
+    return TripContext(
+        trip_id=None,
+        destination=view["trip"]["destination"],
+        current_location=previous.get("location") if previous else None,
+        next_commitment_location=upcoming.get("location") if upcoming else None,
+        location_intent=location_intent,
+        detour_preference=detour,
+        route_origin=previous.get("location") if previous else None,
+        route_destination=upcoming.get("location") if upcoming else None,
+        available_minutes=available,
+        next_stop_at=datetime.fromisoformat(upcoming["starts_at"]) if upcoming else None,
+    )
+
+
+async def recommend(coordinator, scope, query, *, interests="", run_id=None, received_at=None):
     backend = getattr(coordinator, "recommendation_backend", "web")
     if backend == "google_places":
         if coordinator.place_provider is None:
@@ -332,6 +392,8 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 "trip_dna_item_count": trip_dna.item_count,
             },
         )
+    context = _trip_recommendation_context(view, query, received_at=received_at)
+    context = context.model_copy(update={"trip_id": trip_id})
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,
         user_id=user_id,
@@ -340,10 +402,11 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
         intent=RecommendationIntent(
             raw_query=" ".join(part for part in (query, effective_interests) if part)
         ),
-        context=TripContext(trip_id=trip_id, destination=view["trip"]["destination"]),
+        context=context,
         limit=3,
         pack_id=pack.id,
         pack_version=pack.version,
+        policy=getattr(coordinator, "recommendation_policy", "PROVEN_ONLY"),
     )
     store = getattr(coordinator, "recommendation_store", None)
     store_started = False
@@ -361,6 +424,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                     "destination": view["trip"]["destination"],
                     "dates": [view["trip"]["starts_on"], view["trip"]["ends_on"]],
                     "trip_style": trip_dna.context(),
+                    "route_context": context.model_dump(mode="json"),
                     "busy_windows": [
                         {"start": item["starts_at"], "end": item["ends_at"]}
                         for item in view["items"]
@@ -382,7 +446,10 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
             store_started = True
         if backend == "google_places":
             ranking = await default_engine().recommend(
-                coordinator.place_provider, pipeline_request, pack
+                coordinator.place_provider,
+                pipeline_request,
+                pack,
+                routing_provider=getattr(coordinator, "routing_provider", None),
             )
             options = _google_options(ranking)
             result = None
@@ -484,6 +551,10 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None):
                 "retrieved_count": ranking.retrieved_count,
                 "filtered_count": ranking.filtered_count,
                 "filter_reasons": ranking.filter_reasons,
+                "policy": ranking.policy,
+                "requested_count": ranking.requested_count,
+                "returned_count": ranking.returned_count,
+                "tier_counts": ranking.tier_counts,
                 "taste_evidence_count": len(taste_evidence),
                 **{
                     key: getattr(usage, key)

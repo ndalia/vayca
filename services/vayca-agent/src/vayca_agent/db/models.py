@@ -996,6 +996,128 @@ class UserFeedback(UUIDMixin, TenantMixin, Base):
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
 
 
+class PlaceRecord(UUIDMixin, TenantMixin, Base):
+    """Canonical VAYCA place identity, independent of any provider."""
+
+    __tablename__ = "places"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_places_tenant_id_id"),
+        Index("ix_places_tenant_category", "tenant_id", "primary_category"),
+        Index("ix_places_tenant_normalized_name", "tenant_id", "normalized_name"),
+    )
+
+    canonical_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(String(300), nullable=False)
+    latitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
+    longitude: Mapped[Decimal | None] = mapped_column(Numeric(10, 7), nullable=True)
+    address: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    city: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    region: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    country: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    primary_category: Mapped[str] = mapped_column(String(100), nullable=False)
+    category_hierarchy: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    alternate_categories: Mapped[list[str]] = mapped_column(JSON_TYPE, default=list, nullable=False)
+    website: Mapped[str | None] = mapped_column(String(2_000), nullable=True)
+    phone: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    operating_status: Mapped[str] = mapped_column(String(64), nullable=False, default="UNKNOWN")
+    last_verified_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
+class PlaceExternalIdentity(UUIDMixin, TenantMixin, Base):
+    """Provider identity attached to a canonical place, not the canonical place itself."""
+
+    __tablename__ = "place_external_identities"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "provider", "provider_place_id", name="uq_place_external_identity"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "place_id"],
+            ["places.tenant_id", "places.id"],
+            ondelete="CASCADE",
+            name="fk_place_external_identity_place_tenant",
+        ),
+        Index("ix_place_external_identity_place", "tenant_id", "place_id"),
+    )
+
+    place_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    provider_place_id: Mapped[str] = mapped_column(String(500), nullable=False)
+    match_confidence: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    first_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
+    )
+    last_seen_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
+    )
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON_TYPE, default=dict, nullable=False
+    )
+
+
+class PlaceEvidenceRecord(UUIDMixin, TenantMixin, Base):
+    """A time-bounded provider/editorial observation about a canonical place."""
+
+    __tablename__ = "place_evidence"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "place_id"],
+            ["places.tenant_id", "places.id"],
+            ondelete="CASCADE",
+            name="fk_place_evidence_place_tenant",
+        ),
+        Index("ix_place_evidence_place_signal", "tenant_id", "place_id", "signal_type"),
+        Index("ix_place_evidence_expiry", "tenant_id", "expires_at"),
+    )
+
+    place_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    source_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    source_name: Mapped[str] = mapped_column(String(120), nullable=False)
+    signal_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    value_json: Mapped[Any] = mapped_column("value", JSON_TYPE, nullable=True)
+    normalized_value: Mapped[Decimal | None] = mapped_column(Numeric(8, 6), nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    reliability_weight: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON_TYPE, default=dict, nullable=False
+    )
+
+
+class PlaceScoreRecord(UUIDMixin, TenantMixin, Base):
+    """Versioned derived quality/confidence score for reproducible recommendation runs."""
+
+    __tablename__ = "place_scores"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "place_id", "policy_id", "policy_version", name="uq_place_score_version"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "place_id"],
+            ["places.tenant_id", "places.id"],
+            ondelete="CASCADE",
+            name="fk_place_score_place_tenant",
+        ),
+        Index("ix_place_scores_tier", "tenant_id", "tier"),
+    )
+
+    place_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    policy_id: Mapped[str] = mapped_column(String(80), nullable=False)
+    policy_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    feature_version: Mapped[str] = mapped_column(String(80), nullable=False)
+    tier: Mapped[str] = mapped_column(String(40), nullable=False)
+    global_quality_score: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    recommendation_confidence: Mapped[Decimal] = mapped_column(Numeric(8, 6), nullable=False)
+    score_components: Mapped[dict[str, Any]] = mapped_column(
+        JSON_TYPE, default=dict, nullable=False
+    )
+    calculated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
+    )
+
+
 class RecommendationRequestRecord(UUIDMixin, TenantMixin, Base):
     """Durable provenance for one recommendation request and its ranking config."""
 

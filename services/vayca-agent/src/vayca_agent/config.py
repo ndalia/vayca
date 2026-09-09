@@ -62,9 +62,17 @@ class Settings(BaseSettings):
         default="web",
         validation_alias=AliasChoices("RECOMMENDATION_PROVIDER", "VAYCA_RECOMMENDATION_PROVIDER"),
     )
+    recommendation_policy: str = Field(
+        default="PROVEN_ONLY",
+        validation_alias=AliasChoices("RECOMMENDATION_POLICY", "VAYCA_RECOMMENDATION_POLICY"),
+    )
     google_places_api_key: SecretStr | None = Field(
         default=None,
         validation_alias=AliasChoices("GOOGLE_PLACES_API_KEY", "GOOGLE_MAPS_API_KEY"),
+    )
+    google_routes_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("GOOGLE_ROUTES_ENABLED", "VAYCA_GOOGLE_ROUTES_ENABLED"),
     )
     recommendation_model: str = "gpt-4.1-mini"
     recommendation_cache_ttl_seconds: float = Field(

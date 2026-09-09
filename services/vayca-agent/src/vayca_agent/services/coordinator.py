@@ -118,9 +118,11 @@ class ApplicationCoordinator:
     recommendation_backend: str = "web"
     recommendation_cache_ttl_seconds: float = 300
     recommendation_cache_max_entries: int = 256
+    recommendation_policy: str = "PROVEN_ONLY"
     recommendation_provider: Any | None = None
     model_router: Any | None = None
     place_provider: Any | None = None
+    routing_provider: Any | None = None
     recommendation_store: RecommendationStore | None = None
     experience_store: ExperienceStore | None = None
     _approval_threads: dict[tuple[UUID, UUID], str] = field(
@@ -153,6 +155,12 @@ class ApplicationCoordinator:
                     ttl_seconds=self.recommendation_cache_ttl_seconds,
                     max_entries=self.recommendation_cache_max_entries,
                 )
+        if self.routing_provider is None:
+            maps_provider = self.provider_registry.get("maps")
+            if maps_provider is not None:
+                from vayca_agent.recommendation import MapsRoutingAdapter
+
+                self.routing_provider = MapsRoutingAdapter(maps_provider)
 
     async def aclose(self) -> None:
         """Close provider clients owned by the coordinator."""
@@ -164,6 +172,11 @@ class ApplicationCoordinator:
         place_close = getattr(self.place_provider, "aclose", None)
         if place_close is not None and self.place_provider is not self.recommendation_provider:
             result = place_close()
+            if hasattr(result, "__await__"):
+                await result
+        route_close = getattr(self.routing_provider, "aclose", None)
+        if route_close is not None and self.routing_provider is not self.place_provider:
+            result = route_close()
             if hasattr(result, "__await__"):
                 await result
         registry = self.provider_registry

@@ -76,16 +76,10 @@ def preference_answer(question, answer):
 
 def preference_prompt(preference):
     options = preference.get("options") or ()
+    if preference.get("flow_token"):
+        return f"{preference['text']}\nTap an option below, or tell me your own preference."
     choices = "\n".join(f"{index}. {option}" for index, option in enumerate(options, 1))
-    instruction = (
-        "Tap an option below, or tell me your own preference."
-        if preference.get("flow_token")
-        else "Reply with 1 or 2, or tell me your own preference."
-    )
-    return (
-        f"{preference['text']}\n{choices}\n"
-        f"{instruction}"
-    )
+    return f"{preference['text']}\n{choices}\nReply with 1 or 2, or tell me your own preference."
 
 
 def preference_flow(coordinator, envelope, preference):
@@ -773,6 +767,7 @@ async def plan_reply(coordinator, envelope):
                 text[:300],
                 interests=interests,
                 run_id=envelope.metadata.get("agent_run_id"),
+                received_at=envelope.timestamp,
             )
         except ValueError as exc:
             reply = str(exc)

@@ -9,6 +9,7 @@ from vayca_agent.domain.providers import SearchResult
 from vayca_agent.recommendation import (
     CachedPlaceProvider,
     GooglePlacesProvider,
+    GoogleRoutesProvider,
     Place,
     RecommendationConstraints,
     RecommendationIntent,
@@ -45,6 +46,7 @@ def test_verified_options_receive_pack_and_feature_metadata():
         source_url="https://example.com/cafe",
         source_title="Cafe",
         rating=4.5,
+        review_count=500,
         cuisines=["Italian"],
     )
     ranked, result = rank_verified_options(
@@ -199,6 +201,30 @@ async def test_google_places_provider_uses_field_mask_and_normalizes_results():
     assert places[0].provider == "google_places"
     assert places[0].price_level == 2
     assert places[0].website == "https://www.google.com/maps/place/Cafe"
+    evidence = await provider.evidence(places[0])
+    assert evidence[0].signal_type == "existence"
+    assert evidence[0].expires_at is not None
+
+
+@pytest.mark.asyncio
+async def test_google_routes_provider_normalizes_duration_and_distance():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"routes": [{"duration": "90s", "distanceMeters": 1500}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GoogleRoutesProvider(
+            "google-key", client=client, base_url="https://routes.test"
+        )
+        route = await provider.route("Start", "End", travel_mode="driving")
+
+    assert requests[0].url == "https://routes.test/directions/v2:computeRoutes"
+    assert requests[0].headers["X-Goog-FieldMask"] == "routes.duration,routes.distanceMeters"
+    assert json.loads(requests[0].content)["travelMode"] == "DRIVE"
+    assert route.duration_minutes == 1.5
+    assert route.distance_km == 1.5
 
 
 @pytest.mark.asyncio

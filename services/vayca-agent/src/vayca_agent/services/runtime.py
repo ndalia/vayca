@@ -916,10 +916,11 @@ def create_runtime(
     """Build a graph runtime from API-owned resources and injected seams."""
 
     from vayca_agent.config import validate_runtime_settings
-    from vayca_agent.recommendation import validate_default_packs
+    from vayca_agent.recommendation import load_policy, validate_default_packs
 
     validate_runtime_settings(settings, private_api=True)
     validate_default_packs()
+    load_policy(getattr(settings, "recommendation_policy", "PROVEN_ONLY"))
     providers = provider_registry or build_provider_registry(settings)
     channels = channel_registry or build_channel_registry(settings)
     coordinator = ApplicationCoordinator(
@@ -931,6 +932,7 @@ def create_runtime(
         preference_flow_id=getattr(settings, "whatsapp_preference_flow_id", None),
         itinerary_base_url=getattr(settings, "itinerary_base_url", None),
         recommendation_backend=getattr(settings, "recommendation_provider", "web"),
+        recommendation_policy=getattr(settings, "recommendation_policy", "PROVEN_ONLY"),
         recommendation_cache_ttl_seconds=getattr(settings, "recommendation_cache_ttl_seconds", 300),
         recommendation_cache_max_entries=getattr(settings, "recommendation_cache_max_entries", 256),
         **service_overrides,
@@ -939,13 +941,19 @@ def create_runtime(
         places_key = getattr(settings, "google_places_api_key", None)
         if not places_key:
             raise ValueError("GOOGLE_PLACES_API_KEY is required for Google Places recommendations")
-        from vayca_agent.recommendation import CachedPlaceProvider, GooglePlacesProvider
+        from vayca_agent.recommendation import (
+            CachedPlaceProvider,
+            GooglePlacesProvider,
+            GoogleRoutesProvider,
+        )
 
         coordinator.place_provider = CachedPlaceProvider(
             GooglePlacesProvider(places_key.get_secret_value()),
             ttl_seconds=coordinator.recommendation_cache_ttl_seconds,
             max_entries=coordinator.recommendation_cache_max_entries,
         )
+        if getattr(settings, "google_routes_enabled", False):
+            coordinator.routing_provider = GoogleRoutesProvider(places_key.get_secret_value())
     model = None
     if getattr(settings, "openai_api_key", None):
         from openai import AsyncOpenAI

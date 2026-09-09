@@ -3,12 +3,115 @@
 from __future__ import annotations
 
 from datetime import datetime
+from enum import StrEnum
 from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import Field
 
 from vayca_agent.domain.base import DomainModel
+
+
+class RecommendationTier(StrEnum):
+    PROVEN = "PROVEN"
+    TRUSTED = "TRUSTED"
+    DISCOVERY = "DISCOVERY"
+    INSUFFICIENT_EVIDENCE = "INSUFFICIENT_EVIDENCE"
+    REJECTED = "REJECTED"
+
+
+class RecommendationMode(StrEnum):
+    SAFE = "SAFE"
+    BALANCED = "BALANCED"
+    DISCOVERY = "DISCOVERY"
+
+
+class LocationIntent(StrEnum):
+    NEAR_CURRENT_LOCATION = "NEAR_CURRENT_LOCATION"
+    NEAR_DESTINATION = "NEAR_DESTINATION"
+    ALONG_ROUTE = "ALONG_ROUTE"
+    NEAR_NEXT_ITINERARY_STOP = "NEAR_NEXT_ITINERARY_STOP"
+    BETWEEN_STOPS = "BETWEEN_STOPS"
+    NEAR_PREVIOUS_STOP = "NEAR_PREVIOUS_STOP"
+    NEAR_HOTEL = "NEAR_HOTEL"
+    WITHIN_ITINERARY_GAP = "WITHIN_ITINERARY_GAP"
+    FLEXIBLE = "FLEXIBLE"
+
+
+class DetourPreference(StrEnum):
+    MINIMIZE_DETOURS = "MINIMIZE_DETOURS"
+    SMALL_DETOURS_OK = "SMALL_DETOURS_OK"
+    DESTINATION_WORTHY = "DESTINATION_WORTHY"
+    UNKNOWN = "UNKNOWN"
+
+
+class ProviderEvidence(DomainModel):
+    """Provider-owned observation; retention is controlled outside the ranking model."""
+
+    source_type: str = Field(min_length=1, max_length=80)
+    source_name: str = Field(min_length=1, max_length=120)
+    signal_type: str = Field(min_length=1, max_length=80)
+    value: Any = None
+    normalized_value: float | None = Field(default=None, ge=0, le=1)
+    observed_at: datetime
+    expires_at: datetime | None = None
+    reliability_weight: float = Field(default=0.5, ge=0, le=1)
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class ProviderRetentionPolicy(DomainModel):
+    """Retention contract for provider-derived evidence."""
+
+    provider: str = Field(min_length=1, max_length=100)
+    retain_identifier: bool = True
+    retain_raw_value: bool = False
+    freshness_ttl_seconds: int = Field(default=86_400, ge=0)
+
+
+class EvidenceFreshness(DomainModel):
+    observed_at: datetime
+    expires_at: datetime | None = None
+
+    def score(self, now: datetime) -> float:
+        if self.expires_at is None:
+            return 0.75
+        if now >= self.expires_at:
+            return 0.0
+        total = (self.expires_at - self.observed_at).total_seconds()
+        remaining = (self.expires_at - now).total_seconds()
+        return max(0.0, min(1.0, remaining / total)) if total > 0 else 0.0
+
+
+class RecommendationPolicy(DomainModel):
+    """Inspectable recommendation eligibility policy, not an LLM instruction."""
+
+    id: str = Field(min_length=1, max_length=80)
+    version: int = Field(ge=1)
+    mode: RecommendationMode = RecommendationMode.SAFE
+    min_proven_confidence: float = Field(ge=0, le=1)
+    min_proven_quality: float = Field(ge=0, le=1)
+    min_trusted_confidence: float = Field(ge=0, le=1)
+    min_trusted_quality: float = Field(ge=0, le=1)
+    min_discovery_confidence: float = Field(ge=0, le=1)
+    min_reviews_for_trusted: int = Field(default=10, ge=0)
+    min_reviews_for_proven: int = Field(default=50, ge=0)
+    allow_trusted: bool = True
+    allow_discovery: bool = False
+
+
+class PlaceAssessment(DomainModel):
+    """Derived quality/confidence assessment kept separate from provider identity."""
+
+    tier: RecommendationTier
+    eligible: bool
+    global_quality_score: float = Field(ge=0, le=1)
+    recommendation_confidence: float = Field(ge=0, le=1)
+    bayesian_rating: float | None = Field(default=None, ge=0, le=5)
+    popularity_score: float = Field(ge=0, le=1)
+    source_consensus_score: float = Field(ge=0, le=1)
+    freshness_score: float = Field(ge=0, le=1)
+    data_quality_score: float = Field(ge=0, le=1)
+    rejection_reasons: list[str] = Field(default_factory=list, max_length=20)
 
 
 class RecommendationIntent(DomainModel):
@@ -44,6 +147,16 @@ class TripContext(DomainModel):
     energy: str | None = Field(default=None, max_length=50)
     recent_categories: list[str] = Field(default_factory=list, max_length=30)
     recent_cuisines: list[str] = Field(default_factory=list, max_length=30)
+    location_intent: LocationIntent = LocationIntent.FLEXIBLE
+    travel_mode: str | None = Field(default=None, max_length=30)
+    available_minutes: int | None = Field(default=None, ge=0, le=24 * 60)
+    detour_preference: DetourPreference = DetourPreference.UNKNOWN
+    route_origin: str | None = Field(default=None, max_length=500)
+    route_destination: str | None = Field(default=None, max_length=500)
+    baseline_route_minutes: int | None = Field(default=None, ge=0, le=24 * 60)
+    next_stop_at: datetime | None = None
+    hotel_location: str | None = Field(default=None, max_length=500)
+    current_user_state: str | None = Field(default=None, max_length=100)
 
 
 class RecommendationRequest(DomainModel):
@@ -60,6 +173,7 @@ class RecommendationRequest(DomainModel):
     limit: int = Field(default=5, ge=1, le=20)
     pack_id: str | None = Field(default=None, max_length=100)
     pack_version: int | None = Field(default=None, ge=1)
+    policy: str = Field(default="PROVEN_ONLY", max_length=80)
 
 
 class Place(DomainModel):
@@ -122,6 +236,10 @@ class RankedCandidate(DomainModel):
     retrieval_position: int = Field(ge=1)
     contributions: list[FeatureContribution] = Field(default_factory=list, max_length=50)
     reasons: list[str] = Field(default_factory=list, max_length=10)
+    assessment: PlaceAssessment | None = None
+    route_fit_score: float | None = Field(default=None, ge=0, le=1)
+    itinerary_fit_score: float | None = Field(default=None, ge=0, le=1)
+    detour_minutes: float | None = Field(default=None, ge=0)
 
 
 class RecommendationCandidateEvaluation(DomainModel):
@@ -135,6 +253,7 @@ class RecommendationCandidateEvaluation(DomainModel):
     score: float | None = None
     contributions: list[FeatureContribution] = Field(default_factory=list, max_length=50)
     reasons: list[str] = Field(default_factory=list, max_length=10)
+    assessment: PlaceAssessment | None = None
 
 
 class RecommendationResult(DomainModel):
@@ -150,3 +269,7 @@ class RecommendationResult(DomainModel):
         default_factory=list, max_length=100
     )
     results: list[RankedCandidate] = Field(default_factory=list, max_length=20)
+    policy: str = "PROVEN_ONLY"
+    requested_count: int = Field(default=0, ge=0)
+    returned_count: int = Field(default=0, ge=0)
+    tier_counts: dict[str, int] = Field(default_factory=dict)
