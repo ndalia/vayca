@@ -47,6 +47,8 @@ class OpenAIResponsesClient:
         base_url: str = "https://api.openai.com/v1",
         timeout: float = 90.0,
         max_retries: int = 2,
+        system_prompt: str | None = None,
+        max_output_tokens: int = 32,
     ) -> None:
         if not api_key.strip():
             raise ValueError("api_key must not be empty")
@@ -55,6 +57,12 @@ class OpenAIResponsesClient:
         self.base_url = base_url.rstrip("/")
         self.timeout = timeout
         self.max_retries = max_retries
+        self.system_prompt = system_prompt or (
+            "Answer the user's question using only the supplied memory. "
+            "Return a JSON object with one string field named answer. "
+            "The value must be exactly one supplied choice."
+        )
+        self.max_output_tokens = max_output_tokens
 
     def complete(self, prompt: str) -> ModelResponse:
         body = {
@@ -65,11 +73,7 @@ class OpenAIResponsesClient:
                     "content": [
                         {
                             "type": "input_text",
-                            "text": (
-                                "Answer the user's question using only the supplied memory. "
-                                "Return a JSON object with one string field named answer. "
-                                "The value must be exactly one supplied choice."
-                            ),
+                            "text": self.system_prompt,
                         }
                     ],
                 },
@@ -77,7 +81,7 @@ class OpenAIResponsesClient:
             ],
             "text": {"format": {"type": "json_object"}},
             "temperature": 0,
-            "max_output_tokens": 32,
+            "max_output_tokens": self.max_output_tokens,
         }
         request = urllib.request.Request(
             f"{self.base_url}/responses",

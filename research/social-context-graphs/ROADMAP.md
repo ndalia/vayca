@@ -1,5 +1,13 @@
 # Research roadmap
 
+## Unified recommendation slice
+
+The canonical dataset schema and Yelp/Douban/Epinions adapters are now in place. The shared
+recommendation runner supports popularity, collaborative and matrix-factorization baselines,
+history-only, random-user and social-neighbor controls, graph context, relationship-aware
+ranking, top-K metrics, cold-start cohorts, and optional cached LLM reranking. Real Yelp and
+Douban runs remain data-gated until their permitted source files are supplied locally.
+
 ## Phase I — data and benchmark feasibility
 
 Complete the local Epinions adapter, normalization, domain mapping, overlap analysis, affinity and

@@ -26,11 +26,11 @@ causality.
 
 ## Current phase
 
-Phase I answers whether public data can support meaningful cross-domain SCG experiments. It
-includes local Epinions-style ingestion, normalized Parquet tables, category-to-domain mapping,
-overlap and viability statistics, four affinity metrics, confidence, deterministic ego worlds,
-world-level splits, and structured benchmark questions for domain affinity, cross-domain reasoning,
-and abstention.
+The research core now has a dataset-independent recommendation path. Epinions, Yelp, and Douban
+adapters map into the same canonical users, items, interactions, relationships, and domains;
+the recommendation engine then applies the same temporal split, candidate generation, social
+conditions, and ranking metrics to each dataset. The original Epinions Phase I/II graph-reasoning
+benchmark remains available as a separate leakage-audited experiment.
 
 Generated run history is stored under `results/runs/{run_id}` and is never reused as an input.
 The top-level `results/data_viability.*` files are the latest report convenience copies.
@@ -54,7 +54,9 @@ python3 -m venv .venv
 
 ## Data
 
-Place the Epinions files manually in `data/raw/epinions/`:
+Place licensed/local source files in the matching directory under `data/raw/`.
+
+Epinions files go in `data/raw/epinions/`:
 
 ```text
 data/raw/epinions/ratings.csv
@@ -72,6 +74,21 @@ silently downloads a dataset or assumes an unverified URL.
 The committed synthetic fixture has five users, three domains, explicit social edges, timestamps,
 and one deliberately sparse user's domain coverage. It is enough to exercise the full pipeline
 without downloading anything.
+
+Yelp uses the [Yelp Open Dataset](https://business.yelp.com/data/resources/open-dataset/) JSONL
+export and expects `user`, `business`, and `review` files.
+The adapter preserves review text, business categories, and undirected `friend` relationships.
+The Yelp files are not bundled, scraped, or downloaded automatically because access is governed by
+Yelp's [developer terms](https://terms.yelp.com/developers/api_terms/20250909_en_us/).
+
+Douban accepts common local `ratings.csv`/`ratings.dat` files or `user_movie.dat`,
+`user_book.dat`, and `user_music.dat`, plus an optional `user_friend.dat`/`friends.csv` file.
+Item type/domain is inferred from the source file when it is not explicitly present. The adapter
+does not silently claim a source URL or license for third-party Douban mirrors.
+
+The local Epinions export is recorded as `version: local`; it should not be assumed to be identical
+to any one public release. The [SNAP Epinions reference](https://snap.stanford.edu/data/soc-sign-epinions.html)
+is useful for provenance and confirms that the source relation is directed trust, not friendship.
 
 ## Commands
 
@@ -95,6 +112,7 @@ make validate         # fail-fast benchmark integrity checks
 make report           # results/data_viability.{json,md}
 make phase2           # offline controlled memory-baseline comparison
 make phase2-llm       # explicit OpenAI Responses API run on the test split
+python scripts/run_experiment.py --dataset epinions --model relationship_aware
 ```
 
 The single-command equivalent is:
@@ -104,8 +122,52 @@ uv run python scripts/run_phase1.py --fixture
 uv run python scripts/run_phase1.py --input-dir data/raw/epinions
 ```
 
-The second command is intentionally the only path that claims `epinions` as its source. Basic
-preprocessing, affinity calculation, and benchmark construction require no LLM or external API.
+The Phase I command intentionally uses only the local Epinions directory. Basic preprocessing,
+affinity calculation, benchmark construction, and deterministic recommendation runs require no
+LLM or external API.
+
+## Unified recommendation experiments
+
+The final command above is the common entry point. Change only the dataset and model:
+
+```bash
+UV_CACHE_DIR=.uv-cache uv run python scripts/run_experiment.py \
+  --dataset epinions --model all --max-users 100
+
+UV_CACHE_DIR=.uv-cache uv run python scripts/run_experiment.py \
+  --dataset yelp --model relationship_aware --max-users 100
+
+UV_CACHE_DIR=.uv-cache uv run python scripts/run_experiment.py \
+  --dataset douban --model relationship_aware --max-users 100
+```
+
+The supported deterministic conditions are `popularity`, `collaborative_filtering`,
+`matrix_factorization`, `history_only`, `random_users`, `direct_social_neighbors`,
+`similarity_social_neighbors`, `graph_context`, and `relationship_aware`. Every condition uses
+the same leave-last-unique-item-out split and bounded candidate set. Results include Recall@K,
+Precision@K, NDCG@K, HitRate@K, MRR, catalog coverage, novelty, diversity, and cold-start cohorts;
+per-user rankings are retained for paired statistical analysis. Canonical records are cached under
+`data/processed/canonical/<dataset>/`, and experiment output is under
+`results/recommendation/<dataset>/`.
+
+For a robustness check, rerun the same command with `--negative-sampling uniform` and a second
+`--seed`. The result bundle records the candidate sampler, paired bootstrap intervals, sign-flip
+diagnostics, effect sizes, and a `leakage_audit`; a `PASS` audit means the structural checks passed,
+not that the result is causal or universally unbiased.
+
+The optional LLM reranker only sees bounded candidates and a reproducible prompt template:
+
+```bash
+UV_CACHE_DIR=.uv-cache uv run python scripts/run_experiment.py \
+  --dataset yelp --model relationship_aware --max-users 20 --llm \
+  --env-file ../../.env --prompt relationship_weighted
+```
+
+LLM responses are cached by model and exact prompt in SQLite, and the API key is read without
+executing or printing the environment file. Prompt templates live in `prompts/`; changing the
+semantic representation does not change evaluation code. The LLM path is networked: obtain
+explicit approval before sending real dataset-derived context to an external model; synthetic
+fixtures are sufficient to smoke-test the path and cache.
 
 ## Phase II local harness
 

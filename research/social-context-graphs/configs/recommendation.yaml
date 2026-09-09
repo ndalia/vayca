@@ -1,0 +1,9 @@
+recommendation:
+  min_interactions: 3
+  candidate_count: 50
+  max_neighbors: 10
+  mf_components: 16
+  relationship_type_weights:
+    friend: 1.0
+    trust: 1.1
+    explicit_trust: 1.1

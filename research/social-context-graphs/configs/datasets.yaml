@@ -1,0 +1,15 @@
+datasets:
+  epinions:
+    version: local
+    ratings_file: ratings.csv
+    relationships_file: trust.csv
+    domains_file: item_domains.csv
+  yelp:
+    version: yelp-open-dataset
+    users_file: yelp_academic_dataset_user.json
+    items_file: yelp_academic_dataset_business.json
+    interactions_file: yelp_academic_dataset_review.json
+  douban:
+    version: local
+    interactions_files: []
+    relationships_directed: true

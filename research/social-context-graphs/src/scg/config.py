@@ -20,7 +20,13 @@ def load_config(project_root: Path) -> dict[str, Any]:
     """Load the Phase I YAML files in a stable order."""
 
     config: dict[str, Any] = {}
-    for name in ("data.yaml", "benchmark.yaml", "models.yaml"):
+    for name in (
+        "data.yaml",
+        "benchmark.yaml",
+        "models.yaml",
+        "datasets.yaml",
+        "recommendation.yaml",
+    ):
         path = project_root / "configs" / name
         with path.open(encoding="utf-8") as handle:
             config = _merge(config, yaml.safe_load(handle) or {})

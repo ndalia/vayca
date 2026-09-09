@@ -9,9 +9,20 @@ class Person(BaseModel):
     person_id: str
 
 
+class User(BaseModel):
+    user_id: str
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    profile_text: str | None = None
+    preference_representation: dict[str, Any] | None = None
+
+
 class Item(BaseModel):
     item_id: str
-    domain_id: str
+    domain_id: str = "unknown"
+    item_type: str = "unknown"
+    metadata: dict[str, Any] = Field(default_factory=dict)
+    categories: list[str] = Field(default_factory=list)
+    description: str | None = None
 
 
 class Domain(BaseModel):
@@ -23,10 +34,23 @@ class Interaction(BaseModel):
     event_id: str
     user_id: str
     item_id: str
-    domain_id: str
     rating: float
+    domain_id: str = "unknown"
     helpfulness: float | None = None
     timestamp: int | None = None
+    interaction_type: str = "rating"
+    review_text: str | None = None
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class Relationship(BaseModel):
+    relationship_id: str
+    source_user_id: str
+    target_user_id: str
+    relationship_type: str
+    relationship_strength: float | None = None
+    directed: bool = True
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class ExplicitRelationship(BaseModel):
@@ -35,6 +59,19 @@ class ExplicitRelationship(BaseModel):
     target_user_id: str
     relation_type: str = "explicit_trust"
     time_bucket: str | None = None
+
+
+class CanonicalDataset(BaseModel):
+    """Dataset-independent records consumed by recommendation experiments."""
+
+    dataset_id: str
+    dataset_version: str = "unknown"
+    users: list[User] = Field(default_factory=list)
+    items: list[Item] = Field(default_factory=list)
+    interactions: list[Interaction] = Field(default_factory=list)
+    relationships: list[Relationship] = Field(default_factory=list)
+    domains: list[Domain] = Field(default_factory=list)
+    metadata: dict[str, Any] = Field(default_factory=dict)
 
 
 class DerivedRelationship(BaseModel):

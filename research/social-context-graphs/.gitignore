@@ -9,6 +9,10 @@ __pycache__/
 # Raw public datasets are placed locally and never committed.
 data/raw/epinions/*
 !data/raw/epinions/.gitkeep
+data/raw/yelp/*
+!data/raw/yelp/.gitkeep
+data/raw/douban/*
+!data/raw/douban/.gitkeep
 
 # Generated intermediate data, benchmarks, and run histories.
 data/interim/*
@@ -23,6 +27,8 @@ results/phase2/*
 !results/phase2/.gitkeep
 results/phase2-llm/*
 !results/phase2-llm/.gitkeep
+results/recommendation/*
+!results/recommendation/.gitkeep
 
 # Local credentials and model caches.
 .env
