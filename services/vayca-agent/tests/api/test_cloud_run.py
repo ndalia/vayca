@@ -37,6 +37,7 @@ async def test_public_boundary_and_embedded_worker_lifecycle(monkeypatch):
             home = await client.get("/")
             assert home.status_code == 200
             assert "VAYCA" in home.text
+            assert "withvayca@gmail.com" in home.text
             for detail in ("whatsapp", "reservation", "evidence", "disruption", "flight"):
                 assert detail not in home.text.lower()
             for path in ("/styles.css", "/script.js", "/assets/hero-train.jpg"):

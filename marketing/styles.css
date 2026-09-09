@@ -54,8 +54,8 @@ a {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  height: 80px;
-  padding: 0 clamp(20px, 4vw, 64px);
+  height: 72px;
+  padding: 0 clamp(20px, 4vw, 56px);
   color: white;
   transition:
     background 180ms ease,
@@ -64,7 +64,7 @@ a {
 }
 
 .site-header.is-scrolled {
-  height: 64px;
+  height: 60px;
   background: rgba(243, 239, 229, 0.94);
   color: var(--navy);
   backdrop-filter: blur(14px);
@@ -110,7 +110,7 @@ nav a {
 
 .hero {
   position: relative;
-  min-height: 100svh;
+  min-height: min(100svh, 760px);
   overflow: hidden;
   display: grid;
   align-items: end;
@@ -138,13 +138,13 @@ nav a {
 .hero-content {
   position: relative;
   z-index: 2;
-  width: min(620px, calc(100% - 40px));
-  margin: 0 0 clamp(88px, 13vh, 140px) clamp(20px, 8vw, 128px);
+  width: min(560px, calc(100% - 40px));
+  margin: 0 0 clamp(68px, 10vh, 104px) clamp(20px, 6vw, 88px);
 }
 
 .hero-brand {
-  margin: 0 0 26px;
-  font-size: clamp(3.8rem, 9vw, 8.2rem);
+  margin: 0 0 20px;
+  font-size: clamp(3.5rem, 8vw, 7rem);
   font-weight: 700;
   line-height: 0.8;
   letter-spacing: 0.08em;
@@ -153,19 +153,19 @@ nav a {
 }
 
 .hero-content h1 {
-  max-width: 600px;
+  max-width: 520px;
   margin: 0;
-  font: 400 clamp(2.1rem, 4.5vw, 4.6rem) / 0.97 var(--serif);
+  font: 400 clamp(2.1rem, 4vw, 4rem) / 0.97 var(--serif);
   letter-spacing: -0.04em;
   opacity: 0;
   animation: rise 700ms 180ms forwards cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .hero-copy {
-  max-width: 430px;
-  margin: 28px 0 0;
+  max-width: 390px;
+  margin: 20px 0 0;
   color: rgba(255, 255, 255, 0.78);
-  font-size: clamp(1rem, 1.4vw, 1.2rem);
+  font-size: clamp(0.98rem, 1.3vw, 1.1rem);
   line-height: 1.6;
   opacity: 0;
   animation: rise 700ms 280ms forwards cubic-bezier(0.16, 1, 0.3, 1);
@@ -181,16 +181,17 @@ nav a {
 
 .hero-actions {
   opacity: 0;
+  margin-top: 28px;
   animation: rise 700ms 380ms forwards cubic-bezier(0.16, 1, 0.3, 1);
 }
 
 .button {
-  min-height: 52px;
+  min-height: 48px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 28px;
-  padding: 0 22px;
+  gap: 20px;
+  padding: 0 20px;
   font-size: 0.82rem;
   font-weight: 700;
   text-decoration: none;
@@ -227,8 +228,8 @@ nav a {
 .hero-note {
   position: absolute;
   z-index: 2;
-  right: clamp(20px, 4vw, 64px);
-  bottom: 32px;
+  right: clamp(20px, 4vw, 56px);
+  bottom: 24px;
   margin: 0;
   color: rgba(255, 255, 255, 0.66);
   font-size: 0.68rem;
@@ -239,8 +240,8 @@ nav a {
 .scroll-cue {
   position: absolute;
   z-index: 2;
-  left: clamp(20px, 4vw, 64px);
-  bottom: 24px;
+  left: clamp(20px, 4vw, 56px);
+  bottom: 18px;
   display: inline-flex;
   align-items: center;
   gap: 14px;
@@ -261,11 +262,11 @@ nav a {
 }
 
 .section {
-  padding: clamp(96px, 12vw, 180px) clamp(20px, 8vw, 128px);
+  padding: clamp(68px, 8vw, 116px) clamp(20px, 6vw, 88px);
 }
 
 .eyebrow {
-  margin: 0 0 34px;
+  margin: 0 0 24px;
   color: var(--cobalt);
   font-size: 0.68rem;
   font-weight: 800;
@@ -275,7 +276,7 @@ nav a {
 .about {
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr);
-  gap: clamp(48px, 10vw, 160px);
+  gap: clamp(36px, 8vw, 112px);
   align-items: start;
   background: var(--paper);
 }
@@ -284,19 +285,19 @@ nav a {
 .signal h2,
 .final-cta h2 {
   margin: 0;
-  font: 400 clamp(2.8rem, 6vw, 6.4rem) / 0.98 var(--serif);
+  font: 400 clamp(2.6rem, 5.4vw, 5.2rem) / 0.98 var(--serif);
   letter-spacing: -0.055em;
 }
 
 .about-note {
   max-width: 420px;
-  padding-top: 10px;
-  font-size: 1.05rem;
-  line-height: 1.72;
+  padding-top: 4px;
+  font-size: 1rem;
+  line-height: 1.62;
 }
 
 .about-note p {
-  margin: 0 0 26px;
+  margin: 0 0 18px;
 }
 
 .about-signature {
@@ -307,7 +308,7 @@ nav a {
 .signal {
   display: grid;
   grid-template-columns: minmax(0, 1.3fr) minmax(220px, 0.7fr);
-  gap: clamp(48px, 10vw, 160px);
+  gap: clamp(36px, 8vw, 112px);
   align-items: end;
   background: var(--navy);
   color: var(--paper-raised);
@@ -322,6 +323,8 @@ nav a {
 }
 
 .signal-list {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
   margin: 0;
   padding: 0;
   list-style: none;
@@ -329,7 +332,7 @@ nav a {
 }
 
 .signal-list li {
-  padding: 18px 0;
+  padding: 16px 0;
   border-bottom: 1px solid rgba(255, 255, 255, 0.24);
   color: rgba(255, 255, 255, 0.72);
   font-size: 0.88rem;
@@ -337,19 +340,24 @@ nav a {
   text-transform: uppercase;
 }
 
+.signal-list li + li {
+  padding-left: 18px;
+  border-left: 1px solid rgba(255, 255, 255, 0.24);
+}
+
 .final-cta {
-  min-height: 68svh;
+  min-height: 48svh;
   display: flex;
   flex-direction: column;
   justify-content: center;
   align-items: center;
-  padding: 120px 20px;
+  padding: 88px 20px;
   background: var(--paper-raised);
   text-align: center;
 }
 
 .final-cta h2 {
-  font-size: clamp(3.4rem, 8vw, 8.4rem);
+  font-size: clamp(3.4rem, 7vw, 6.8rem);
 }
 
 .final-cta > p:not(.eyebrow) {
@@ -362,8 +370,8 @@ footer {
   grid-template-columns: 1fr 1fr auto auto;
   gap: 32px;
   align-items: center;
-  min-height: 120px;
-  padding: 26px clamp(20px, 4vw, 64px);
+  min-height: 88px;
+  padding: 20px clamp(20px, 4vw, 56px);
   border-top: 1px solid var(--rule);
   color: var(--muted);
   font-size: 0.73rem;
@@ -423,7 +431,7 @@ footer p {
   }
 
   .hero-content {
-    margin-bottom: 112px;
+    margin-bottom: 88px;
   }
 
   .hero-note {
@@ -443,7 +451,16 @@ footer p {
 
   .about-note,
   .signal-list {
-    margin-top: 54px;
+    margin-top: 38px;
+  }
+
+  .signal-list {
+    display: block;
+  }
+
+  .signal-list li + li {
+    padding-left: 0;
+    border-left: 0;
   }
 
   footer {

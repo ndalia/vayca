@@ -15,7 +15,7 @@ Open `http://localhost:4173`.
 
 Create a Vercel project from this repository and set **Root Directory** to `marketing`. Leave the framework preset as **Other** and the build command empty.
 
-Before publishing, replace `hello@vayca.app` in `index.html` if that is not the inbox you want to use for demo and beta requests.
+The beta contact inbox is `withvayca@gmail.com`.
 
 ## Hero image
 
