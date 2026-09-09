@@ -93,12 +93,20 @@ async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(e
     assert "activities per day" in second["text"]
     stale = await send("80% famous", buttons[0]["id"])
     assert "expired" in stale["text"]
-    result = await send("5 · Packed", second["metadata"]["whatsapp_choices"][2]["id"])
+    third = await send("5 · Packed", second["metadata"]["whatsapp_choices"][2]["id"])
+    assert "enjoy most" in third["text"]
+    invalid = await send("I don't like museums")
+    assert "enjoy most" in invalid["text"]  # A dislike must not become a positive preference.
+    result = await send("Nature & views", third["metadata"]["whatsapp_choices"][2]["id"])
     assert "50 of 50" in result["text"]
     async with UnitOfWork(factory) as uow:
         row = await uow.session.get(Conversation, message.conversation_id)
         assert row.metadata_json["itinerary_question"] is None
         draft = row.metadata_json["itinerary_drafts"][str(trip.id)]
+        assert row.metadata_json["sightseeing_preferences"][str(trip.id)]["interests"] == [
+            "outdoors"
+        ]
+        assert draft["itinerary"]["preferences"]["interests"] == ["outdoors"]
         assert draft["itinerary"]["planned_count"] == 50
         assert len(draft["itinerary"]["days"]) == 10
         assert not list(await uow.session.scalars(select(TripItem)))

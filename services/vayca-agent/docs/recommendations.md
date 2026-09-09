@@ -19,6 +19,16 @@ Requests can specify `ALONG_ROUTE`, `NEAR_NEXT_ITINERARY_STOP`, `NEAR_HOTEL`, or
 
 When a WhatsApp Flow is configured, preference prompts contain only the question and a tap instruction; the options are rendered by the native Flow. Text and native button fallbacks remain available when no Flow ID is configured. Flow tokens are scoped to the pending question and rejected when expired or mismatched.
 
+Full sightseeing plans ask three short questions before searching: famous-versus-local balance,
+activities per day, and interests (culture/history, food/local life, outdoors, or a typed mix).
+The same questions are available in the private itinerary editor. Interests are stored with the
+owned trip's draft and included in provider cache keys and request provenance. They choose the
+actual Google search themes, interleaved across selected interests within the existing four-theme,
+eight-search maximum; they do not guarantee every result fits a category. Unsupported or negative
+free-text answers ask for clarification instead of silently becoming positive preferences.
+Older drafts without an interest answer retain the mixed default. This is a trip-specific choice,
+not a permanent personal preference or a new model call.
+
 ## Evaluation and extension
 
 Quality, identity, route, provider normalization, and Flow behavior have deterministic tests. New providers should normalize into `Place`, return short-lived `ProviderEvidence`, declare retention limits, and add a golden case for a failure mode (weak evidence, closed place, ambiguous identity, route detour, or stale data) before becoming the default.

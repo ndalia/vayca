@@ -262,6 +262,7 @@ def _google_options(result):
                 "place_id": place.id,
                 "discovery_lane": place.metadata.get("discovery_lane"),
                 "regular_opening_hours": place.metadata.get("regular_opening_hours"),
+                "search_interest": place.metadata.get("search_interest"),
             }
         )
     return options

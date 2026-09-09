@@ -384,12 +384,32 @@ class GooglePlacesProvider:
         destination = request.context.destination
         if not destination:
             raise ValueError("A destination is required to plan sightseeing")
-        themes = (
-            "landmarks and monuments",
-            "museums and cultural attractions",
-            "parks and gardens",
-            "neighborhoods and markets",
-        )
+        themes_by_interest = {
+            "culture": (
+                "landmarks and monuments",
+                "museums and cultural attractions",
+                "historic architecture",
+                "art galleries and cultural districts",
+            ),
+            "food": (
+                "food markets and culinary neighborhoods",
+                "local markets and food halls",
+                "street food districts",
+                "historic shopping streets and cafe neighborhoods",
+            ),
+            "outdoors": (
+                "parks and gardens",
+                "scenic viewpoints",
+                "waterfront walks",
+                "botanical gardens and nature trails",
+            ),
+        }
+        # Keep the same four-theme budget; interleave interests before searching deeper.
+        themes = [
+            (interest, themes_by_interest[interest][index])
+            for index in range(4)
+            for interest in request.sightseeing.interests
+        ][:4]
         lanes = [("famous", "famous must-see"), ("local", "less-known local")]
         if request.sightseeing.famous_share == 0:
             lanes = lanes[1:]
@@ -398,8 +418,8 @@ class GooglePlacesProvider:
         places, failures = [], 0
         # Interleave lanes so a smaller budget still searches both styles.
         searches = [
-            (lane, f"{prefix} {theme} in {destination}")
-            for theme in themes
+            (lane, interest, f"{prefix} {theme} in {destination}")
+            for interest, theme in themes
             for lane, prefix in lanes
         ][: request.provider_call_budget]
         semaphore = asyncio.Semaphore(2)
@@ -411,8 +431,8 @@ class GooglePlacesProvider:
                 except (httpx.HTTPError, ValueError):
                     return None
 
-        batches = await asyncio.gather(*(search(query) for _, query in searches))
-        for (lane, _), values in zip(searches, batches, strict=True):
+        batches = await asyncio.gather(*(search(query) for _, _, query in searches))
+        for (lane, interest, _), values in zip(searches, batches, strict=True):
             if values is None:
                 failures += 1
                 continue
@@ -420,6 +440,7 @@ class GooglePlacesProvider:
                 place = self._normalize(value, "activity", len(places) + 1)
                 if place:
                     place.metadata["discovery_lane"] = lane
+                    place.metadata["search_interest"] = interest
                     places.append(place)
         self.last_search_provider_calls = len(searches)
         self.last_search_provider_failures = failures

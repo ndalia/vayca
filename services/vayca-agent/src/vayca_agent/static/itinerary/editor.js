@@ -429,7 +429,9 @@ function renderRecommendations(result) {
   if (result.itinerary) {
     const draft = result.itinerary;
     $('research-message').textContent =
-      `${draft.planned_count} of ${draft.target_count} new stops. ` + draft.notice;
+      `${draft.planned_count} of ${draft.target_count} new stops. ` +
+      (draft.interest_summary ? `Your focus: ${draft.interest_summary}. ` : '') +
+      draft.notice;
     draft.days.forEach((day) => {
       const group = element('details');
       group.append(

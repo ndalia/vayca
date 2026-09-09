@@ -1116,6 +1116,8 @@ async def plan_reply(coordinator, envelope):
                     f"{draft['planned_count']} of {draft['target_count']} new stops · "
                     f"{len(draft['days'])} days"
                 )
+                if draft.get("interest_summary"):
+                    lines.append(f"Your focus: {draft['interest_summary']}.")
                 for day in draft["days"][:3]:
                     names = [result["options"][i]["title"][:35] for i in day["option_indices"]]
                     lines.append(f"\n{day['date'][5:]} · " + (" → ".join(names) or "Open time"))

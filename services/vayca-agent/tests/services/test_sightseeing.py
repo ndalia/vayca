@@ -99,7 +99,17 @@ def test_outlying_sight_does_not_leave_city_days_empty_when_reserves_exist():
 
 
 @pytest.mark.asyncio
-async def test_google_planning_retrieves_multiple_categories_with_bounded_calls():
+@pytest.mark.parametrize(
+    "interests",
+    [
+        ["culture"],
+        ["food"],
+        ["outdoors"],
+        ["food", "outdoors"],
+        ["culture", "food", "outdoors"],
+    ],
+)
+async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(interests):
     queries = []
 
     def respond(request):
@@ -133,7 +143,9 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
                 limit=100,
                 context=TripContext(destination="Paris"),
                 provider_call_budget=8,
-                sightseeing=SightseeingPreferences(famous_share=0.5, stops_per_day=5),
+                sightseeing=SightseeingPreferences(
+                    famous_share=0.5, stops_per_day=5, interests=interests
+                ),
             ),
             default_pack_loader().load("general"),
         )
@@ -143,6 +155,40 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
     assert {p.metadata["discovery_lane"] for p in places} == {"famous", "local"}
     assert all(q["pageSize"] == 20 and q["textQuery"].endswith("in Paris") for q in queries)
     assert all(p.metadata["regular_opening_hours"] for p in places)
+    assert {p.metadata["search_interest"] for p in places} == set(interests)
+    text = " ".join(q["textQuery"] for q in queries)
+    assert ("museums" in text) == ("culture" in interests)
+    assert ("food" in text) == ("food" in interests)
+    assert ("gardens" in text) == ("outdoors" in interests)
+
+
+def test_interests_accept_combinations_but_do_not_guess_negative_or_unknown_answers():
+    from pydantic import ValidationError
+
+    from vayca_agent.recommendation.providers import _request_cache_key
+
+    question = QUESTIONS[2]
+    assert parse_answer(question, "I love museums and parks") == ["culture", "outdoors"]
+    assert parse_answer(question, "food & local life") == ["food"]
+    assert parse_answer(question, "a bit of everything") == ["culture", "food", "outdoors"]
+    assert parse_answer(question, "", 2) == ["outdoors"]
+    assert parse_answer(question, "I don't like museums") is None
+    assert parse_answer(question, "museums and scuba diving") is None
+    assert parse_answer(question, "what is the weather in Paris?") is None
+    base = SightseeingPreferences(famous_share=0.5, stops_per_day=3)
+    assert base.interests == ["culture", "food", "outdoors"]  # Older saved drafts still load.
+    for interests in ([], ["unknown"]):
+        with pytest.raises(ValidationError):
+            SightseeingPreferences(famous_share=0.5, stops_per_day=3, interests=interests)
+    request = RecommendationRequest(query="Plan Paris", entity_type="any", sightseeing=base)
+    food = request.model_copy(
+        update={
+            "sightseeing": SightseeingPreferences(
+                famous_share=0.5, stops_per_day=3, interests=["food"]
+            )
+        }
+    )
+    assert _request_cache_key(request, 100) != _request_cache_key(food, 100)
 
 
 def test_timed_drafts_respect_hours_durations_meals_and_reuse_closed_candidates_later():

@@ -20,6 +20,13 @@ QUESTIONS = (
         "options": ["2 · Relaxed", "3 · Balanced", "5 · Packed"],
         "values": [2, 3, 5],
     },
+    {
+        "key": "interests",
+        "text": "What would you enjoy most: culture, food and local life, or outdoors? "
+        "Tap one, or type a mix like ‘museums and food’ (or ‘a bit of everything’).",
+        "options": ["Culture & history", "Food & local life", "Nature & views"],
+        "values": [["culture"], ["food"], ["outdoors"]],
+    },
 )
 
 
@@ -34,6 +41,39 @@ def parse_answer(question, text, choice=None):
     for label, value in zip(question["options"], question["values"], strict=True):
         if text == label.casefold():
             return value
+    if question["key"] == "interests":
+        if text in {"mix", "a mix", "everything", "all", "all three", "a bit of everything"}:
+            return ["culture", "food", "outdoors"]
+        # Accept positive combinations, not inferred preferences from negation or unrelated text.
+        aliases = {
+            "culture": r"\b(?:culture|history|art|museums?|galleries|architecture)\b",
+            "food": r"\b(?:food|markets?|cafes?|neighbou?rhoods?|local life)\b",
+            "outdoors": r"\b(?:outdoors?|nature|parks?|gardens?|hiking|views?|beaches)\b",
+        }
+        selected = []
+        remainder = text
+        for interest, pattern in aliases.items():
+            if re.search(pattern, text):
+                selected.append(interest)
+                remainder = re.sub(pattern, " ", remainder)
+        words = set(re.findall(r"[a-z]+", remainder))
+        fillers = {
+            "i",
+            "we",
+            "like",
+            "love",
+            "prefer",
+            "want",
+            "enjoy",
+            "and",
+            "a",
+            "mix",
+            "of",
+            "some",
+            "please",
+            "mostly",
+        }
+        return selected if selected and words <= fillers else None
     if question["key"] == "famous_share":
         if text in {"mix", "balanced", "half and half", "50/50"}:
             return 0.5
@@ -263,6 +303,14 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
     return {
         "days": draft,
         "preferences": preferences.model_dump(),
+        "interest_summary": ", ".join(
+            {
+                "culture": "culture & history",
+                "food": "food & local life",
+                "outdoors": "nature & views",
+            }[interest]
+            for interest in preferences.interests
+        ),
         "target_count": target,
         "planned_count": len(selected),
         "famous_count": sum(options[i].get("discovery_lane") == "famous" for i in selected),

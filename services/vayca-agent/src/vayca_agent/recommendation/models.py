@@ -5,10 +5,10 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 from math import isfinite
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from vayca_agent.domain.base import DomainModel
 
@@ -317,6 +317,14 @@ class SocialRecommendationSignal(DomainModel):
 class SightseeingPreferences(DomainModel):
     famous_share: float = Field(ge=0, le=1)
     stops_per_day: int = Field(ge=1, le=6)
+    interests: list[Literal["culture", "food", "outdoors"]] = Field(
+        default_factory=lambda: ["culture", "food", "outdoors"], min_length=1, max_length=3
+    )
+
+    @field_validator("interests")
+    @classmethod
+    def unique_interests(cls, value):
+        return list(dict.fromkeys(value))
 
 
 class RecommendationRequest(DomainModel):
