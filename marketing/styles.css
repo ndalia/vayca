@@ -371,9 +371,11 @@ a {
 .trip-console {
   position: relative;
   overflow: hidden;
-  background: var(--navy);
-  color: var(--paper-raised);
-  box-shadow: 0 26px 70px rgba(13, 27, 42, 0.2);
+  background: #fffefa;
+  color: var(--navy);
+  border: 1px solid #e5e0d5;
+  border-radius: 18px;
+  box-shadow: 0 8px 24px rgba(23, 43, 70, 0.08);
   transition: transform 400ms cubic-bezier(0.16, 1, 0.3, 1);
 }
 
@@ -387,20 +389,20 @@ a {
   align-items: center;
   gap: 14px;
   padding: 19px 24px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: 1px solid #e5e0d5;
   font-size: 0.64rem;
   letter-spacing: 0.14em;
   text-transform: uppercase;
 }
 
 .console-brand {
-  color: white;
+  color: var(--cobalt);
   font-weight: 800;
   letter-spacing: 0.25em;
 }
 
 .console-label {
-  color: rgba(255, 255, 255, 0.5);
+  color: var(--muted);
 }
 
 .console-live {
@@ -408,7 +410,7 @@ a {
   align-items: center;
   gap: 7px;
   margin-left: auto;
-  color: var(--cobalt-bright);
+  color: var(--cobalt);
 }
 
 .console-live i {
@@ -424,7 +426,8 @@ a {
   gap: 18px;
   align-items: center;
   padding: 30px 24px 26px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  background: #edf1fc;
+  border-bottom: 1px solid #d9e0f5;
 }
 
 .console-glyph {
@@ -446,7 +449,7 @@ a {
 }
 
 .console-summary small {
-  color: var(--cobalt-bright);
+  color: var(--cobalt);
   font-size: 0.58rem;
   font-weight: 800;
   letter-spacing: 0.15em;
@@ -459,7 +462,7 @@ a {
 
 .console-summary p {
   margin-top: 4px;
-  color: rgba(255, 255, 255, 0.55);
+  color: var(--muted);
   font-size: 0.72rem;
 }
 
@@ -473,7 +476,7 @@ a {
   gap: 14px;
   align-items: center;
   padding: 18px 0;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.16);
+  border-bottom: 1px solid #e5e0d5;
 }
 
 .state-dot {
@@ -509,12 +512,12 @@ a {
 
 .console-row small {
   margin-top: 4px;
-  color: rgba(255, 255, 255, 0.52);
+  color: var(--muted);
   font-size: 0.68rem;
 }
 
 .console-row em {
-  color: rgba(255, 255, 255, 0.58);
+  color: var(--muted);
   font-size: 0.55rem;
   font-style: normal;
   font-weight: 800;
@@ -536,12 +539,13 @@ a {
 .console-footer {
   justify-content: space-between;
   border: 0;
-  color: rgba(255, 255, 255, 0.5);
+  background: #f6f3ec;
+  color: var(--muted);
   font-size: 0.58rem;
 }
 
 .console-footer b {
-  color: var(--cobalt-bright);
+  color: var(--cobalt);
   font-weight: 700;
 }
 
@@ -610,12 +614,23 @@ a {
 
 .final-cta {
   display: grid;
-  grid-template-columns: minmax(110px, 0.18fr) minmax(0, 1fr) auto;
-  gap: clamp(38px, 8vw, 120px);
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: auto 1fr;
+  column-gap: clamp(38px, 8vw, 120px);
+  row-gap: 28px;
   align-items: end;
   min-height: 360px;
   padding: clamp(74px, 8vw, 112px) clamp(20px, 6vw, 88px);
   background: var(--sand);
+}
+
+.final-cta .section-index {
+  grid-column: 1 / -1;
+}
+
+.final-main {
+  grid-column: 1;
+  align-self: end;
 }
 
 .final-cta .section-index b {
@@ -632,6 +647,8 @@ a {
 }
 
 .final-actions {
+  grid-column: 2;
+  align-self: end;
   margin: 0;
 }
 
