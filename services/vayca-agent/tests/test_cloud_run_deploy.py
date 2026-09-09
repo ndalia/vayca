@@ -44,7 +44,15 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
     if failed:
         assert len(commands) == 2
     else:
-        deploy = commands[2]
+        deploy_index = 2
+        if initial:
+            assert len(commands) == 3
+        else:
+            cleanup = commands[2]
+            assert cleanup[:3] == ["run", "services", "update"]
+            assert "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID" in cleanup
+            deploy_index = 3
+        deploy = commands[deploy_index]
         assert deploy[:2] == ["run", "deploy"]
         assert ("--no-traffic" in deploy) is not initial
         assert ("--no-allow-unauthenticated" in deploy) is initial
@@ -54,7 +62,7 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         env_arg = next(argument for argument in deploy if argument.startswith("--set-env-vars="))
         assert f"WHATSAPP_TENANT_ID={TENANT}" in env_arg
         assert f"WHATSAPP_USER_ID={USER}" in env_arg
-        assert "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID" in deploy
+        assert "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID" not in deploy
         secrets_arg = next(argument for argument in deploy if argument.startswith("--set-secrets="))
         assert "WHATSAPP_TENANT_ID=" not in secrets_arg
         assert "WHATSAPP_USER_ID=" not in secrets_arg
