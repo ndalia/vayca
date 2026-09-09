@@ -23,14 +23,26 @@ TRIP_PREFERENCE_QUESTIONS = (
     (
         "travel_style",
         "For this trip, do you prefer a slower local feel or a packed sightseeing plan?",
+        (
+            "Slow and local — more neighborhood time and breathing room.",
+            "Packed and classic — more must-see sights in each day.",
+        ),
     ),
     (
         "activity_style",
         "Should I lean toward food, culture, outdoors, nightlife, or a mix?",
+        (
+            "Food and neighborhoods — markets, local restaurants, and walks.",
+            "Culture and outdoors — museums, landmarks, and green space.",
+        ),
     ),
     (
         "budget_style",
         "Should I keep recommendations budget-conscious, mid-range, or include a splurge?",
+        (
+            "Value-minded — strong picks without chasing the splurge.",
+            "One or two splurges — spend where it makes the day special.",
+        ),
     ),
 )
 
@@ -41,11 +53,33 @@ def next_trip_preference(existing_keys):
     known = set(existing_keys)
     return next(
         (
-            {"key": key, "text": text}
-            for key, text in TRIP_PREFERENCE_QUESTIONS
+            {"key": key, "text": text, "options": options}
+            for key, text, options in TRIP_PREFERENCE_QUESTIONS
             if key not in known
         ),
         None,
+    )
+
+
+def preference_answer(question, answer):
+    """Turn a numbered choice into the full preference we can reuse later."""
+
+    options = question.get("options") or ()
+    normalized = answer.casefold().strip(" .")
+    if len(options) >= 2:
+        if normalized in {"1", "one", "first", "a"}:
+            return options[0]
+        if normalized in {"2", "two", "second", "b"}:
+            return options[1]
+    return answer.strip()
+
+
+def preference_prompt(preference):
+    options = preference.get("options") or ()
+    choices = "\n".join(f"{index}. {option}" for index, option in enumerate(options, 1))
+    return (
+        f"{preference['text']}\n{choices}\n"
+        "Reply with 1 or 2, or tell me your own preference."
     )
 
 
@@ -226,7 +260,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             )
         known_preferences = [
             key
-            for key, _ in TRIP_PREFERENCE_QUESTIONS
+            for key, _, _ in TRIP_PREFERENCE_QUESTIONS
             if await repo.get_preference(
                 envelope.tenant_id, user_id=envelope.user_id, preference_key=key
             )
@@ -237,6 +271,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 "trip_id": str(trip.id),
                 "key": preference["key"],
                 "question": preference["text"],
+                "options": preference["options"],
                 "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
             }
             if preference
@@ -252,9 +287,8 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
         }
         reply = _trip_creation_text(trip)
         if preference:
-            reply += (
-                f"\n\nOne quick question so I can tailor it: {preference['text']} "
-                "Reply in a phrase, or say “surprise me”."
+            reply += "\n\nOne quick question so I can tailor it:\n" + preference_prompt(
+                preference
             )
         return await queue_reply(coordinator, repo, envelope, reply)
 
@@ -411,7 +445,7 @@ async def plan_reply(coordinator, envelope):
             ):
                 if not envelope.text.strip() or len(envelope.text) > 300:
                     return "Tell me your preference in a short message, or say “surprise me”."
-                answer = envelope.text.strip()
+                answer = preference_answer(pending_preference, envelope.text)
                 await save_memory(
                     uow.repository,
                     envelope,
@@ -439,6 +473,10 @@ async def plan_reply(coordinator, envelope):
                     f"Got it — I'll use that when shaping this trip and future ideas. "
                     f"You can change your {pending_preference['key'].replace('_', ' ')} anytime.",
                 )
+            else:
+                metadata = {**metadata, "pending_trip_preference": None}
+                conversation.metadata_json = metadata
+                pending_preference = None
         question = metadata.get("recommendation_question")
 
         answering_interests = (
@@ -455,13 +493,25 @@ async def plan_reply(coordinator, envelope):
                 return (
                     "Tell me your interests and budget in a short message (under 300 characters)."
                 )
+            answer = preference_answer(question, envelope.text)
             interests = {
                 **metadata.get("trip_interests", {}),
                 question["trip_id"]: {
-                    "text": envelope.text.strip(),
+                    "text": answer,
                     "source_message_id": str(envelope.envelope_id),
                 },
             }
+            if question.get("preference_key"):
+                await save_memory(
+                    uow.repository,
+                    envelope,
+                    question["preference_key"],
+                    answer,
+                    evidence={
+                        "trip_id": question["trip_id"],
+                        "question": question.get("preference_prompt", ""),
+                    },
+                )
             interest_revision = conversation.updated_at
         prior = metadata.get("plan_clarification")
         continuing = prior and (
@@ -560,16 +610,36 @@ async def plan_reply(coordinator, envelope):
                     channel=envelope.channel,
                     external_thread_id=envelope.external_thread_id,
                 )
+                known_preferences = [
+                    key
+                    for key, _, _ in TRIP_PREFERENCE_QUESTIONS
+                    if await uow.repository.get_preference(
+                        envelope.tenant_id, user_id=envelope.user_id, preference_key=key
+                    )
+                ]
+                preference = next_trip_preference(known_preferences)
+                recommendation_question = {
+                    "trip_id": str(trip_id),
+                    "query": text[:300],
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+                }
+                if preference:
+                    recommendation_question.update(
+                        preference_key=preference["key"],
+                        preference_prompt=preference["text"],
+                        preference_options=preference["options"],
+                    )
                 conversation.metadata_json = {
                     **conversation.metadata_json,
                     "plan_clarification": None,
-                    "recommendation_question": {
-                        "trip_id": str(trip_id),
-                        "query": text[:300],
-                        "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
-                    },
+                    "recommendation_question": recommendation_question,
                 }
-                if re.search(
+                if preference:
+                    reply = (
+                        f"For {view['trip']['name']}, what sounds fun?\n"
+                        + preference_prompt(preference)
+                    )
+                elif re.search(
                     r"\b(?:eat|dine|dining|food|restaurants?|table|dinner|lunch|breakfast)\b",
                     text,
                     re.I,

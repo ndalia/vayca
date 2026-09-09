@@ -1,6 +1,11 @@
 from datetime import date
 
-from vayca_agent.services.plan_conversation import next_trip_preference, plan_intent, plan_request
+from vayca_agent.services.plan_conversation import (
+    next_trip_preference,
+    plan_intent,
+    plan_request,
+    preference_answer,
+)
 from vayca_agent.services.trip_creation import (
     date_question,
     is_trip_creation_request,
@@ -80,4 +85,6 @@ def test_trip_preference_questions_are_incremental() -> None:
 
     assert first["key"] == "travel_style"
     assert second["key"] == "activity_style"
+    assert preference_answer(first, "1") == first["options"][0]
+    assert preference_answer(first, "something slower") == "something slower"
     assert next_trip_preference(["travel_style", "activity_style", "budget_style"]) is None
