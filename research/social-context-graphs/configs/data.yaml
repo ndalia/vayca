@@ -5,6 +5,33 @@ dataset:
   fourth_column: timestamp
   default_domain: unknown
   domain_mapping:
+    "1": online_stores_services
+    "2": games
+    "3": movies
+    "4": books
+    "5": music
+    "6": personal_finance
+    "7": electronics
+    "8": home_garden
+    "9": computer_hardware
+    "10": hotels_travel
+    "11": restaurants_gourmet
+    "12": magazines_newspapers
+    "13": software
+    "14": media
+    "15": cars_motorsports
+    "16": education
+    "17": sports_outdoors
+    "18": wellness_beauty
+    "19": kids_family
+    "20": musical_instruments
+    "21": business_technology
+    "22": pets
+    "23": computers_internet
+    "24": websites_internet_services
+    "25": gifts
+    "26": preview_categories
+    "27": photo_optics
     restaurant: restaurants
     restaurants: restaurants
     food: restaurants

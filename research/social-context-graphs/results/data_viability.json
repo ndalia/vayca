@@ -1,242 +1,478 @@
 {
-  "affinity_rows": 26,
+  "affinity_rows": 34368,
   "benchmark_potential": {
     "answer_distribution": {
-      "Daniel": 6,
-      "INSUFFICIENT_EVIDENCE": 4,
-      "Maya": 9,
-      "Priya": 4
+      "Ari": 17,
+      "Daniel": 7,
+      "INSUFFICIENT_EVIDENCE": 47,
+      "Jordan": 10,
+      "Leah": 16,
+      "Maya": 11,
+      "Morgan": 20,
+      "Noah": 14,
+      "Person 13": 11,
+      "Person 14": 15,
+      "Person 15": 14,
+      "Person 16": 3,
+      "Priya": 7,
+      "Riley": 20,
+      "Sam": 7,
+      "Taylor": 16
     },
     "answer_position_distribution": {
-      "0": 8,
-      "1": 11,
-      "2": 4
+      "0": 61,
+      "1": 92,
+      "2": 82
     },
     "by_question_type": {
-      "abstention": 4,
-      "cross_domain": 8,
-      "domain_affinity": 11
+      "abstention": 47,
+      "cross_domain": 18,
+      "domain_affinity": 170
     },
     "by_split": {
-      "dev": 6,
-      "test": 6,
-      "train": 11
+      "dev": 26,
+      "test": 32,
+      "train": 177
     },
     "domain_distribution": {
-      "books": 12,
-      "electronics": 8,
-      "restaurants": 3
+      "books": 13,
+      "business_technology": 2,
+      "games": 5,
+      "home_garden": 12,
+      "hotels_travel": 9,
+      "kids_family": 34,
+      "media": 2,
+      "movies": 61,
+      "music": 8,
+      "online_stores_services": 31,
+      "personal_finance": 1,
+      "restaurants_gourmet": 38,
+      "wellness_beauty": 19
     },
-    "insufficient_evidence_ratio": 0.17391304347826086,
+    "insufficient_evidence_ratio": 0.2,
     "name_distribution": {
+      "Ari": 37,
       "Daniel": 12,
-      "HIGH": 4,
-      "LOW": 4,
-      "Maya": 16,
-      "Priya": 10
+      "HIGH": 47,
+      "Jordan": 11,
+      "LOW": 47,
+      "Leah": 29,
+      "Maya": 21,
+      "Morgan": 39,
+      "Noah": 30,
+      "Person 13": 26,
+      "Person 14": 29,
+      "Person 15": 23,
+      "Person 16": 13,
+      "Priya": 18,
+      "Riley": 39,
+      "Sam": 11,
+      "Taylor": 38
     },
     "split_names": [
       "dev",
       "test",
       "train"
     ],
-    "total_questions": 23,
-    "world_count": 4
+    "total_questions": 235,
+    "world_count": 122
   },
   "cross_domain_evidence": {
     "counts_by_minimum_overlap_and_gap": {
       "10": {
-        "0.2": 0,
-        "0.3": 0,
-        "0.4": 0,
-        "0.5": 0
+        "0.2": 9,
+        "0.3": 7,
+        "0.4": 6,
+        "0.5": 1
       },
       "2": {
-        "0.2": 7,
-        "0.3": 6,
-        "0.4": 6,
-        "0.5": 6
+        "0.2": 373,
+        "0.3": 223,
+        "0.4": 149,
+        "0.5": 100
       },
       "3": {
-        "0.2": 7,
-        "0.3": 6,
-        "0.4": 6,
-        "0.5": 6
+        "0.2": 138,
+        "0.3": 103,
+        "0.4": 68,
+        "0.5": 48
       },
       "5": {
-        "0.2": 7,
-        "0.3": 6,
-        "0.4": 6,
-        "0.5": 6
+        "0.2": 51,
+        "0.3": 36,
+        "0.4": 25,
+        "0.5": 16
       }
     },
     "strongest_examples": [
       {
-        "absolute_gap": 1.2307692307692308,
-        "affinity_a": -0.6153846153846153,
-        "affinity_b": 0.6153846153846154,
+        "absolute_gap": 1.0152296168814918,
+        "affinity_a": -0.3749999999999999,
+        "affinity_b": 0.6402296168814918,
+        "domain_a": "movies",
+        "domain_b": "restaurants_gourmet",
+        "source_user_id": "2760",
+        "support_a": 3,
+        "support_b": 78,
+        "target_user_id": "796"
+      },
+      {
+        "absolute_gap": 0.9558341701240012,
+        "affinity_a": 0.5113897256795568,
+        "affinity_b": -0.4444444444444444,
+        "domain_a": "magazines_newspapers",
+        "domain_b": "wellness_beauty",
+        "source_user_id": "2760",
+        "support_a": 9,
+        "support_b": 4,
+        "target_user_id": "557"
+      },
+      {
+        "absolute_gap": 0.9044330135636878,
+        "affinity_a": 0.5899475625471122,
+        "affinity_b": -0.31448545101657555,
         "domain_a": "books",
-        "domain_b": "electronics",
-        "source_user_id": "u2",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u4"
+        "domain_b": "online_stores_services",
+        "source_user_id": "2742",
+        "support_a": 15,
+        "support_b": 3,
+        "target_user_id": "557"
       },
       {
-        "absolute_gap": 1.2307692307692308,
-        "affinity_a": 0.6153846153846153,
-        "affinity_b": -0.6153846153846154,
-        "domain_a": "books",
-        "domain_b": "electronics",
-        "source_user_id": "u3",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u4"
+        "absolute_gap": 0.8657314191257073,
+        "affinity_a": -0.3543416934461505,
+        "affinity_b": 0.5113897256795568,
+        "domain_a": "hotels_travel",
+        "domain_b": "magazines_newspapers",
+        "source_user_id": "2760",
+        "support_a": 3,
+        "support_b": 9,
+        "target_user_id": "557"
       },
       {
-        "absolute_gap": 1.2307692307692306,
-        "affinity_a": 0.6153846153846153,
-        "affinity_b": -0.6153846153846153,
-        "domain_a": "books",
-        "domain_b": "electronics",
-        "source_user_id": "u1",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u2"
+        "absolute_gap": 0.8651686478537184,
+        "affinity_a": 0.5794543621394328,
+        "affinity_b": -0.28571428571428564,
+        "domain_a": "movies",
+        "domain_b": "online_stores_services",
+        "source_user_id": "2033",
+        "support_a": 75,
+        "support_b": 2,
+        "target_user_id": "2760"
       },
       {
-        "absolute_gap": 1.2307692307692306,
-        "affinity_a": -0.6153846153846153,
-        "affinity_b": 0.6153846153846153,
-        "domain_a": "electronics",
-        "domain_b": "restaurants",
-        "source_user_id": "u1",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u2"
+        "absolute_gap": 0.8574769155444706,
+        "affinity_a": -0.28571428571428564,
+        "affinity_b": 0.571762629830185,
+        "domain_a": "magazines_newspapers",
+        "domain_b": "online_stores_services",
+        "source_user_id": "1176",
+        "support_a": 2,
+        "support_b": 14,
+        "target_user_id": "2760"
       },
       {
-        "absolute_gap": 1.2307692307692306,
-        "affinity_a": -0.6153846153846153,
-        "affinity_b": 0.6153846153846153,
-        "domain_a": "books",
-        "domain_b": "electronics",
-        "source_user_id": "u1",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u3"
+        "absolute_gap": 0.8495315530584595,
+        "affinity_a": -0.24691358024691357,
+        "affinity_b": 0.6026179728115459,
+        "domain_a": "business_technology",
+        "domain_b": "restaurants_gourmet",
+        "source_user_id": "2072",
+        "support_a": 4,
+        "support_b": 12,
+        "target_user_id": "4432"
       },
       {
-        "absolute_gap": 1.2307692307692306,
-        "affinity_a": 0.6153846153846153,
-        "affinity_b": -0.6153846153846153,
-        "domain_a": "electronics",
-        "domain_b": "restaurants",
-        "source_user_id": "u1",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u3"
+        "absolute_gap": 0.821894207575335,
+        "affinity_a": 0.5361799218610493,
+        "affinity_b": -0.28571428571428564,
+        "domain_a": "kids_family",
+        "domain_b": "restaurants_gourmet",
+        "source_user_id": "13568",
+        "support_a": 9,
+        "support_b": 2,
+        "target_user_id": "2034"
       },
       {
-        "absolute_gap": 1.0805716590882797,
-        "affinity_a": -0.6153846153846154,
-        "affinity_b": 0.4651870437036642,
-        "domain_a": "electronics",
-        "domain_b": "restaurants",
-        "source_user_id": "u1",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u4"
+        "absolute_gap": 0.8155877368368883,
+        "affinity_a": 0.5011022858203128,
+        "affinity_b": -0.31448545101657555,
+        "domain_a": "movies",
+        "domain_b": "online_stores_services",
+        "source_user_id": "2742",
+        "support_a": 39,
+        "support_b": 3,
+        "target_user_id": "557"
       },
       {
-        "absolute_gap": 1.0805716590882795,
-        "affinity_a": -0.6153846153846153,
-        "affinity_b": 0.4651870437036642,
-        "domain_a": "books",
-        "domain_b": "restaurants",
-        "source_user_id": "u1",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u4"
-      },
-      {
-        "absolute_gap": 1.0805716590882795,
-        "affinity_a": -0.6153846153846153,
-        "affinity_b": 0.4651870437036642,
-        "domain_a": "books",
-        "domain_b": "restaurants",
-        "source_user_id": "u2",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u4"
-      },
-      {
-        "absolute_gap": 1.0805716590882795,
-        "affinity_a": 0.6153846153846153,
-        "affinity_b": -0.4651870437036642,
-        "domain_a": "books",
-        "domain_b": "restaurants",
-        "source_user_id": "u3",
-        "support_a": 8,
-        "support_b": 8,
-        "target_user_id": "u4"
+        "absolute_gap": 0.797880793141172,
+        "affinity_a": 0.35343634869672763,
+        "affinity_b": -0.4444444444444444,
+        "domain_a": "movies",
+        "domain_b": "wellness_beauty",
+        "source_user_id": "2760",
+        "support_a": 17,
+        "support_b": 4,
+        "target_user_id": "557"
       }
     ]
   },
-  "dataset_fingerprint": "3b4cfcadd94275ff3bf4f1c059f54e07d01993a042e292acaae839b6060faf86",
+  "dataset_fingerprint": "744dc6b37af846524b3db74dff7e5c74e5d454483b9e74665fb5531bfd082d58",
   "dataset_health": {
-    "domains": 3,
-    "explicit_social_edges": 20,
-    "interactions": 112,
-    "items": 24,
-    "median_ratings_per_user": 24.0,
-    "median_social_degree": 4.0,
+    "domains": 27,
+    "explicit_social_edges": 355813,
+    "interactions": 922267,
+    "items": 296277,
+    "median_ratings_per_user": 19.0,
+    "median_social_degree": 7.0,
     "ratings_per_domain": {
-      "books": 32,
-      "electronics": 40,
-      "restaurants": 40
+      "books": 102957,
+      "business_technology": 6562,
+      "cars_motorsports": 22926,
+      "computer_hardware": 33218,
+      "computers_internet": 269,
+      "education": 5475,
+      "electronics": 45459,
+      "games": 45730,
+      "gifts": 808,
+      "home_garden": 45113,
+      "hotels_travel": 61503,
+      "kids_family": 85113,
+      "magazines_newspapers": 12383,
+      "media": 6830,
+      "movies": 167263,
+      "music": 85419,
+      "musical_instruments": 3300,
+      "online_stores_services": 41561,
+      "personal_finance": 8739,
+      "pets": 10969,
+      "photo_optics": 2,
+      "preview_categories": 24,
+      "restaurants_gourmet": 48112,
+      "software": 5947,
+      "sports_outdoors": 21019,
+      "websites_internet_services": 479,
+      "wellness_beauty": 55087
     },
-    "users": 5
+    "users": 22164
   },
   "domain_coverage": {
     "social_users_per_domain": {
-      "books": 4,
-      "electronics": 5,
-      "restaurants": 5
+      "books": 841,
+      "business_technology": 140,
+      "cars_motorsports": 293,
+      "computer_hardware": 527,
+      "computers_internet": 4,
+      "education": 42,
+      "electronics": 653,
+      "games": 1072,
+      "gifts": 4,
+      "home_garden": 649,
+      "hotels_travel": 1419,
+      "kids_family": 1790,
+      "magazines_newspapers": 533,
+      "media": 761,
+      "movies": 3541,
+      "music": 708,
+      "musical_instruments": 7,
+      "online_stores_services": 3023,
+      "personal_finance": 622,
+      "pets": 154,
+      "restaurants_gourmet": 1545,
+      "software": 279,
+      "sports_outdoors": 194,
+      "websites_internet_services": 64,
+      "wellness_beauty": 686
     },
     "users_per_domain": {
-      "books": 4,
-      "electronics": 5,
-      "restaurants": 5
+      "books": 10731,
+      "business_technology": 2463,
+      "cars_motorsports": 8857,
+      "computer_hardware": 9198,
+      "computers_internet": 205,
+      "education": 3114,
+      "electronics": 11385,
+      "games": 8169,
+      "gifts": 564,
+      "home_garden": 8074,
+      "hotels_travel": 10660,
+      "kids_family": 8606,
+      "magazines_newspapers": 4980,
+      "media": 3287,
+      "movies": 14180,
+      "music": 9010,
+      "musical_instruments": 747,
+      "online_stores_services": 10672,
+      "personal_finance": 4342,
+      "pets": 2698,
+      "photo_optics": 2,
+      "preview_categories": 21,
+      "restaurants_gourmet": 8376,
+      "software": 3251,
+      "sports_outdoors": 5022,
+      "websites_internet_services": 331,
+      "wellness_beauty": 7209
     }
   },
   "ego_worlds": {
-    "qualifying_worlds": 4
+    "qualifying_worlds": 298
   },
-  "recommendation": "PROMISING BUT NEEDS ADJUSTMENT",
-  "run_id": "20260909T024806Z-3b4cfcad",
+  "recommendation": "GO",
+  "run_id": "20260909T032644Z-744dc6b3",
   "social_overlap": {
     "by_domain": {
       "books": {
+        "10": 8,
+        "2": 146,
+        "3": 66,
+        "5": 22
+      },
+      "business_technology": {
         "10": 0,
         "2": 6,
-        "3": 6,
-        "5": 6
+        "3": 4,
+        "5": 1
+      },
+      "cars_motorsports": {
+        "10": 0,
+        "2": 5,
+        "3": 2,
+        "5": 0
+      },
+      "computer_hardware": {
+        "10": 0,
+        "2": 12,
+        "3": 0,
+        "5": 0
+      },
+      "computers_internet": {
+        "10": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0
+      },
+      "education": {
+        "10": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0
       },
       "electronics": {
         "10": 0,
-        "2": 10,
-        "3": 10,
+        "2": 21,
+        "3": 0,
+        "5": 0
+      },
+      "games": {
+        "10": 13,
+        "2": 205,
+        "3": 73,
+        "5": 29
+      },
+      "gifts": {
+        "10": 0,
+        "2": 0,
+        "3": 0,
+        "5": 0
+      },
+      "home_garden": {
+        "10": 11,
+        "2": 114,
+        "3": 72,
+        "5": 47
+      },
+      "hotels_travel": {
+        "10": 4,
+        "2": 253,
+        "3": 82,
+        "5": 22
+      },
+      "kids_family": {
+        "10": 4,
+        "2": 893,
+        "3": 342,
+        "5": 71
+      },
+      "magazines_newspapers": {
+        "10": 5,
+        "2": 81,
+        "3": 26,
         "5": 10
       },
-      "restaurants": {
+      "media": {
         "10": 0,
-        "2": 10,
+        "2": 91,
+        "3": 19,
+        "5": 3
+      },
+      "movies": {
+        "10": 172,
+        "2": 2010,
+        "3": 1020,
+        "5": 451
+      },
+      "music": {
+        "10": 27,
+        "2": 189,
+        "3": 104,
+        "5": 59
+      },
+      "musical_instruments": {
+        "10": 0,
+        "2": 1,
+        "3": 0,
+        "5": 0
+      },
+      "online_stores_services": {
+        "10": 24,
+        "2": 1342,
+        "3": 428,
+        "5": 110
+      },
+      "personal_finance": {
+        "10": 1,
+        "2": 60,
+        "3": 13,
+        "5": 5
+      },
+      "pets": {
+        "10": 1,
+        "2": 26,
         "3": 10,
-        "5": 10
+        "5": 2
+      },
+      "restaurants_gourmet": {
+        "10": 54,
+        "2": 792,
+        "3": 366,
+        "5": 145
+      },
+      "software": {
+        "10": 0,
+        "2": 5,
+        "3": 1,
+        "5": 0
+      },
+      "sports_outdoors": {
+        "10": 0,
+        "2": 4,
+        "3": 0,
+        "5": 0
+      },
+      "websites_internet_services": {
+        "10": 0,
+        "2": 5,
+        "3": 2,
+        "5": 0
+      },
+      "wellness_beauty": {
+        "10": 10,
+        "2": 199,
+        "3": 91,
+        "5": 37
       }
     },
-    "pairs_with_any_overlap": 10,
+    "pairs_with_any_overlap": 27134,
     "thresholds": [
       2,
       3,
@@ -244,11 +480,11 @@
       10
     ]
   },
-  "source": "synthetic_fixture",
+  "source": "epinions",
   "timestamp_coverage": {
     "coverage_ratio": 1.0,
-    "interactions_with_timestamp": 112,
-    "max": 1231782800,
-    "min": 1230768000
+    "interactions_with_timestamp": 922267,
+    "max": 1304924400,
+    "min": 931158000
   }
 }

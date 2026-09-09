@@ -8,9 +8,10 @@ generation, validation, and data viability reporting.
 
 ## Phase II — controlled memory baselines
 
-Compare Full Context, BM25, Dense RAG, Person Summary, Generic Knowledge Graph, Static Social Graph,
-and Social Context Graph memory with the same downstream LLM, prompts, candidate choices, and
-evaluation harness.
+The offline controlled harness now compares Full Context, BM25, local dense retrieval, Person
+Summary, Generic Knowledge Graph, Static Social Graph, and Social Context Graph memory with the
+same prompts, candidate choices, and world-level splits. A same-downstream-LLM comparison remains
+the next model-backed gate.
 
 ## Phase III — temporal and recommendation tasks
 

@@ -64,8 +64,9 @@ data/raw/epinions/item_domains.csv       # optional; without it the domain is un
 
 The adapter accepts common CSV, TSV, semicolon, and whitespace-delimited headered or positional
 files. The default positional rating shape is `user_id item_id rating timestamp`; a five-column
-shape is interpreted as `user_id item_id rating helpfulness timestamp`. Adjust the filenames and
-the fourth-column rule in `configs/data.yaml` if the local release differs. The project never
+shape is interpreted as `user_id item_id rating helpfulness timestamp`; the timestamped Epinions
+release shape is `user_id item_id category_id rating helpfulness timestamp`. Adjust the filenames
+and the fourth-column rule in `configs/data.yaml` if the local release differs. The project never
 silently downloads a dataset or assumes an unverified URL.
 
 The committed synthetic fixture has five users, three domains, explicit social edges, timestamps,
@@ -92,6 +93,7 @@ make build-worlds     # worlds.jsonl and world_splits.json
 make benchmark        # data/benchmark/{train,dev,test}.jsonl
 make validate         # fail-fast benchmark integrity checks
 make report           # results/data_viability.{json,md}
+make phase2           # offline controlled memory-baseline comparison
 ```
 
 The single-command equivalent is:
@@ -103,6 +105,17 @@ uv run python scripts/run_phase1.py --input-dir data/raw/epinions
 
 The second command is intentionally the only path that claims `epinions` as its source. Basic
 preprocessing, affinity calculation, and benchmark construction require no LLM or external API.
+
+## Phase II local harness
+
+`make phase2` evaluates the same generated questions, candidate choices, and world-level splits
+with full context, BM25, local dense retrieval, person summaries, a generic knowledge graph, a
+static social graph, and the Social Context Graph. It uses a deterministic scorer so it can run
+without an API key. Dense retrieval is a local TF-IDF-to-LSA projection, not a pretrained
+embedding model; a same-downstream-LLM comparison remains a later gate.
+
+The latest summary is written to `results/phase2_report.md` and per-question results are kept in
+`results/phase2/{run_id}/results.jsonl`.
 
 ## Architecture
 

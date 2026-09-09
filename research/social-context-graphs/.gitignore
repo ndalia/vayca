@@ -19,6 +19,8 @@ data/benchmark/*
 !data/benchmark/.gitkeep
 results/runs/*
 !results/runs/.gitkeep
+results/phase2/*
+!results/phase2/.gitkeep
 
 # Local credentials and model caches.
 .env

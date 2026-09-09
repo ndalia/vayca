@@ -17,14 +17,11 @@ def _value(value: Any) -> Any:
     return None if pd.isna(value) else value
 
 
-def _affinity_row(affinities: pd.DataFrame, first: str, second: str, domain_id: str) -> Any:
+def _affinity_row(
+    affinity_lookup: dict[tuple[str, str, str], Any], first: str, second: str, domain_id: str
+) -> Any:
     source, target = canonical_pair(first, second)
-    matches = affinities[
-        (affinities["source_user_id"] == source)
-        & (affinities["target_user_id"] == target)
-        & (affinities["domain_id"] == domain_id)
-    ]
-    return matches.iloc[0] if not matches.empty else None
+    return affinity_lookup.get((source, target, domain_id))
 
 
 def _graph(social_edges: pd.DataFrame) -> nx.Graph:
@@ -87,10 +84,27 @@ def build_ego_worlds(
     minimum_support = int(setting(config, "benchmark", "min_common_items", default=3))
     graph = _graph(social_edges)
     graph.add_nodes_from(ratings["user_id"].astype(str).unique())
+    ratings_by_user = {
+        str(user_id): frame for user_id, frame in ratings.groupby("user_id", sort=False)
+    }
+    observed_by_pair: dict[tuple[str, str], list[Any]] = {}
+    for row in social_edges.itertuples(index=False):
+        observed_by_pair.setdefault(
+            (str(row.source_user_id), str(row.target_user_id)), []
+        ).append(row)
+    derived_by_pair: dict[tuple[str, str], list[Any]] = {}
+    for row in affinities.itertuples(index=False):
+        derived_by_pair.setdefault(
+            (str(row.source_user_id), str(row.target_user_id)), []
+        ).append(row)
+    affinity_lookup = {
+        (str(row.source_user_id), str(row.target_user_id), str(row.domain_id)): row
+        for row in affinities.itertuples(index=False)
+    }
     worlds: list[EgoWorld] = []
 
     for focal_user_id in sorted(str(value) for value in ratings["user_id"].unique()):
-        focal_ratings = ratings[ratings["user_id"].astype(str) == focal_user_id]
+        focal_ratings = ratings_by_user[focal_user_id]
         if len(focal_ratings) < minimum_interactions:
             continue
         neighbors = sorted(str(value) for value in graph.neighbors(focal_user_id))
@@ -103,22 +117,20 @@ def build_ego_worlds(
             if any(
                 (row is not None and int(row.support_count) >= minimum_support)
                 for neighbor in neighbors
-                for row in [_affinity_row(affinities, focal_user_id, neighbor, domain_id)]
+                for row in [_affinity_row(affinity_lookup, focal_user_id, neighbor, domain_id)]
             )
         ]
         if len(useful_domains) < minimum_domains:
             continue
 
         def neighbor_key(person_id: str) -> tuple[float, int, str]:
-            rows = affinities[
-                (
-                    (affinities["source_user_id"] == min(focal_user_id, person_id))
-                    & (affinities["target_user_id"] == max(focal_user_id, person_id))
-                )
-                & affinities["domain_id"].isin(useful_domains)
+            rows = [
+                _affinity_row(affinity_lookup, focal_user_id, person_id, domain_id)
+                for domain_id in useful_domains
             ]
-            best = float(rows["affinity"].max()) if not rows.empty else -1.0
-            support = int(rows["support_count"].max()) if not rows.empty else 0
+            rows = [row for row in rows if row is not None]
+            best = max((float(row.affinity) for row in rows), default=-1.0)
+            support = max((int(row.support_count) for row in rows), default=0)
             return (-best, -support, person_id)
 
         one_hop = sorted(neighbors, key=neighbor_key)[:maximum_one_hop]
@@ -132,11 +144,11 @@ def build_ego_worlds(
             :maximum_two_hop
         ]
         selected = sorted({focal_user_id, *one_hop, *two_hop})
-        selected_set = set(selected)
-        world_ratings = ratings[
-            ratings["user_id"].astype(str).isin(selected_set)
-            & ratings["domain_id"].isin(useful_domains)
-        ].copy()
+        world_ratings = pd.concat(
+            [ratings_by_user[user_id] for user_id in selected if user_id in ratings_by_user],
+            ignore_index=True,
+        )
+        world_ratings = world_ratings[world_ratings["domain_id"].isin(useful_domains)].copy()
         world_interactions = [
             Interaction(
                 event_id=str(row.event_id),
@@ -153,13 +165,15 @@ def build_ego_worlds(
         timestamps = [item.timestamp for item in world_interactions if item.timestamp is not None]
         relationships = [
             _edge_from_observed(row)
-            for row in social_edges.itertuples(index=False)
-            if str(row.source_user_id) in selected_set and str(row.target_user_id) in selected_set
+            for source_user_id in selected
+            for target_user_id in selected
+            for row in observed_by_pair.get((source_user_id, target_user_id), [])
         ]
         relationships.extend(
             _edge_from_derived(row)
-            for row in affinities.itertuples(index=False)
-            if str(row.source_user_id) in selected_set and str(row.target_user_id) in selected_set
+            for source_user_id in selected
+            for target_user_id in selected
+            for row in derived_by_pair.get((source_user_id, target_user_id), [])
         )
         relationships.sort(key=lambda edge: edge.relationship_id)
         pseudonyms = world_pseudonyms(selected, focal_user_id)

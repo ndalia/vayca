@@ -1,4 +1,4 @@
-# Phase I is deterministic and does not call an LLM.
+# The local Phase II harness is deterministic and does not call an LLM.
 llm:
   provider: none
   model: null
@@ -11,3 +11,10 @@ future_baselines:
   - generic_knowledge_graph
   - static_social_graph
   - social_context_graph
+
+phase2:
+  evaluator: deterministic
+  retrieval_top_k: 64
+  dense_components: 32
+  bm25_k1: 1.5
+  bm25_b: 0.75

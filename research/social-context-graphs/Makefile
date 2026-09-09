@@ -2,7 +2,7 @@ UV_CACHE_DIR ?= .uv-cache
 PYTHON ?= UV_CACHE_DIR=$(UV_CACHE_DIR) uv run python
 PYTEST ?= UV_CACHE_DIR=$(UV_CACHE_DIR) uv run pytest
 
-.PHONY: install inspect-data preprocess build-graph build-worlds benchmark validate demo test report
+.PHONY: install inspect-data preprocess build-graph build-worlds benchmark validate demo test report phase2
 
 install:
 	UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync --dev
@@ -30,6 +30,9 @@ demo:
 
 report:
 	$(PYTHON) scripts/create_report.py
+
+phase2:
+	$(PYTHON) scripts/run_phase2.py
 
 test:
 	$(PYTEST) -q

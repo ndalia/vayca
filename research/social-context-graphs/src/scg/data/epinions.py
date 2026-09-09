@@ -8,6 +8,7 @@ headered CSV/TSV/whitespace files and the common positional forms.
 import csv
 import re
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -101,6 +102,17 @@ def _optional_int(value: str) -> int | None:
     return int(float(value))
 
 
+def _identifier(value: str) -> str:
+    text = str(value).strip()
+    if "e" not in text.lower():
+        return text
+    try:
+        number = Decimal(text)
+    except InvalidOperation:
+        return text
+    return str(number.to_integral_value()) if number == number.to_integral_value() else text
+
+
 @dataclass(frozen=True)
 class EpinionsDataset:
     """Load local Epinions-style files without coupling downstream code to them."""
@@ -128,6 +140,8 @@ class EpinionsDataset:
                 helpfulness = _field(row, indices, ("helpfulness",), 3)
                 timestamp = _field(row, indices, ("timestamp",), 4)
                 domain_id = _field(row, indices, ("domain_id", "domain", "category"), 5)
+            elif len(row) >= 6:
+                domain_id, rating, helpfulness, timestamp = row[2:6]
             elif len(row) >= 5:
                 helpfulness, timestamp = row[3], row[4]
                 domain_id = ""
@@ -138,9 +152,9 @@ class EpinionsDataset:
                 helpfulness, timestamp, domain_id = "", row[3] if len(row) >= 4 else "", ""
             records.append(
                 {
-                    "user_id": str(user_id),
-                    "item_id": str(item_id),
-                    "domain_id": str(domain_id),
+                    "user_id": _identifier(user_id),
+                    "item_id": _identifier(item_id),
+                    "domain_id": _identifier(domain_id),
                     "rating": float(rating),
                     "helpfulness": _optional_float(helpfulness),
                     "timestamp": _optional_int(timestamp),
@@ -160,8 +174,8 @@ class EpinionsDataset:
             time_bucket = _field(row, indices, ("time_bucket", "timestamp"), 3)
             records.append(
                 {
-                    "source_user_id": str(source),
-                    "target_user_id": str(target),
+                    "source_user_id": _identifier(source),
+                    "target_user_id": _identifier(target),
                     "relation_type": relation
                     if not relation.replace(".", "", 1).isdigit()
                     else "explicit_trust",
@@ -180,8 +194,10 @@ class EpinionsDataset:
         return pd.DataFrame(
             [
                 {
-                    "item_id": str(_field(row, indices, ("item_id", "item"), 0)),
-                    "domain_id": str(_field(row, indices, ("domain_id", "domain", "category"), 1)),
+                    "item_id": _identifier(_field(row, indices, ("item_id", "item"), 0)),
+                    "domain_id": _identifier(
+                        _field(row, indices, ("domain_id", "domain", "category"), 1)
+                    ),
                 }
                 for row in data
             ]
