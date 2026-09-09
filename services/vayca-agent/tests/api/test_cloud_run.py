@@ -38,6 +38,8 @@ async def test_public_boundary_and_embedded_worker_lifecycle(monkeypatch):
             assert home.status_code == 200
             assert "VAYCA" in home.text
             assert "withvayca@gmail.com" in home.text
+            assert "Helpful enough to act." in home.text
+            assert "Careful enough to ask." in home.text
             for detail in ("whatsapp", "reservation", "evidence", "disruption", "flight"):
                 assert detail not in home.text.lower()
             for path in ("/styles.css", "/script.js", "/assets/hero-train.jpg"):
