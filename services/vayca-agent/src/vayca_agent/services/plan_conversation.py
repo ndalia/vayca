@@ -129,10 +129,13 @@ def recommendation_choices(options, token):
     for index, option in enumerate(options[:3]):
         if not isinstance(option, dict) or not option.get("title"):
             continue
+        label = " ".join(str(option["title"]).split())
+        if len(label) > 20:
+            label = label[:19].rstrip() + "…"
         choices.append(
             {
                 "id": f"vayca:recommendation:{token}:{index}",
-                "title": str(option["title"])[:20],
+                "title": label,
             }
         )
     return choices or None
@@ -877,13 +880,17 @@ async def plan_reply(coordinator, envelope):
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
             }
+            # Keep recommendations as native WhatsApp buttons: they are faster to tap and
+            # render consistently without requiring a Meta Flow asset.
             choices = recommendation_choices(result["options"], selection_token)
-            lines = [f"A few ideas for {view['trip']['name']}:"]
+            lines = [f"*Ideas for {view['trip']['name']}*"]
             for index, option in enumerate(result["options"], 1):
                 prefix = "•" if choices else f"{index}."
-                lines.append(f"\n{prefix} {option['title'][:80]}\n{option['reason'][:100]}")
+                lines.append(
+                    f"\n{prefix} *{option['title'][:80]}*\n{option['reason'][:100]}"
+                )
             if choices:
-                reply = "\n".join(lines) + "\n\nTap an idea to review it. Nothing is booked."
+                reply = "\n".join(lines) + "\n\nTap a button below to review it. Nothing is booked."
             elif result["options"] and (coordinator.itinerary_base_url or "").startswith("https://"):
                 editor = await editor_reply(coordinator, uow.repository, envelope, view)
                 link = next(line for line in editor.splitlines() if line.startswith("https://"))

@@ -23,7 +23,7 @@ def test_recommendations_render_as_tap_choices_with_scoped_ids():
     assert choices == [
         {
             "id": "vayca:recommendation:selection-token:0",
-            "title": "A very long restaura",
+            "title": "A very long restaur…",
         },
         {"id": "vayca:recommendation:selection-token:1", "title": "Museum"},
     ]
