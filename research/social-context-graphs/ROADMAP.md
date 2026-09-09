@@ -17,8 +17,8 @@ generation, validation, and data viability reporting.
 ## Phase II — controlled memory baselines
 
 The offline controlled harness compares Full Context, BM25, local dense retrieval, Person Summary,
-Generic Knowledge Graph, Static Social Graph, and Social Context Graph memory with the same
-prompts, candidate choices, and world-level splits. An opt-in OpenAI Responses API runner now
+Generic Knowledge Graph, Static Social Graph, Social Context Graph, and a Person Summary plus SCG
+composite memory with the same prompts, candidate choices, and world-level splits. An opt-in OpenAI Responses API runner now
 supports the same-downstream-LLM gate; model-backed results remain separate from deterministic
 sanity results.
 

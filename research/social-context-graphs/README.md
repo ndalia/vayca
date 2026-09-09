@@ -199,20 +199,21 @@ other Yelp Content to a generative model unless the applicable Yelp license expr
 
 `make phase2` evaluates the same generated questions, candidate choices, and world-level splits
 with full context, BM25, local dense retrieval, person summaries, a generic knowledge graph, a
-static social graph, and the Social Context Graph. It uses a deterministic scorer so it can run
-without an API key. Dense retrieval is a local TF-IDF-to-LSA projection, not a pretrained
-embedding model; a same-downstream-LLM comparison remains a later gate.
+static social graph, the Social Context Graph, and a person-summary-plus-SCG composite. The
+composite is a proxy for the future product context of a user's own intro plus SCG because the
+Epinions export has no profile text. It uses a deterministic scorer so it can run without an API
+key. Dense retrieval is a local TF-IDF-to-LSA projection, not a pretrained embedding model; a
+same-downstream-LLM comparison remains a later gate.
 
 The latest summary is written to `results/phase2_report.md` and per-question results are kept in
 `results/phase2/{run_id}/results.jsonl`.
 
 ## Phase II model-backed gate
 
-`make phase2-llm` is an explicit networked run using the same `gpt-4.1-mini` model configured by
-the existing VAYCA agent. It reads only `OPENAI_API_KEY` from the process environment or an
-explicit `--env-file`, defaults to the test split, and stores the model, prompt hashes, response
-hashes, and results under the ignored `results/phase2-llm/` directory. It is not invoked by tests
-or by `make phase2`.
+`make phase2-llm` is an explicit model-backed run. OpenAI remains the default provider, while
+Ollama can run locally without an API key. Both paths default to the test split and store the
+model, prompt hashes, response hashes, and results under the ignored `results/phase2-llm/`
+directory. It is not invoked by tests or by `make phase2`.
 
 For a local run that reads only `OPENAI_API_KEY` from the existing ignored root environment file:
 
@@ -221,9 +222,17 @@ UV_CACHE_DIR=.uv-cache uv run python scripts/run_phase2_llm.py \
   --env-file ../../.env --model gpt-4.1-mini --splits test
 ```
 
-Use `--splits train dev test` for a full run or `--question-limit 1` for a seven-architecture
-connectivity smoke test. Add `--redact-derived-values` for a label-blind SCG control that removes
-affinity weight, support, and confidence from derived-edge text while keeping the same questions.
+For a local Ollama run:
+
+```bash
+UV_CACHE_DIR=.uv-cache uv run python scripts/run_phase2_llm.py \
+  --provider ollama --model qwen3:8b --splits test
+```
+
+Use `--splits train dev test` for a full run or `--question-limit 1` for an architecture
+connectivity smoke test. Add `--redact-derived-values` for a label-blind control that removes
+affinity weight, support, and confidence from derived-edge text for every architecture while
+keeping the same questions.
 The default `configs/models.yaml` remains `provider: none`, so ordinary
 preprocessing and offline evaluations never make an API call.
 

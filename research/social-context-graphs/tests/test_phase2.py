@@ -23,6 +23,19 @@ def test_phase2_label_blind_memory_hides_derived_values(worlds):
     assert all("behavioral affinity" not in document.text for document in derived)
 
 
+def test_phase2_composite_memory_combines_summary_and_social_context(worlds):
+    documents = build_memory(
+        worlds[0], "person_summary_plus_social_context_graph", redact_derived_values=True
+    )
+    assert {document.kind for document in documents} >= {
+        "person_summary",
+        "observed_relationship",
+        "derived_affinity",
+    }
+    derived = [document for document in documents if document.kind == "derived_affinity"]
+    assert all("support is" not in document.text for document in derived)
+
+
 def test_phase2_offline_harness_runs_every_architecture(worlds, graph_data, config):
     _, _, _, affinities = graph_data
     questions = generate_questions(worlds, affinities, config)

@@ -2,6 +2,7 @@ from scg.benchmark.generate import generate_questions
 from scg.experiments.model_backed import (
     ARCHITECTURES,
     ModelResponse,
+    OllamaChatClient,
     evaluate_phase2_llm,
     parse_model_answer,
     summarize_phase2_llm,
@@ -13,6 +14,28 @@ def test_model_answer_parser_requires_one_choice():
     assert parse_model_answer('{"answer":"HIGH"}', choices) == "HIGH"
     assert parse_model_answer("The answer is LOW.", choices) == "LOW"
     assert parse_model_answer("HIGH or LOW", choices) is None
+
+
+def test_ollama_client_parses_chat_response(monkeypatch):
+    class FakeResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return False
+
+        def read(self):
+            return b'{"model":"qwen3:8b","message":{"content":"{\\"answer\\":\\"HIGH\\"}"}}'
+
+    def fake_urlopen(request, timeout):
+        assert request.full_url == "http://127.0.0.1:11434/api/chat"
+        assert timeout == 180.0
+        return FakeResponse()
+
+    monkeypatch.setattr("urllib.request.urlopen", fake_urlopen)
+    response = OllamaChatClient().complete("memory")
+    assert response.model == "qwen3:8b"
+    assert response.text == '{"answer":"HIGH"}'
 
 
 def test_model_backed_harness_uses_same_architectures(worlds, graph_data, config):

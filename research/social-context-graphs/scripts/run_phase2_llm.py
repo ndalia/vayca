@@ -11,6 +11,7 @@ from _common import PROJECT_ROOT, project_path
 from scg.config import load_config
 from scg.experiments.model_backed import (
     ARCHITECTURES,
+    OllamaChatClient,
     OpenAIResponsesClient,
     evaluate_phase2_llm,
     phase2_llm_markdown,
@@ -33,9 +34,9 @@ def _git_commit() -> str:
         return "unknown"
 
 
-def _run_id(results_root):
+def _run_id(results_root, provider: str):
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
-    base = f"{stamp}-openai-phase2"
+    base = f"{stamp}-{provider}-phase2"
     path = results_root / "phase2-llm" / base
     suffix = 2
     while path.exists():
@@ -66,8 +67,10 @@ def _read_env_key(path: Path) -> str | None:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--model", default="gpt-4.1-mini")
+    parser.add_argument("--provider", choices=("openai", "ollama"), default="openai")
+    parser.add_argument("--model")
     parser.add_argument("--base-url", default="https://api.openai.com/v1")
+    parser.add_argument("--ollama-host", default="http://127.0.0.1:11434")
     parser.add_argument("--env-file", type=Path)
     parser.add_argument("--splits", nargs="+", choices=("train", "dev", "test"), default=["test"])
     parser.add_argument("--question-limit", type=int)
@@ -82,11 +85,15 @@ def main() -> None:
     parser.add_argument("--output-dir", help="Results directory")
     args = parser.parse_args()
 
-    api_key = os.environ.get("OPENAI_API_KEY") or (
-        _read_env_key(args.env_file) if args.env_file else None
-    )
-    if not api_key:
-        raise SystemExit("OPENAI_API_KEY must be set in the process environment")
+    model = args.model or ("gpt-4.1-mini" if args.provider == "openai" else "qwen3:8b")
+    if args.provider == "openai":
+        api_key = os.environ.get("OPENAI_API_KEY") or (
+            _read_env_key(args.env_file) if args.env_file else None
+        )
+        if not api_key:
+            raise SystemExit("OPENAI_API_KEY must be set in the process environment")
+    else:
+        api_key = None
     config = load_config(PROJECT_ROOT)
     processed_dir = project_path(args.processed_dir, str(config["outputs"]["processed_dir"]))
     benchmark_dir = project_path(args.benchmark_dir, str(config["outputs"]["benchmark_dir"]))
@@ -99,8 +106,12 @@ def main() -> None:
         ]
         for split in args.splits
     }
-    run_id, run_dir = _run_id(results_root)
-    client = OpenAIResponsesClient(api_key=api_key, model=args.model, base_url=args.base_url)
+    run_id, run_dir = _run_id(results_root, args.provider)
+    client = (
+        OpenAIResponsesClient(api_key=api_key, model=model, base_url=args.base_url)
+        if args.provider == "openai"
+        else OllamaChatClient(model=model, base_url=args.ollama_host)
+    )
     results = evaluate_phase2_llm(
         worlds,
         split_questions,
@@ -112,7 +123,11 @@ def main() -> None:
         args.redact_derived_values,
     )
     stats = summarize_phase2_llm(
-        results, split_questions, client.model, args.redact_derived_values
+        results,
+        split_questions,
+        client.model,
+        args.redact_derived_values,
+        reasoner=client.reasoner,
     )
     viability_path = results_root / "data_viability.json"
     if viability_path.exists():
@@ -131,8 +146,9 @@ def main() -> None:
             "created_at": datetime.now(UTC).isoformat(),
             "git_commit": _git_commit(),
             "reasoner": stats["reasoner"],
+            "provider": args.provider,
             "model": client.model,
-            "base_url": args.base_url,
+            "base_url": client.base_url,
             "splits": args.splits,
             "question_limit_per_split": args.question_limit,
             "architectures": args.architectures,
@@ -150,6 +166,7 @@ def main() -> None:
                 "run_id": run_id,
                 "run_dir": str(run_dir),
                 "question_count": stats["question_count"],
+                "provider": args.provider,
                 "model": client.model,
                 "architectures": list(args.architectures),
                 "accuracy": {

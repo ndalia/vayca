@@ -27,6 +27,7 @@ ARCHITECTURES = (
     "generic_knowledge_graph",
     "static_social_graph",
     "social_context_graph",
+    "person_summary_plus_social_context_graph",
 )
 _TOKEN = re.compile(r"[a-z0-9_]+")
 
@@ -180,6 +181,12 @@ def build_memory(
     elif architecture == "social_context_graph":
         documents = _observed_documents(world) + _derived_documents(
             world, redact_derived_values
+        )
+    elif architecture == "person_summary_plus_social_context_graph":
+        documents = (
+            _summary_documents(world)
+            + _observed_documents(world)
+            + _derived_documents(world, redact_derived_values)
         )
     elif architecture == "generic_knowledge_graph":
         documents = _rating_documents(world, knowledge_graph=True) + _observed_documents(world)
@@ -404,6 +411,10 @@ def _estimate(
         )
     if architecture == "social_context_graph":
         return _scg_estimate(documents, world.focal_user_id, candidate_user_id, domain_id)
+    if architecture == "person_summary_plus_social_context_graph":
+        return _scg_estimate(documents, world.focal_user_id, candidate_user_id, domain_id) or (
+            _summary_estimate(documents, world.focal_user_id, candidate_user_id, domain_id, config)
+        )
     return _rating_estimate(documents, world.focal_user_id, candidate_user_id, domain_id, config)
 
 

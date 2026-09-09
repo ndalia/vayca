@@ -1,4 +1,4 @@
-"""Opt-in Phase II evaluation through the OpenAI Responses API."""
+"""Phase II evaluation through a model-backed completion client."""
 
 from __future__ import annotations
 
@@ -39,6 +39,8 @@ class CompletionClient(Protocol):
 
 class OpenAIResponsesClient:
     """Small stdlib client matching the existing VAYCA Responses API call."""
+
+    reasoner = "openai_responses_v1"
 
     def __init__(
         self,
@@ -130,6 +132,68 @@ class OpenAIResponsesClient:
             model=payload.get("model"),
             usage=payload.get("usage"),
         )
+
+
+class OllamaChatClient:
+    """Small stdlib client for a local Ollama chat server."""
+
+    reasoner = "ollama_chat_v1"
+
+    def __init__(
+        self,
+        model: str = "qwen3:8b",
+        base_url: str = "http://127.0.0.1:11434",
+        timeout: float = 180.0,
+        system_prompt: str | None = None,
+        max_output_tokens: int = 32,
+    ) -> None:
+        if not model.strip():
+            raise ValueError("model must not be empty")
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.system_prompt = system_prompt or (
+            "Answer the user's question using only the supplied memory. "
+            "Return a JSON object with one string field named answer. "
+            "The value must be exactly one supplied choice."
+        )
+        self.max_output_tokens = max_output_tokens
+
+    def complete(self, prompt: str) -> ModelResponse:
+        body = {
+            "model": self.model,
+            "messages": [
+                {"role": "system", "content": self.system_prompt},
+                {"role": "user", "content": prompt},
+            ],
+            "format": "json",
+            "stream": False,
+            "think": False,
+            "options": {"temperature": 0, "num_predict": self.max_output_tokens},
+        }
+        request = urllib.request.Request(
+            f"{self.base_url}/api/chat",
+            data=json.dumps(body).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=self.timeout) as response:
+                payload = json.load(response)
+        except urllib.error.HTTPError as error:
+            raise RuntimeError(f"Ollama chat API failed with HTTP {error.code}") from error
+        except urllib.error.URLError as error:
+            raise RuntimeError("Ollama chat API request failed") from error
+
+        message = payload.get("message", {})
+        text = message.get("content") if isinstance(message, dict) else None
+        if not text:
+            raise RuntimeError("Ollama chat API returned no output text")
+        usage = {
+            key: payload[key]
+            for key in ("prompt_eval_count", "eval_count", "total_duration")
+            if key in payload
+        }
+        return ModelResponse(text=str(text), model=payload.get("model"), usage=usage)
 
 
 def parse_model_answer(text: str, choices: list[str]) -> str | None:
@@ -253,6 +317,7 @@ def summarize_phase2_llm(
     split_questions: dict[str, list[BenchmarkQuestion]],
     model: str,
     redact_derived_values: bool = False,
+    reasoner: str = "openai_responses_v1",
 ) -> dict[str, Any]:
     """Attach model provenance to the shared Phase II summary."""
 
@@ -266,7 +331,7 @@ def summarize_phase2_llm(
     stats = summarize_phase2(results, evaluated_questions)
     stats.update(
         {
-            "reasoner": "openai_responses_v1",
+            "reasoner": reasoner,
             "llm_status": "run",
             "llm_model": model,
             "redact_derived_values": redact_derived_values,
