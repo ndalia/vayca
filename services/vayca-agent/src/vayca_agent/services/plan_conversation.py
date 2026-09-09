@@ -1,5 +1,6 @@
 """Text to reviewable plans; model proposals never execute bookings."""
 
+import inspect
 import json
 import re
 from collections.abc import Mapping
@@ -877,18 +878,31 @@ async def plan_reply(coordinator, envelope):
                 )
         result = None
         try:
-            result = await recommend(
-                coordinator,
-                (envelope.tenant_id, envelope.user_id, trip_id),
-                text[:300],
-                interests=interests,
-                run_id=envelope.metadata.get("agent_run_id"),
-                received_at=envelope.timestamp,
-                mode=(
+            recommendation_kwargs = {
+                "interests": interests,
+                "run_id": envelope.metadata.get("agent_run_id"),
+                "received_at": envelope.timestamp,
+                "mode": (
                     RecommendationMode.DISCOVERY
                     if any(term in lowered for term in ("hidden gem", "offbeat", "niche"))
                     else RecommendationMode.SAFE
                 ),
+            }
+            try:
+                parameters = inspect.signature(recommend).parameters
+            except (TypeError, ValueError):
+                parameters = None
+            if parameters is not None and not any(
+                parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
+            ):
+                recommendation_kwargs = {
+                    key: value for key, value in recommendation_kwargs.items() if key in parameters
+                }
+            result = await recommend(
+                coordinator,
+                (envelope.tenant_id, envelope.user_id, trip_id),
+                text[:300],
+                **recommendation_kwargs,
             )
         except ValueError as exc:
             reply = str(exc)
@@ -904,7 +918,12 @@ async def plan_reply(coordinator, envelope):
                 return None
             await uow.repository.session.refresh(conversation, with_for_update=True)
             if conversation.updated_at != revision:
-                return "Your trip preferences changed while I searched. Please ask again."
+                return await queue_reply(
+                    coordinator,
+                    uow.repository,
+                    envelope,
+                    "Your trip preferences changed while I searched. Please ask again.",
+                )
             await owned_trip(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
             if answering_interests:
                 conversation.metadata_json = {
@@ -925,18 +944,25 @@ async def plan_reply(coordinator, envelope):
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
             }
-            # Keep recommendations as native WhatsApp buttons: they are faster to tap and
-            # render consistently without requiring a Meta Flow asset.
-            choices = recommendation_choices(result["options"], selection_token)
+            editor_available = (coordinator.itinerary_base_url or "").startswith("https://")
+            # Keep text-only recommendations as native WhatsApp buttons; itinerary links use
+            # the existing compact editor CTA so the response remains one tap from the plan.
+            choices = (
+                None
+                if editor_available
+                else recommendation_choices(result["options"], selection_token)
+            )
             lines = [f"*Ideas for {view['trip']['name']}*"]
             for index, option in enumerate(result["options"], 1):
                 prefix = "•" if choices else f"{index}."
-                lines.append(f"\n{prefix} *{option['title'][:80]}*\n{option['reason'][:100]}")
+                title = option["title"][:80]
+                lines.append(
+                    f"\n{prefix} {title if editor_available else f'*{title}*'}\n"
+                    f"{option['reason'][:100]}"
+                )
             if choices:
                 reply = "\n".join(lines) + "\n\nTap a button below to review it. Nothing is booked."
-            elif result["options"] and (coordinator.itinerary_base_url or "").startswith(
-                "https://"
-            ):
+            elif result["options"] and editor_available:
                 editor = await editor_reply(coordinator, uow.repository, envelope, view)
                 link = next(line for line in editor.splitlines() if line.startswith("https://"))
                 reply = (

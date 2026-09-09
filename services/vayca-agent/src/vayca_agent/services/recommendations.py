@@ -333,7 +333,10 @@ def _trip_recommendation_context(
     if upcoming:
         available = max(
             0,
-            int((datetime.fromisoformat(upcoming["starts_at"]) - now).total_seconds() / 60),
+            min(
+                1440,
+                int((datetime.fromisoformat(upcoming["starts_at"]) - now).total_seconds() / 60),
+            ),
         )
     locations = [
         item.get("location")
@@ -482,8 +485,9 @@ async def recommend(
         ][:10]
         taste_evidence = [str(row.value["text"]).strip() for row in taste_evidence_rows]
         taste_evidence_keys = [row.preference_key for row in taste_evidence_rows]
-        effective_interests = "; ".join(
-            part for part in (interests.strip(), *taste_evidence) if part
+        effective_interests = (
+            interests.strip()
+            or "; ".join(dict.fromkeys(part.strip() for part in taste_evidence if part))
         )[:500]
         count = await repo.session.scalar(
             select(func.count())
@@ -523,6 +527,12 @@ async def recommend(
     parsed_intent, parsed_constraints = parse_recommendation_query(
         " ".join(part for part in (query, effective_interests) if part)
     )
+    # Web search is source-checked discovery, not a quality endorsement.
+    pipeline_mode = (
+        RecommendationMode.DISCOVERY
+        if backend == "web" and mode == RecommendationMode.SAFE
+        else mode
+    )
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,
         user_id=user_id,
@@ -535,7 +545,7 @@ async def recommend(
         pack_id=pack.id,
         pack_version=pack.version,
         policy=getattr(coordinator, "recommendation_policy", "PROVEN_ONLY"),
-        mode=mode,
+        mode=pipeline_mode,
         provider_call_budget=getattr(coordinator, "recommendation_provider_call_budget", 25),
     )
     store = getattr(coordinator, "recommendation_store", None)
