@@ -66,6 +66,9 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         secrets_arg = next(argument for argument in deploy if argument.startswith("--set-secrets="))
         assert "WHATSAPP_TENANT_ID=" not in secrets_arg
         assert "WHATSAPP_USER_ID=" not in secrets_arg
+        assert "GOOGLE_PLACES_API_KEY=vayca-google-places-api-key:1" in secrets_arg
+        assert "RECOMMENDATION_PROVIDER=google_places" in env_arg
+        assert "RECOMMENDATION_PROVIDER_CALL_BUDGET=10" in env_arg
 
 
 def test_deploy_requires_server_owned_whatsapp_scope(tmp_path):
