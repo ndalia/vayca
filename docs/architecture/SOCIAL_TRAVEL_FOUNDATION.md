@@ -30,7 +30,7 @@ travel loop; it is not a feed or a second persistence system.
 4. `POST /v1/shares/{token}/join` additionally requires the `join` permission
    and creates a normal `trip_members` row. Sharing and joining are distinct.
 5. `POST /v1/trips/{trip_id}/save` bookmarks without copying; `POST
-   /v1/trips/{trip_id}/copy` creates a new owner-scoped trip and immutable
+/v1/trips/{trip_id}/copy` creates a new owner-scoped trip and immutable
    `trip_lineage`. Shared copies omit booking identifiers and confirmation codes.
 6. Friendship is explicit: create a `friend_request`, then accept or decline it.
    A share or claim never creates a friendship edge.
