@@ -15,7 +15,7 @@
   },
   "pipeline": {
     "retrieval": ["web_search"],
-    "filters": ["entity_type", "dietary_required", "price_max", "open_at"],
+    "filters": ["entity_type", "dietary_required", "price_max", "open_at", "itinerary_window"],
     "features": [
       "semantic_match",
       "quality",

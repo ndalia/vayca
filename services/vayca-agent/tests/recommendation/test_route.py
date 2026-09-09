@@ -126,3 +126,36 @@ def test_engine_uses_route_provider_metadata_for_ranked_candidate():
     result = asyncio.run(run())
     assert result.results[0].detour_minutes == 4
     assert result.results[0].route_fit_score == pytest.approx(0.2)
+    assert result.provider_calls == 4
+    assert result.ranking_profile == "along_route"
+
+
+def test_itinerary_window_rejects_a_stop_that_would_miss_the_next_commitment():
+    import asyncio
+
+    cafe = Place(
+        id="slow-cafe",
+        provider="static",
+        entity_type="restaurant",
+        name="Slow Cafe",
+        rating=4.7,
+        review_count=500,
+        categories=["restaurant"],
+        metadata={"expected_duration_minutes": 90},
+    )
+    request = RecommendationRequest(
+        entity_type="restaurant",
+        query="quick lunch",
+        context=TripContext(available_minutes=45),
+    )
+
+    async def run():
+        return await default_engine().recommend(
+            StaticPlaceProvider([cafe]),
+            request,
+            default_pack_loader().load("restaurants"),
+        )
+
+    result = asyncio.run(run())
+    assert result.results == []
+    assert result.filter_reasons["itinerary_window"] == 1

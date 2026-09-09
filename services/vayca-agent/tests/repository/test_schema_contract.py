@@ -38,6 +38,10 @@ def test_application_metadata_contains_required_tables_and_no_checkpoints() -> N
         "recommendation_candidates",
         "recommendation_features",
         "recommendation_events",
+        "places",
+        "place_external_identities",
+        "place_evidence",
+        "place_scores",
     }
     assert required <= set(Base.metadata.tables)
     assert not any(name.startswith("checkpoint") for name in Base.metadata.tables)
@@ -146,6 +150,33 @@ def test_recommendation_provenance_is_tenant_scoped_and_explainable() -> None:
         constraint.name == "fk_recommendation_events_request_tenant"
         for constraint in events.foreign_key_constraints
     )
+
+
+def test_recommendation_candidates_link_to_canonical_places() -> None:
+    candidates = Base.metadata.tables["recommendation_candidates"]
+    places = Base.metadata.tables["places"]
+    identities = Base.metadata.tables["place_external_identities"]
+    evidence = Base.metadata.tables["place_evidence"]
+    scores = Base.metadata.tables["place_scores"]
+    assert candidates.c.canonical_place_id.nullable is True
+    assert any(
+        constraint.name == "fk_recommendation_candidates_place_tenant"
+        for constraint in candidates.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_place_external_identity_place_tenant"
+        for constraint in identities.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_place_evidence_place_tenant"
+        for constraint in evidence.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_place_score_place_tenant"
+        for constraint in scores.foreign_key_constraints
+    )
+    assert places.c.normalized_name.nullable is False
+    assert scores.c.policy_version.nullable is False
 
 
 def test_database_url_normalization_accepts_standard_urls() -> None:

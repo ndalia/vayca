@@ -933,6 +933,9 @@ def create_runtime(
         itinerary_base_url=getattr(settings, "itinerary_base_url", None),
         recommendation_backend=getattr(settings, "recommendation_provider", "web"),
         recommendation_policy=getattr(settings, "recommendation_policy", "PROVEN_ONLY"),
+        recommendation_provider_call_budget=getattr(
+            settings, "recommendation_provider_call_budget", 25
+        ),
         recommendation_cache_ttl_seconds=getattr(settings, "recommendation_cache_ttl_seconds", 300),
         recommendation_cache_max_entries=getattr(settings, "recommendation_cache_max_entries", 256),
         **service_overrides,

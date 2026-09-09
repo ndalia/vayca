@@ -96,6 +96,31 @@ async def test_closed_places_and_weak_evidence_are_not_padded_into_safe_results(
     assert result.filter_reasons["closed_permanently"] == 1
 
 
+@pytest.mark.asyncio
+async def test_cross_provider_identity_is_not_returned_twice():
+    request = RecommendationRequest(
+        entity_type="restaurant",
+        query="dinner",
+        context=TripContext(destination="Seattle"),
+        limit=3,
+    )
+    first = place("Canonical Cafe", rating=4.6, reviews=900, provider_id="overture-1")
+    second = first.model_copy(
+        update={
+            "provider": "google_places",
+            "provider_id": "ChIJ-cafe",
+        }
+    )
+    result = await default_engine().recommend(
+        StaticPlaceProvider([first, second]),
+        request,
+        default_pack_loader().load("restaurants"),
+    )
+
+    assert [item.place.name for item in result.results] == ["Canonical Cafe"]
+    assert result.filter_reasons["duplicate_canonical"] == 1
+
+
 def test_place_resolver_exposes_ambiguous_matches_without_merging():
     incoming = place("Cafe Roma", rating=None, reviews=0, provider_id="incoming")
     first = place("Cafe Roma", rating=4.5, reviews=100, provider_id="first")

@@ -1,0 +1,25 @@
+[
+  {
+    "case_id": "lunch-on-route",
+    "query": "lunch along the way",
+    "location_intent": "ALONG_ROUTE",
+    "detour_preference": "MINIMIZE_DETOURS",
+    "available_minutes": 60,
+    "expected": {
+      "route_profile": "along_route",
+      "max_detour_minutes": 10,
+      "must_not_violate_time_window": true
+    }
+  },
+  {
+    "case_id": "short-gap-protects-commitment",
+    "query": "quick lunch before my reservation",
+    "location_intent": "WITHIN_ITINERARY_GAP",
+    "detour_preference": "UNKNOWN",
+    "available_minutes": 45,
+    "expected": {
+      "route_profile": "quick",
+      "must_not_violate_time_window": true
+    }
+  }
+]

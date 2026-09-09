@@ -97,6 +97,26 @@ class RecommendationPolicy(DomainModel):
     min_reviews_for_proven: int = Field(default=50, ge=0)
     allow_trusted: bool = True
     allow_discovery: bool = False
+    score_weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "base": 0.45,
+            "quality": 0.40,
+            "route": 0.10,
+            "itinerary": 0.05,
+        },
+        max_length=12,
+    )
+    intent_profiles: list[RecommendationWeightProfile] = Field(
+        default_factory=list, max_length=12
+    )
+
+
+class RecommendationWeightProfile(DomainModel):
+    """Versioned, inspectable weight override for a natural-language intent."""
+
+    id: str = Field(min_length=1, max_length=80)
+    terms: list[str] = Field(min_length=1, max_length=20)
+    weights: dict[str, float] = Field(min_length=1, max_length=12)
 
 
 class PlaceAssessment(DomainModel):
@@ -111,6 +131,9 @@ class PlaceAssessment(DomainModel):
     source_consensus_score: float = Field(ge=0, le=1)
     freshness_score: float = Field(ge=0, le=1)
     data_quality_score: float = Field(ge=0, le=1)
+    rating_percentile: float = Field(default=0.5, ge=0, le=1)
+    review_volume_percentile: float = Field(default=0.5, ge=0, le=1)
+    popularity_percentile: float = Field(default=0.5, ge=0, le=1)
     rejection_reasons: list[str] = Field(default_factory=list, max_length=20)
 
 
@@ -174,6 +197,7 @@ class RecommendationRequest(DomainModel):
     pack_id: str | None = Field(default=None, max_length=100)
     pack_version: int | None = Field(default=None, ge=1)
     policy: str = Field(default="PROVEN_ONLY", max_length=80)
+    provider_call_budget: int = Field(default=25, ge=1, le=100)
 
 
 class Place(DomainModel):
@@ -240,6 +264,21 @@ class RankedCandidate(DomainModel):
     route_fit_score: float | None = Field(default=None, ge=0, le=1)
     itinerary_fit_score: float | None = Field(default=None, ge=0, le=1)
     detour_minutes: float | None = Field(default=None, ge=0)
+    score_breakdown: RecommendationScore | None = None
+
+
+class RecommendationScore(DomainModel):
+    """Inspectable score components; only the final score is shown by default."""
+
+    global_quality: float = Field(ge=0, le=1)
+    quality_confidence: float = Field(ge=0, le=1)
+    context_relevance: float = Field(ge=0, le=1)
+    personalization: float = Field(default=0, ge=0, le=1)
+    social_affinity: float = Field(default=0, ge=0, le=1)
+    itinerary_fit: float = Field(ge=0, le=1)
+    route_fit: float = Field(ge=0, le=1)
+    detour_penalty: float = Field(default=0, ge=0, le=1)
+    final: float = Field(ge=0, le=1)
 
 
 class RecommendationCandidateEvaluation(DomainModel):
@@ -273,3 +312,9 @@ class RecommendationResult(DomainModel):
     requested_count: int = Field(default=0, ge=0)
     returned_count: int = Field(default=0, ge=0)
     tier_counts: dict[str, int] = Field(default_factory=dict)
+    policy_version: int = Field(default=1, ge=1)
+    feature_version: str = Field(default="features-v1", max_length=80)
+    ranking_profile: str = Field(default="default", max_length=80)
+    provider_calls: int = Field(default=0, ge=0)
+    provider_failures: int = Field(default=0, ge=0)
+    provider_latency_ms: int = Field(default=0, ge=0)

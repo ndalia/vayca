@@ -10,5 +10,38 @@
   "min_reviews_for_trusted": 10,
   "min_reviews_for_proven": 50,
   "allow_trusted": true,
-  "allow_discovery": false
+  "allow_discovery": false,
+  "score_weights": {
+    "base": 0.45,
+    "quality": 0.4,
+    "route": 0.1,
+    "itinerary": 0.05
+  },
+  "intent_profiles": [
+    {
+      "id": "best",
+      "terms": ["best", "absolute best", "amazing", "standout"],
+      "weights": {"base": 0.35, "quality": 0.55, "route": 0.05, "itinerary": 0.05}
+    },
+    {
+      "id": "nearby",
+      "terms": ["nearby", "near me", "close by", "close to"],
+      "weights": {"base": 0.38, "quality": 0.35, "route": 0.17, "itinerary": 0.1}
+    },
+    {
+      "id": "along_route",
+      "terms": ["along the way", "on the way", "between stops", "without going out of the way"],
+      "weights": {"base": 0.32, "quality": 0.35, "route": 0.23, "itinerary": 0.1}
+    },
+    {
+      "id": "quick",
+      "terms": ["quick", "fast", "45 minutes", "before my reservation"],
+      "weights": {"base": 0.3, "quality": 0.35, "route": 0.15, "itinerary": 0.2}
+    },
+    {
+      "id": "detour_worthy",
+      "terms": ["worth the detour", "worth going out of the way", "destination worthy"],
+      "weights": {"base": 0.3, "quality": 0.55, "route": 0.05, "itinerary": 0.1}
+    }
+  ]
 }

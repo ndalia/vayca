@@ -17,10 +17,10 @@ from vayca_agent.recommendation import (
     LocationIntent,
     Place,
     RecommendationCandidate,
-    RecommendationIntent,
     TripContext,
     default_engine,
     default_pack_loader,
+    parse_recommendation_query,
 )
 from vayca_agent.recommendation import (
     RecommendationRequest as PipelineRequest,
@@ -155,14 +155,16 @@ def rank_verified_options(
 
     pack = _recommendation_pack(query)
     entity_type = pack.manifest.entity_type
+    parsed_intent, parsed_constraints = parse_recommendation_query(
+        " ".join(part for part in (query, interests) if part)
+    )
     request = pipeline_request or PipelineRequest(
         request_id=request_id or uuid4(),
         user_id=user_id,
         entity_type=entity_type,
         query=query,
-        intent=RecommendationIntent(
-            raw_query=" ".join(part for part in (query, interests) if part)
-        ),
+        intent=parsed_intent,
+        constraints=parsed_constraints,
         context=TripContext(trip_id=trip_id, destination=destination),
         limit=min(len(options), 3) or 1,
         pack_id=pack.id,
@@ -394,19 +396,22 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
         )
     context = _trip_recommendation_context(view, query, received_at=received_at)
     context = context.model_copy(update={"trip_id": trip_id})
+    parsed_intent, parsed_constraints = parse_recommendation_query(
+        " ".join(part for part in (query, effective_interests) if part)
+    )
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,
         user_id=user_id,
         entity_type=pack.manifest.entity_type,
         query=query,
-        intent=RecommendationIntent(
-            raw_query=" ".join(part for part in (query, effective_interests) if part)
-        ),
+        intent=parsed_intent,
+        constraints=parsed_constraints,
         context=context,
         limit=3,
         pack_id=pack.id,
         pack_version=pack.version,
         policy=getattr(coordinator, "recommendation_policy", "PROVEN_ONLY"),
+        provider_call_budget=getattr(coordinator, "recommendation_provider_call_budget", 25),
     )
     store = getattr(coordinator, "recommendation_store", None)
     store_started = False
@@ -552,9 +557,15 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
                 "filtered_count": ranking.filtered_count,
                 "filter_reasons": ranking.filter_reasons,
                 "policy": ranking.policy,
+                "policy_version": ranking.policy_version,
+                "feature_version": ranking.feature_version,
+                "ranking_profile": ranking.ranking_profile,
                 "requested_count": ranking.requested_count,
                 "returned_count": ranking.returned_count,
                 "tier_counts": ranking.tier_counts,
+                "provider_calls": ranking.provider_calls,
+                "provider_failures": ranking.provider_failures,
+                "provider_latency_ms": ranking.provider_latency_ms,
                 "taste_evidence_count": len(taste_evidence),
                 **{
                     key: getattr(usage, key)
@@ -571,9 +582,19 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
             "pack_version": ranking.pack_version,
             "ranking_strategy": ranking.ranking_strategy,
             "ranking_version": ranking.ranking_version,
+            "policy": ranking.policy,
+            "policy_version": ranking.policy_version,
+            "feature_version": ranking.feature_version,
+            "ranking_profile": ranking.ranking_profile,
             "retrieved_count": ranking.retrieved_count,
             "filtered_count": ranking.filtered_count,
             "filter_reasons": ranking.filter_reasons,
+            "requested_count": ranking.requested_count,
+            "returned_count": ranking.returned_count,
+            "tier_counts": ranking.tier_counts,
+            "provider_calls": ranking.provider_calls,
+            "provider_failures": ranking.provider_failures,
+            "provider_latency_ms": ranking.provider_latency_ms,
         },
         "checked_at": datetime.now(UTC).isoformat(),
         "notice": "Ideas, not bookings. Reserve opens the venue's booking page; check availability "

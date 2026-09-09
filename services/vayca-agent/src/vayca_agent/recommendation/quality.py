@@ -73,7 +73,13 @@ def assess_place(
         else None
     )
     max_reviews = max([review_count, *(counts or [1])])
-    popularity = min(1.0, math.log1p(review_count) / math.log1p(max_reviews)) if max_reviews else 0
+    log_popularity = (
+        min(1.0, math.log1p(review_count) / math.log1p(max_reviews)) if max_reviews else 0
+    )
+    rating_percentile = _percentile(place.rating, ratings)
+    review_volume_percentile = _percentile(review_count, [*counts, review_count])
+    popularity_percentile = review_volume_percentile
+    popularity = (log_popularity + popularity_percentile) / 2
     review_confidence = 1 - math.exp(-review_count / prior_reviews) if review_count else 0
     existence = _bounded(metadata.get("existence_confidence"), 0.8)
     operational = 1.0 if status in {"OPERATIONAL", "OPEN"} else 0.75
@@ -120,6 +126,9 @@ def assess_place(
         source_consensus_score=consensus,
         freshness_score=freshness,
         data_quality_score=data_quality,
+        rating_percentile=rating_percentile,
+        review_volume_percentile=review_volume_percentile,
+        popularity_percentile=popularity_percentile,
         rejection_reasons=reasons,
     )
 
@@ -185,6 +194,12 @@ def _data_quality(place: Place) -> float:
         bool(place.name),
     )
     return sum(fields) / len(fields)
+
+
+def _percentile(value: float | int | None, values: Sequence[float | int]) -> float:
+    if value is None or not values:
+        return 0.5
+    return sum(item <= value for item in values) / len(values)
 
 
 __all__ = ["assess_place", "load_policy"]

@@ -89,6 +89,15 @@ class Settings(BaseSettings):
             "VAYCA_RECOMMENDATION_CACHE_MAX_ENTRIES", "RECOMMENDATION_CACHE_MAX_ENTRIES"
         ),
     )
+    recommendation_provider_call_budget: int = Field(
+        default=25,
+        ge=1,
+        le=100,
+        validation_alias=AliasChoices(
+            "RECOMMENDATION_PROVIDER_CALL_BUDGET",
+            "VAYCA_RECOMMENDATION_PROVIDER_CALL_BUDGET",
+        ),
+    )
     resend_webhook_secret: SecretStr | None = Field(default=None)
     resend_api_key: SecretStr | None = Field(default=None)
     resend_from_email: str | None = None

@@ -15,7 +15,7 @@ import httpx
 from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
-from .models import Place, ProviderEvidence, RecommendationRequest
+from .models import LocationIntent, Place, ProviderEvidence, RecommendationRequest
 from .route import PlaceRouteEstimate, RouteEstimate
 
 
@@ -68,9 +68,7 @@ class SearchProviderPlaceAdapter:
         self.provider = provider
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
-        query = request.query
-        if request.context.destination:
-            query = f"{query} in {request.context.destination}"
+        query = _provider_query(request)
         results = await self.provider.search(query, limit=limit)
         return [
             self._place(result, request.entity_type, index)
@@ -155,9 +153,7 @@ class GooglePlacesProvider:
         self._owns_client = client is None
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
-        query = request.query
-        if request.context.destination:
-            query = f"{query} in {request.context.destination}"
+        query = _provider_query(request)
         response = await self._client.post(
             f"{self._base_url}/places:searchText",
             headers={
@@ -366,6 +362,12 @@ class CachedPlaceProvider:
         self._put(self._details_cache, key, detailed, now)
         return detailed
 
+    async def evidence(self, place: Place) -> Sequence[ProviderEvidence]:
+        evidence = getattr(self.provider, "evidence", None)
+        if evidence is None:
+            return ()
+        return await evidence(place)
+
     async def aclose(self) -> None:
         close = getattr(self.provider, "aclose", None)
         if close is not None:
@@ -399,6 +401,24 @@ def _request_cache_key(request: RecommendationRequest, limit: int) -> str:
         "limit": limit,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+
+
+def _provider_query(request: RecommendationRequest) -> str:
+    query = request.query
+    context = request.context
+    if (
+        context.location_intent in {
+            LocationIntent.ALONG_ROUTE,
+            LocationIntent.BETWEEN_STOPS,
+            LocationIntent.WITHIN_ITINERARY_GAP,
+        }
+        and context.route_origin
+        and context.route_destination
+    ):
+        return f"{query} along the route from {context.route_origin} to {context.route_destination}"
+    if context.destination:
+        return f"{query} in {context.destination}"
+    return query
 
 
 def _text(value) -> str | None:

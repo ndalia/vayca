@@ -120,6 +120,24 @@ def preference_choices(coordinator, envelope, preference):
     ][:3]
 
 
+def recommendation_choices(options, token):
+    """Render verified ideas as tap targets; the tap still opens confirmation."""
+
+    if not token or not isinstance(options, list):
+        return None
+    choices = []
+    for index, option in enumerate(options[:3]):
+        if not isinstance(option, dict) or not option.get("title"):
+            continue
+        choices.append(
+            {
+                "id": f"vayca:recommendation:{token}:{index}",
+                "title": str(option["title"])[:20],
+            }
+        )
+    return choices or None
+
+
 class DraftPlan(BaseModel):
     title: str = Field(max_length=200)
     kind: Literal["dining", "activity", "hotel", "transit", "other"]
@@ -423,6 +441,61 @@ async def plan_reply(coordinator, envelope):
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
         from .runtime import _query_intent
+
+        if clicked.startswith("vayca:recommendation:"):
+            parts = clicked.split(":")
+            recent = metadata.get("recommendation_options")
+            if (
+                len(parts) != 4
+                or not isinstance(recent, dict)
+                or parts[2] != recent.get("selection_token")
+                or datetime.fromisoformat(recent["expires_at"]) <= datetime.now(UTC)
+            ):
+                return "That recommendation expired. Ask for fresh ideas first."
+            try:
+                index = int(parts[3])
+                option = recent.get("options", [])[index]
+                trip_id = UUID(recent["trip_id"])
+            except (IndexError, TypeError, ValueError):
+                return "That recommendation is no longer available. Ask for fresh ideas first."
+            trip = await owned_trip(repo, envelope.tenant_id, envelope.user_id, trip_id)
+            source_url = str(option.get("source_url") or "")
+            note = str(option.get("reason") or "")
+            if source_url:
+                note = f"{note} Source: {source_url}".strip()
+            plan = PlanInput(
+                title=str(option.get("title") or "Selected idea")[:200],
+                kind="dining" if option.get("kind") == "dining" else "activity",
+                status="idea",
+                location=str(option.get("location") or "")[:300],
+                timezone=getattr(trip, "timezone", None) or "UTC",
+                note=note[:1000],
+            )
+            pending = {
+                "id": str(uuid4()),
+                "trip_id": str(trip_id),
+                "item_id": None,
+                "revision": None,
+                "plan": plan.model_dump(mode="json"),
+                "source_message_id": str(envelope.envelope_id),
+                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            }
+            conversation.metadata_json = {
+                **metadata,
+                "recommendation_options": None,
+                "pending_plan": pending,
+                "plan_clarification": None,
+            }
+            return await queue_reply(
+                coordinator,
+                repo,
+                envelope,
+                proposal_text(pending),
+                choices=[
+                    {"id": f"vayca:plan:{pending['id']}:save", "title": "Save idea"},
+                    {"id": f"vayca:plan:{pending['id']}:discard", "title": "Discard"},
+                ],
+            )
 
         if clicked.startswith("vayca:plan:"):
             parts = clicked.split(":")
@@ -793,11 +866,13 @@ async def plan_reply(coordinator, envelope):
                 }
             if result is None:
                 return await queue_reply(coordinator, uow.repository, envelope, reply)
+            selection_token = str(uuid4())
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "plan_clarification": None,
                 "recommendation_options": {
                     "trip_id": str(trip_id),
+                    "selection_token": selection_token,
                     **result,
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
                 },
@@ -826,7 +901,13 @@ async def plan_reply(coordinator, envelope):
                     + result["notice"]
                     + "\nTell me which idea to add, or ask for your plan anytime."
                 )
-            return await queue_reply(coordinator, uow.repository, envelope, reply)
+            return await queue_reply(
+                coordinator,
+                uow.repository,
+                envelope,
+                reply,
+                choices=recommendation_choices(result["options"], selection_token),
+            )
     if intent == "view":
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(

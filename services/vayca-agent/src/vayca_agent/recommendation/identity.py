@@ -30,39 +30,41 @@ class PlaceResolver:
     def score(self, incoming: Place, candidate: Place) -> PlaceMatchScore:
         signals: list[str] = []
         weighted = 0.0
-        total = 0.0
-        if incoming.provider_id and incoming.provider_id == candidate.provider_id:
+        if (
+            incoming.provider == candidate.provider
+            and incoming.provider_id
+            and incoming.provider_id == candidate.provider_id
+        ):
             signals.append("provider_id")
-            weighted += 1.0
-            total += 1.0
+            return PlaceMatchScore(
+                candidate_id=candidate.id,
+                score=1.0,
+                matched_signals=signals,
+            )
         name = _similarity(incoming.name, candidate.name)
         if name:
             signals.append("name")
             weighted += name * 0.3
-            total += 0.3
         address = _similarity(incoming.address or "", candidate.address or "")
         if address:
             signals.append("address")
             weighted += address * 0.25
-            total += 0.25
         distance = _coordinate_similarity(incoming, candidate)
         if distance is not None:
             signals.append("coordinates")
             weighted += distance * 0.25
-            total += 0.25
         website = _domain(incoming.website) and _domain(incoming.website) == _domain(
             candidate.website
         )
         if website:
             signals.append("website")
             weighted += 0.15
-            total += 0.15
         phone = _digits(incoming.phone) and _digits(incoming.phone) == _digits(candidate.phone)
         if phone:
             signals.append("phone")
             weighted += 0.2
-            total += 0.2
-        score = min(1.0, weighted / total) if total else 0.0
+        # Keep missing signals as uncertainty; do not make two matching fields a perfect match.
+        score = min(1.0, weighted / 0.95)
         return PlaceMatchScore(
             candidate_id=candidate.id,
             score=score,

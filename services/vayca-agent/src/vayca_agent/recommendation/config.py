@@ -13,7 +13,13 @@ from pydantic import Field, field_validator
 from vayca_agent.domain.base import DomainModel
 
 DEFAULT_PACK_ROOT = Path(__file__).resolve().parents[1] / "recommendation_packs"
-DEFAULT_FILTERS = {"entity_type", "dietary_required", "price_max", "open_at"}
+DEFAULT_FILTERS = {
+    "entity_type",
+    "dietary_required",
+    "price_max",
+    "open_at",
+    "itinerary_window",
+}
 DEFAULT_FEATURES = {
     "semantic_match",
     "quality",

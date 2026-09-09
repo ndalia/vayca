@@ -6,9 +6,11 @@ import math
 import re
 from collections import Counter
 from collections.abc import Callable, Sequence
+from time import perf_counter
 from typing import Protocol
 
 from .config import LoadedRecommendationPack
+from .identity import PlaceResolver
 from .models import (
     FeatureContribution,
     FeatureValue,
@@ -20,6 +22,7 @@ from .models import (
     RecommendationCandidateEvaluation,
     RecommendationRequest,
     RecommendationResult,
+    RecommendationScore,
 )
 from .quality import assess_place, load_policy
 from .route import PlaceRouteEstimate, annotate_route_context, itinerary_fit_score, route_fit_score
@@ -117,6 +120,18 @@ def _filter_open_at(
     if open_at is None or state is not False:
         return FilterDecision(passed=True)
     return FilterDecision(passed=False, reason="open_at")
+
+
+def _filter_itinerary_window(
+    request: RecommendationRequest, candidate: RecommendationCandidate
+) -> FilterDecision:
+    available = request.context.available_minutes
+    duration = candidate.place.metadata.get("expected_duration_minutes")
+    if available is None or not isinstance(duration, (int, float)):
+        return FilterDecision(passed=True)
+    if duration <= available:
+        return FilterDecision(passed=True)
+    return FilterDecision(passed=False, reason="itinerary_window")
 
 
 def _semantic_match(request: RecommendationRequest, place: Place) -> FeatureValue:
@@ -315,6 +330,8 @@ class RecommendationEngine:
         reasons: Counter[str] = Counter()
         seen: set[tuple[str, str]] = set()
         assessments = {}
+        resolver = PlaceResolver()
+        canonical_representatives: list[Place] = []
         comparable_places = [candidate.place for candidate in candidates]
         for candidate in candidates:
             identity = (candidate.place.provider, candidate.place.provider_id or candidate.place.id)
@@ -332,6 +349,17 @@ class RecommendationEngine:
                 reasons[decision.reason or "filtered"] += 1
                 outcomes.append((candidate, False, decision.reason or "filtered"))
                 continue
+            duplicate_match = None
+            for representative in canonical_representatives:
+                match = resolver.score(candidate.place, representative)
+                if match.score >= 0.8:
+                    duplicate_match = match
+                    break
+            if duplicate_match is not None and not duplicate_match.ambiguous:
+                reasons["duplicate_canonical"] += 1
+                outcomes.append((candidate, False, "duplicate_canonical"))
+                continue
+            canonical_representatives.append(candidate.place)
             assessment = assess_place(candidate.place, comparable_places, policy=policy)
             assessments[identity] = assessment
             if not assessment.eligible:
@@ -349,6 +377,7 @@ class RecommendationEngine:
         if ranker is None:
             raise ValueError(f"unknown ranking strategy: {pack.ranking_strategy}")
         ranked = ranker.rank(request, kept, pack)
+        profile_id, weights = _score_weights(request, policy)
         adjusted = []
         for item in ranked:
             identity = (item.place.provider, item.place.provider_id or item.place.id)
@@ -356,10 +385,10 @@ class RecommendationEngine:
             route_score = route_fit_score(request, item.place)
             itinerary_score = itinerary_fit_score(request, item.place)
             score = (
-                item.score * 0.45
-                + assessment.global_quality_score * 0.40
-                + route_score * 0.10
-                + itinerary_score * 0.05
+                item.score * weights["base"]
+                + assessment.global_quality_score * weights["quality"]
+                + route_score * weights["route"]
+                + itinerary_score * weights["itinerary"]
             )
             contributions = [
                 *item.contributions,
@@ -367,9 +396,29 @@ class RecommendationEngine:
                     name="global_quality",
                     raw_value=assessment.global_quality_score,
                     normalized_value=assessment.global_quality_score,
-                    weight=0.40,
-                    contribution=assessment.global_quality_score * 0.40,
+                    weight=weights["quality"],
+                    contribution=assessment.global_quality_score * weights["quality"],
                     explanation=f"{assessment.tier.value.lower()} evidence",
+                ),
+                FeatureContribution(
+                    name="route_fit",
+                    raw_value=route_score,
+                    normalized_value=route_score,
+                    weight=weights["route"],
+                    contribution=route_score * weights["route"],
+                    explanation=(
+                        f"adds about {item.place.metadata['detour_minutes']:g} minutes"
+                        if isinstance(item.place.metadata.get("detour_minutes"), (int, float))
+                        else "route fit not measured"
+                    ),
+                ),
+                FeatureContribution(
+                    name="itinerary_fit",
+                    raw_value=itinerary_score,
+                    normalized_value=itinerary_score,
+                    weight=weights["itinerary"],
+                    contribution=itinerary_score * weights["itinerary"],
+                    explanation="fits the available itinerary window",
                 ),
             ]
             adjusted.append(
@@ -387,6 +436,15 @@ class RecommendationEngine:
                         "detour_minutes": item.place.metadata.get("detour_minutes")
                         if isinstance(item.place.metadata.get("detour_minutes"), (int, float))
                         else None,
+                        "score_breakdown": RecommendationScore(
+                            global_quality=assessment.global_quality_score,
+                            quality_confidence=assessment.recommendation_confidence,
+                            context_relevance=item.score,
+                            itinerary_fit=itinerary_score,
+                            route_fit=route_score,
+                            detour_penalty=max(0.0, 1 - route_score),
+                            final=score,
+                        ),
                     }
                 )
             )
@@ -435,6 +493,8 @@ class RecommendationEngine:
             requested_count=request.limit,
             returned_count=len(ranked),
             tier_counts=dict(tier_counts),
+            policy_version=policy.version,
+            ranking_profile=profile_id,
         )
 
     async def recommend(
@@ -445,20 +505,39 @@ class RecommendationEngine:
         *,
         routing_provider=None,
     ) -> RecommendationResult:
+        started = perf_counter()
         raw = await provider.search(request, limit=min(100, max(request.limit * 10, 20)))
+        provider_calls = 1
+        provider_failures = 0
         if routing_provider is not None:
-            raw = await _route_annotated_places(raw, request, routing_provider)
+            raw, route_calls, route_failures = await _route_annotated_places(
+                raw,
+                request,
+                routing_provider,
+                max_provider_calls=request.provider_call_budget - provider_calls,
+            )
+            provider_calls += route_calls
+            provider_failures += route_failures
         candidates = [
             RecommendationCandidate(place=place, retrieval_position=index)
             for index, place in enumerate(raw, 1)
         ]
-        return self.rank(request, candidates, pack)
+        result = self.rank(request, candidates, pack)
+        return result.model_copy(
+            update={
+                "provider_calls": provider_calls,
+                "provider_failures": provider_failures,
+                "provider_latency_ms": round((perf_counter() - started) * 1000),
+            }
+        )
 
 
-async def _route_annotated_places(places, request: RecommendationRequest, routing_provider):
+async def _route_annotated_places(
+    places, request: RecommendationRequest, routing_provider, *, max_provider_calls: int
+):
     context = request.context
     if not context.route_origin or not context.route_destination:
-        return places
+        return places, 0, 0
     route_intents = {
         LocationIntent.ALONG_ROUTE,
         LocationIntent.BETWEEN_STOPS,
@@ -469,8 +548,12 @@ async def _route_annotated_places(places, request: RecommendationRequest, routin
         context.location_intent not in route_intents
         and context.detour_preference.value == "UNKNOWN"
     ):
-        return places
+        return places, 0, 0
+    if max_provider_calls < 1:
+        return places, 0, 0
     travel_mode = context.travel_mode or "walking"
+    provider_calls = 1
+    provider_failures = 0
     try:
         baseline = await routing_provider.route(
             context.route_origin,
@@ -478,10 +561,12 @@ async def _route_annotated_places(places, request: RecommendationRequest, routin
             travel_mode=travel_mode,
         )
     except Exception:
-        return places
+        return places, provider_calls, 1
     estimates: list[PlaceRouteEstimate] = []
     # ponytail: cap map calls to the first 20 candidates; add batching only when quotas require it.
-    for place in places[:20]:
+    route_budget = min(20, max_provider_calls - 1)
+    for place in places[: route_budget // 2]:
+        provider_calls += 2
         try:
             estimate = await routing_provider.route_via(
                 context.route_origin,
@@ -490,6 +575,7 @@ async def _route_annotated_places(places, request: RecommendationRequest, routin
                 travel_mode=travel_mode,
             )
         except Exception:
+            provider_failures += 1
             continue
         if estimate.with_place_minutes is not None:
             detour = max(0.0, estimate.with_place_minutes - baseline.duration_minutes)
@@ -507,7 +593,43 @@ async def _route_annotated_places(places, request: RecommendationRequest, routin
                 }
             )
         estimates.append(estimate)
-    return annotate_route_context(places, estimates)
+    return annotate_route_context(places, estimates), provider_calls, provider_failures
+
+
+def _score_weights(request: RecommendationRequest, policy):
+    base = {
+        "base": 0.45,
+        "quality": 0.40,
+        "route": 0.10,
+        "itinerary": 0.05,
+        **policy.score_weights,
+    }
+    profile_id = "default"
+    query = request.query.casefold()
+    profiles = sorted(
+        policy.intent_profiles,
+        key=lambda profile: max((len(term) for term in profile.terms), default=0),
+        reverse=True,
+    )
+    for profile in profiles:
+        if any(term.casefold() in query for term in profile.terms):
+            profile_id = profile.id
+            base.update(profile.weights)
+            break
+    if request.context.location_intent in {
+        LocationIntent.ALONG_ROUTE,
+        LocationIntent.BETWEEN_STOPS,
+        LocationIntent.WITHIN_ITINERARY_GAP,
+    } and profile_id == "default":
+        route_profile = next(
+            (profile for profile in profiles if profile.id == "along_route"), None
+        )
+        if route_profile is not None:
+            profile_id = route_profile.id
+            base.update(route_profile.weights)
+    keys = ("base", "quality", "route", "itinerary")
+    total = sum(max(0.0, float(base.get(key, 0))) for key in keys) or 1.0
+    return profile_id, {key: max(0.0, float(base.get(key, 0))) / total for key in keys}
 
 
 def default_engine() -> RecommendationEngine:
@@ -517,6 +639,7 @@ def default_engine() -> RecommendationEngine:
         "dietary_required": _filter_dietary,
         "price_max": _filter_price,
         "open_at": _filter_open_at,
+        "itinerary_window": _filter_itinerary_window,
     }.items():
         filters.register(name, filter_component)
     features = ComponentRegistry()

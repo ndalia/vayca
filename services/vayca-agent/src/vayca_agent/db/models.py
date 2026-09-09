@@ -1178,6 +1178,12 @@ class RecommendationCandidateRecord(UUIDMixin, TenantMixin, Base):
             ondelete="CASCADE",
             name="fk_recommendation_candidates_request_tenant",
         ),
+        ForeignKeyConstraint(
+            ["tenant_id", "canonical_place_id"],
+            ["places.tenant_id", "places.id"],
+            ondelete="SET NULL",
+            name="fk_recommendation_candidates_place_tenant",
+        ),
         Index(
             "ix_recommendation_candidates_request_position",
             "tenant_id",
@@ -1187,6 +1193,7 @@ class RecommendationCandidateRecord(UUIDMixin, TenantMixin, Base):
     )
 
     recommendation_request_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    canonical_place_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     provider: Mapped[str] = mapped_column(String(100), nullable=False)
     provider_id: Mapped[str | None] = mapped_column(String(500), nullable=True)
     entity_type: Mapped[str] = mapped_column(String(80), nullable=False)

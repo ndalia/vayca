@@ -9,6 +9,7 @@ from .config import (
 )
 from .engine import ComponentRegistry, RecommendationEngine, default_engine
 from .identity import PlaceMatchCandidate, PlaceMatchScore, PlaceResolver, normalize_name
+from .intent import parse_recommendation_query
 from .models import (
     DetourPreference,
     EvidenceFreshness,
@@ -25,7 +26,9 @@ from .models import (
     RecommendationPolicy,
     RecommendationRequest,
     RecommendationResult,
+    RecommendationScore,
     RecommendationTier,
+    RecommendationWeightProfile,
     TripContext,
 )
 from .providers import (
@@ -84,7 +87,9 @@ __all__ = [
     "RecommendationPolicy",
     "RecommendationRequest",
     "RecommendationResult",
+    "RecommendationScore",
     "RecommendationTier",
+    "RecommendationWeightProfile",
     "RouteEstimate",
     "RoutingProvider",
     "SearchProviderPlaceAdapter",
@@ -98,6 +103,7 @@ __all__ = [
     "load_policy",
     "next_question",
     "normalize_name",
+    "parse_recommendation_query",
     "route_fit_score",
     "validate_default_packs",
 ]

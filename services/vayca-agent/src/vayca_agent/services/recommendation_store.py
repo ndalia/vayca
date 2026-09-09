@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -11,11 +12,16 @@ from sqlalchemy import select
 
 from vayca_agent.db.models import (
     AgentRun,
+    PlaceEvidenceRecord,
+    PlaceExternalIdentity,
+    PlaceRecord,
+    PlaceScoreRecord,
     RecommendationCandidateRecord,
     RecommendationEventRecord,
     RecommendationFeatureRecord,
     RecommendationRequestRecord,
 )
+from vayca_agent.recommendation.identity import normalize_name
 from vayca_agent.recommendation.models import RecommendationRequest, RecommendationResult
 
 
@@ -65,7 +71,11 @@ class RecommendationStore:
                     status="running",
                     context_snapshot=request.context.model_dump(mode="json"),
                     taste_evidence_keys=list(taste_evidence_keys)[:20],
-                    data_provenance={"source": "recommendation_pipeline"},
+                    data_provenance={
+                        "source": "recommendation_pipeline",
+                        "policy": request.policy,
+                        "provider_call_budget": request.provider_call_budget,
+                    },
                 )
             )
             await uow.session.flush()
@@ -105,13 +115,33 @@ class RecommendationStore:
             row.retrieved_count = result.retrieved_count
             row.filtered_count = result.filtered_count
             row.filter_reasons = dict(result.filter_reasons)
+            row.data_provenance = {
+                **(row.data_provenance or {}),
+                "policy": result.policy,
+                "policy_version": result.policy_version,
+                "feature_version": result.feature_version,
+                "ranking_profile": result.ranking_profile,
+                "provider_calls": result.provider_calls,
+                "provider_failures": result.provider_failures,
+                "provider_latency_ms": result.provider_latency_ms,
+            }
             for evaluation in result.candidate_evaluations:
+                canonical_place_id = await _upsert_canonical_place(
+                    uow.session,
+                    tenant_id,
+                    evaluation.place,
+                    evaluation.assessment,
+                    policy_id=result.policy,
+                    policy_version=result.policy_version,
+                    feature_version=result.feature_version,
+                )
                 candidate = RecommendationCandidateRecord(
                     tenant_id=tenant_id,
                     recommendation_request_id=request.request_id,
                     provider=evaluation.place.provider,
                     provider_id=evaluation.place.provider_id,
                     entity_type=evaluation.place.entity_type,
+                    canonical_place_id=canonical_place_id,
                     retrieval_position=evaluation.retrieval_position,
                     passed_filters=evaluation.passed_filters,
                     filter_reason=evaluation.filter_reason,
@@ -151,6 +181,9 @@ class RecommendationStore:
                         "retrieved_count": result.retrieved_count,
                         "filtered_count": result.filtered_count,
                         "ranked_count": len(result.results),
+                        "provider_calls": result.provider_calls,
+                        "provider_failures": result.provider_failures,
+                        "provider_latency_ms": result.provider_latency_ms,
                     },
                     data_provenance={"source": "recommendation_pipeline"},
                 )
@@ -250,6 +283,139 @@ class RecommendationStore:
 
 def _decimal(value: float | None) -> Decimal | None:
     return Decimal(str(value)) if value is not None else None
+
+
+async def _upsert_canonical_place(
+    session,
+    tenant_id: UUID,
+    place,
+    assessment,
+    *,
+    policy_id: str,
+    policy_version: int,
+    feature_version: str,
+) -> UUID:
+    """Persist a tenant-scoped identity plus derived score, never raw Google payloads."""
+
+    identity = None
+    if place.provider_id:
+        identity = await session.scalar(
+            select(PlaceExternalIdentity).where(
+                PlaceExternalIdentity.tenant_id == tenant_id,
+                PlaceExternalIdentity.provider == place.provider,
+                PlaceExternalIdentity.provider_place_id == place.provider_id,
+            )
+        )
+    if identity is not None:
+        canonical = await session.scalar(
+            select(PlaceRecord).where(
+                PlaceRecord.tenant_id == tenant_id,
+                PlaceRecord.id == identity.place_id,
+            )
+        )
+        if canonical is None:
+            raise ValueError("place identity points to a missing canonical place")
+        identity.last_seen_at = datetime.now(UTC)
+    else:
+        normalized = normalize_name(place.name)
+        primary_category = (place.categories[0] if place.categories else place.entity_type)[:100]
+        canonical = await session.scalar(
+            select(PlaceRecord)
+            .where(
+                PlaceRecord.tenant_id == tenant_id,
+                PlaceRecord.normalized_name == normalized,
+                PlaceRecord.primary_category == primary_category,
+            )
+            .limit(1)
+        )
+        if canonical is None:
+            google_restricted = place.provider == "google_places"
+            canonical = PlaceRecord(
+                tenant_id=tenant_id,
+                canonical_name=place.name,
+                normalized_name=normalized,
+                latitude=None if google_restricted else place.latitude,
+                longitude=None if google_restricted else place.longitude,
+                address=None if google_restricted else place.address,
+                primary_category=primary_category,
+                category_hierarchy=list(place.categories[:10]),
+                alternate_categories=list(place.categories[1:10]),
+                website=None if google_restricted else place.website,
+                phone=None if google_restricted else place.phone,
+                operating_status=str(
+                    place.metadata.get("business_status") or "UNKNOWN"
+                )[:64],
+                last_verified_at=datetime.now(UTC),
+            )
+            session.add(canonical)
+            await session.flush()
+        if place.provider_id:
+            session.add(
+                PlaceExternalIdentity(
+                    tenant_id=tenant_id,
+                    place_id=canonical.id,
+                    provider=place.provider,
+                    provider_place_id=place.provider_id,
+                    match_confidence=Decimal("1.0"),
+                    metadata_json={
+                        "retention": "identifier_only"
+                        if place.provider == "google_places"
+                        else "provider_normalized"
+                    },
+                )
+            )
+            await session.flush()
+    if assessment is not None:
+        now = datetime.now(UTC)
+        session.add(
+            PlaceEvidenceRecord(
+                tenant_id=tenant_id,
+                place_id=canonical.id,
+                source_type="vayca_derived",
+                source_name="recommendation_engine",
+                signal_type="GLOBAL_QUALITY",
+                value_json={
+                    "quality": assessment.global_quality_score,
+                    "confidence": assessment.recommendation_confidence,
+                },
+                normalized_value=Decimal(str(assessment.global_quality_score)),
+                observed_at=now,
+                expires_at=now + timedelta(hours=24),
+                reliability_weight=Decimal("1.0"),
+                metadata_json={"policy": policy_id, "policy_version": policy_version},
+            )
+        )
+        score = await session.scalar(
+            select(PlaceScoreRecord).where(
+                PlaceScoreRecord.tenant_id == tenant_id,
+                PlaceScoreRecord.place_id == canonical.id,
+                PlaceScoreRecord.policy_id == policy_id,
+                PlaceScoreRecord.policy_version == policy_version,
+            )
+        )
+        values = {
+            "feature_version": feature_version,
+            "tier": assessment.tier.value,
+            "global_quality_score": Decimal(str(assessment.global_quality_score)),
+            "recommendation_confidence": Decimal(str(assessment.recommendation_confidence)),
+            "score_components": assessment.model_dump(mode="json"),
+            "calculated_at": now,
+        }
+        if score is None:
+            session.add(
+                PlaceScoreRecord(
+                    tenant_id=tenant_id,
+                    place_id=canonical.id,
+                    policy_id=policy_id,
+                    policy_version=policy_version,
+                    **values,
+                )
+            )
+        else:
+            for key, value in values.items():
+                setattr(score, key, value)
+        await session.flush()
+    return canonical.id
 
 
 def _place_snapshot(place) -> dict[str, Any]:
