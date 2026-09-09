@@ -30,6 +30,96 @@ _DIETARY = {
     "kosher": "kosher",
 }
 
+_BROAD_SIGHTSEEING_CUES = (
+    "things to do",
+    "sightseeing",
+    "what should",
+    "what can",
+    "what's there to do",
+    "what is there to do",
+    "what's worth",
+    "whats worth",
+    "must see",
+    "must-see",
+    "must do",
+    "must-do",
+    "attractions",
+    "top attractions",
+    "main attractions",
+    "top things",
+    "famous",
+    "iconic",
+    "classic",
+    "best of",
+    "highlights",
+    "sights",
+    "landmarks",
+    "places to visit",
+    "first time",
+    "bucket list",
+    "recommend",
+    "recommendations",
+    "recs",
+    "ideas",
+    "inspiration",
+    "itinerary",
+    "plan my trip",
+    "plan a trip",
+    "plan something",
+    "something fun",
+    "somewhere fun",
+)
+_SPECIFIC_ACTIVITY_CUES = (
+    "restaurant",
+    "dinner",
+    "lunch",
+    "breakfast",
+    "eat",
+    "dine",
+    "food",
+    "cafe",
+    "bar",
+    "shopping",
+    "shop",
+    "nightlife",
+    "club",
+    "museum",
+    "gallery",
+    "theater",
+    "theatre",
+    "concert",
+    "hike",
+    "hiking",
+    "beach",
+    "park",
+    "spa",
+)
+_LOGISTICS_CUES = (
+    "flight",
+    "airport",
+    "transfer",
+    "transit",
+    "hub",
+    "car rental",
+    "hotel",
+    "weather",
+    "forecast",
+    "status",
+    "delay",
+    "route",
+)
+
+
+def is_broad_sightseeing_request(query: str) -> bool:
+    """Identify broad sightseeing asks that need a destination starter set."""
+
+    lowered = " ".join(query.casefold().replace("’", "'").split())
+    def present(cue: str) -> bool:
+        return bool(re.search(rf"(?<!\w){re.escape(cue)}(?!\w)", lowered))
+    if any(present(cue) for cue in (*_SPECIFIC_ACTIVITY_CUES, *_LOGISTICS_CUES)):
+        return False
+    return any(present(cue) for cue in _BROAD_SIGHTSEEING_CUES)
+
 
 def parse_recommendation_query(
     query: str,
@@ -77,4 +167,4 @@ def parse_recommendation_query(
     return intent, constraints
 
 
-__all__ = ["parse_recommendation_query"]
+__all__ = ["is_broad_sightseeing_request", "parse_recommendation_query"]

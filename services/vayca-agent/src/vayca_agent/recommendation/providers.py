@@ -16,6 +16,7 @@ from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
 from .freshness import evidence_expires_at
+from .intent import is_broad_sightseeing_request
 from .models import LocationIntent, Place, ProviderEvidence, RecommendationRequest
 from .route import PlaceRouteEstimate, RouteEstimate
 
@@ -677,6 +678,8 @@ def _request_cache_key(request: RecommendationRequest, limit: int) -> str:
 
 def _provider_query(request: RecommendationRequest) -> str:
     query = request.query
+    if request.entity_type in {"activity", "any"} and is_broad_sightseeing_request(query):
+        query = "top famous must-see landmarks and cultural attractions"
     context = request.context
     if (
         context.location_intent

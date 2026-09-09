@@ -254,6 +254,33 @@ async def test_google_places_provider_uses_field_mask_and_normalizes_results():
 
 
 @pytest.mark.asyncio
+async def test_google_places_broad_sightseeing_query_targets_landmarks():
+    requests = []
+
+    def handler(request):
+        requests.append(request)
+        return httpx.Response(200, json={"places": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GooglePlacesProvider(
+            "google-key", client=client, base_url="https://places.test/v1"
+        )
+        await provider.search(
+            RecommendationRequest(
+                entity_type="any",
+                query="What are the famous things to do in Paris?",
+                context=TripContext(destination="Paris"),
+            ),
+            limit=8,
+        )
+
+    assert json.loads(requests[0].content) == {
+        "textQuery": "top famous must-see landmarks and cultural attractions in Paris",
+        "pageSize": 8,
+    }
+
+
+@pytest.mark.asyncio
 async def test_google_routes_provider_normalizes_duration_and_distance():
     requests = []
 
@@ -377,3 +404,46 @@ async def test_place_cache_reuses_results_without_keying_on_identity():
     now[0] = 111
     await cached.search(second, limit=3)
     assert provider.calls == 2
+
+
+@pytest.mark.asyncio
+async def test_broad_sightseeing_filters_generic_transport_places():
+    evidence = {"business_status": "OPERATIONAL", "existence_confidence": 0.95}
+    result = await default_engine().recommend(
+        StaticPlaceProvider(
+            [
+                Place(
+                    id="hub",
+                    provider="google_places",
+                    provider_id="hub",
+                    entity_type="activity",
+                    name="Paris Travel Hub",
+                    categories=["travel_agency"],
+                    rating=4.8,
+                    review_count=1000,
+                    metadata=evidence,
+                ),
+                Place(
+                    id="eiffel",
+                    provider="google_places",
+                    provider_id="eiffel",
+                    entity_type="activity",
+                    name="Eiffel Tower",
+                    categories=["tourist_attraction", "point_of_interest"],
+                    rating=4.7,
+                    review_count=100000,
+                    metadata=evidence,
+                ),
+            ]
+        ),
+        RecommendationRequest(
+            entity_type="any",
+            query="What are the famous things to do in Paris?",
+            context=TripContext(destination="Paris"),
+            limit=8,
+        ),
+        default_pack_loader().load("general"),
+    )
+
+    assert [item.place.name for item in result.results] == ["Eiffel Tower"]
+    assert result.filter_reasons == {"generic_transport": 1}

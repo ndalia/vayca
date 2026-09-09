@@ -11,6 +11,7 @@ from typing import Protocol
 
 from .config import LoadedRecommendationPack
 from .identity import PlaceResolver
+from .intent import is_broad_sightseeing_request
 from .models import (
     DetourPreference,
     FeatureContribution,
@@ -87,6 +88,28 @@ def _tokens(value: str) -> set[str]:
 def _filter_entity_type(
     request: RecommendationRequest, candidate: RecommendationCandidate
 ) -> FilterDecision:
+    if request.entity_type in {"activity", "any"} and is_broad_sightseeing_request(request.query):
+        generic_types = {
+            "airport",
+            "airport_terminal",
+            "bus_station",
+            "car_rental",
+            "travel_agency",
+            "train_station",
+            "transit_station",
+        }
+        place_text = " ".join(
+            (candidate.place.name, *candidate.place.categories)
+        ).casefold()
+        has_generic_category = generic_types.intersection(
+            value.casefold() for value in candidate.place.categories
+        )
+        has_generic_name = re.search(
+            r"\b(?:pub crawl|bar crawl|airport transfer|shuttle service|travel hub)\b",
+            place_text,
+        )
+        if has_generic_category or has_generic_name:
+            return FilterDecision(passed=False, reason="generic_transport")
     if request.entity_type in {"any", candidate.place.entity_type}:
         return FilterDecision(passed=True)
     return FilterDecision(passed=False, reason="entity_type")

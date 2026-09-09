@@ -10,7 +10,7 @@ from .config import (
 from .engine import ComponentRegistry, RecommendationEngine, default_engine
 from .freshness import evidence_expires_at, load_freshness_policies
 from .identity import PlaceMatchCandidate, PlaceMatchScore, PlaceResolver, normalize_name
-from .intent import parse_recommendation_query
+from .intent import is_broad_sightseeing_request, parse_recommendation_query
 from .models import (
     DetourPreference,
     EvidenceFreshness,
@@ -130,6 +130,7 @@ __all__ = [
     "itinerary_fit_score",
     "load_policy",
     "load_freshness_policies",
+    "is_broad_sightseeing_request",
     "next_question",
     "normalize_name",
     "parse_recommendation_query",

@@ -11,6 +11,8 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from vayca_agent.recommendation import is_broad_sightseeing_request
+
 from .outbox import queue_reply
 from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
 from .trip_creation import (
@@ -262,7 +264,9 @@ def plan_intent(text):
         r"(?:i|we) (?:do|visit|see)|anything fun|ideas for|where (?:can|should|could) "
         r"(?:i|we) (?:eat|dine)|find (?:me |us )?(?:a |some )?restaurants?|"
         r"(?:book|reserve) (?:me |us )?(?:a )?table|"
-        r"(?:what|which|any|find|recommend\w*).{0,40}restaurants?)\b",
+        r"(?:what|which|any|find|recommend\w*).{0,40}restaurants?|"
+        r"(?:top|main|famous|iconic|best|must[- ]see)\s+(?:things|attractions?|"
+        r"sights?|landmarks?)|(?:full|whole|complete)\s+itinerary\s+(?:for|in)\b)\b",
         text,
     ):
         return "recommend"
@@ -815,7 +819,7 @@ async def plan_reply(coordinator, envelope):
         from .recommendations import recommend
 
         interests = metadata.get("trip_interests", {}).get(str(trip_id), {}).get("text", "")
-        if not interests:
+        if not interests and not is_broad_sightseeing_request(text):
             async with coordinator._unit_of_work() as uow:
                 conversation = await uow.repository.find_conversation_by_thread(
                     envelope.tenant_id,
@@ -977,7 +981,8 @@ async def plan_reply(coordinator, envelope):
                 if editor_available
                 else recommendation_choices(result["options"], selection_token)
             )
-            lines = [f"*Ideas for {view['trip']['name']}*"]
+            heading = "Starter itinerary" if is_broad_sightseeing_request(text) else "Ideas"
+            lines = [f"*{heading} for {view['trip']['name']}*"]
             for index, option in enumerate(result["options"], 1):
                 prefix = "•" if choices else f"{index}."
                 title = option["title"][:80]

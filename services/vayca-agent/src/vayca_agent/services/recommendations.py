@@ -23,6 +23,7 @@ from vayca_agent.recommendation import (
     TripExecutionContext,
     default_engine,
     default_pack_loader,
+    is_broad_sightseeing_request,
     parse_recommendation_query,
 )
 from vayca_agent.recommendation import (
@@ -58,7 +59,7 @@ class Option(BaseModel):
 
 
 class Options(BaseModel):
-    options: list[Option] = Field(max_length=3)
+    options: list[Option] = Field(max_length=8)
 
 
 def public_source(url):
@@ -533,6 +534,7 @@ async def recommend(
         if backend == "web" and mode == RecommendationMode.SAFE
         else mode
     )
+    requested_limit = 8 if is_broad_sightseeing_request(query) else 3
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,
         user_id=user_id,
@@ -541,7 +543,7 @@ async def recommend(
         intent=parsed_intent,
         constraints=parsed_constraints,
         context=context,
-        limit=3,
+        limit=requested_limit,
         pack_id=pack.id,
         pack_version=pack.version,
         policy=getattr(coordinator, "recommendation_policy", "PROVEN_ONLY"),
@@ -616,7 +618,7 @@ async def recommend(
                     response_schema=Options,
                     tool_definitions=[{"type": "web_search"}],
                     tool_choice="required",
-                    max_output_tokens=1500,
+                    max_output_tokens=2600 if requested_limit > 3 else 1500,
                     metadata={
                         "max_tool_calls": 1,
                         "include": ["web_search_call.action.sources"],

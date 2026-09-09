@@ -65,7 +65,8 @@ On-demand recommendations use the configured `RECOMMENDATION_MODEL` (default `gp
 with the existing OpenAI key and [Responses web search](https://developers.openai.com/api/docs/guides/tools-web-search).
 This incurs model usage plus web-search charges. There is at most one tool call per request and
 five attempts per user per hour; failures count toward that limit. Output is bounded to three
-options and 1,000 tokens. Only the request, destination, trip dates and busy windows are supplied,
+focused options or up to eight options for a broad sightseeing request (1,500/2,600 output-token
+ceilings respectively). Only the request, destination, trip dates and busy windows are supplied,
 not phone numbers, booking codes, raw photos or the full conversation.
 
 An option must cite a URL present in the returned search metadata. Attribution `utm_` parameters

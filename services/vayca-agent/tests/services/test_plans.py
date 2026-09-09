@@ -19,6 +19,7 @@ def test_conversational_plan_routes_and_private_button():
         "What are our plans?",
         "What's next?",
         "What am I doing tomorrow?",
+        "What is my itinerary?",
     ):
         assert plan_intent(query) == "view", query
     for query in (
@@ -32,6 +33,8 @@ def test_conversational_plan_routes_and_private_button():
         "Can you find something fun near the hotel?",
         "What's worth checking out?",
         "Any good spots for dinner?",
+        "What are the main famous attractions in Paris?",
+        "Give me a whole itinerary for Paris",
     ):
         assert plan_intent(query) == "recommend", query
     for query in ("Move it back an hour", "Cancel lunch", "Add the second option"):
