@@ -4,7 +4,7 @@ from alembic import op
 from sqlalchemy import Column, inspect
 from sqlalchemy.dialects.postgresql import UUID
 
-revision = "0018_recommendation_canonical_place"
+revision = "0018_recommendation_place"
 down_revision = "0017_places_intelligence"
 branch_labels = None
 depends_on = None
