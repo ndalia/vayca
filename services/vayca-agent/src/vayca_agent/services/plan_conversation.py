@@ -122,6 +122,29 @@ def preference_choices(coordinator, envelope, preference):
     ][:3]
 
 
+def _looks_like_recommendation_request(text):
+    """Catch conversational recommendation asks without an external classifier."""
+
+    # Do not steal explicit plan edits or preference answers from their existing routes.
+    if re.search(r"\b(?:add|move|change|reschedule|shift|push|cancel|remove|swap)\b", text):
+        return False
+    return bool(
+        re.search(
+            r"\b(?:what|where|which|anything|anywhere|any)\b.{0,60}"
+            r"\b(?:worth|good|nice|fun|interesting|check(?:ing)? out|try|explore|eat|dine|"
+            r"visit)\b"
+            r"|\b(?:can|could|would)\s+(?:you|we)\b.{0,60}"
+            r"\b(?:find|help|figure out|decide|choose|pick)\b"
+            r"|\b(?:give|show|find|send|share|offer|pull up|i could use|i need)\b.{0,60}"
+            r"\b(?:ideas?|options?|picks?|spots?|places?|somewhere|someplace|inspiration|"
+            r"restaurants?|activities?|things?)\b"
+            r"|\b(?:do you know|have you got)\b.{0,60}"
+            r"\b(?:somewhere|someplace|a place|a spot|anything)\b",
+            text,
+        )
+    )
+
+
 def recommendation_choices(options, token):
     """Render verified ideas as tap targets; the tap still opens confirmation."""
 
@@ -242,6 +265,8 @@ def plan_intent(text):
         r"(?:what|which|any|find|recommend\w*).{0,40}restaurants?)\b",
         text,
     ):
+        return "recommend"
+    if _looks_like_recommendation_request(text):
         return "recommend"
     if re.search(r"\b(?:add|move|change|reschedule|shift|push|cancel|remove|swap)\b", text):
         return "edit"

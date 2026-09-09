@@ -28,6 +28,10 @@ def test_conversational_plan_routes_and_private_button():
         "Where should we eat in Seattle?",
         "Find me a restaurant",
         "Book a table for two",
+        "Could you give me a few ideas for Paris?",
+        "Can you find something fun near the hotel?",
+        "What's worth checking out?",
+        "Any good spots for dinner?",
     ):
         assert plan_intent(query) == "recommend", query
     for query in ("Move it back an hour", "Cancel lunch", "Add the second option"):
