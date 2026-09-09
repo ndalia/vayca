@@ -11,19 +11,23 @@ depends_on = None
 
 
 def upgrade():
-    op.create_table(
-        "worker_heartbeats",
-        sa.Column(
-            "tenant_id",
-            UUID(as_uuid=True),
-            sa.ForeignKey("tenants.id", ondelete="CASCADE"),
-            primary_key=True,
-        ),
-        sa.Column("role", sa.String(16), primary_key=True),
-        sa.Column("completed_at", sa.DateTime(timezone=True), nullable=False),
-        sa.CheckConstraint("role IN ('inbox','delivery','monitor')"),
-    )
+    bind = op.get_bind()
+    if not sa.inspect(bind).has_table("worker_heartbeats"):
+        op.create_table(
+            "worker_heartbeats",
+            sa.Column(
+                "tenant_id",
+                UUID(as_uuid=True),
+                sa.ForeignKey("tenants.id", ondelete="CASCADE"),
+                primary_key=True,
+            ),
+            sa.Column("role", sa.String(16), primary_key=True),
+            sa.Column("completed_at", sa.DateTime(timezone=True), nullable=False),
+            sa.CheckConstraint("role IN ('inbox','delivery','monitor')"),
+        )
 
 
 def downgrade():
-    op.drop_table("worker_heartbeats")
+    bind = op.get_bind()
+    if sa.inspect(bind).has_table("worker_heartbeats"):
+        op.drop_table("worker_heartbeats")

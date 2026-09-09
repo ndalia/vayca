@@ -605,7 +605,9 @@ async def claim_share(
 
 
 async def revoke_share(repo, tenant_id: UUID, owner_user_id: UUID, token: str):
-    grant = await _resolve_share(repo, token, tenant_id=tenant_id, lock=True)
+    grant = await _resolve_share(
+        repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True
+    )
     if grant.creator_user_id != owner_user_id:
         raise TenantScopeError("share is not managed by this user")
     grant.revoked_at = _now()
@@ -677,6 +679,7 @@ async def revoke_access(repo, tenant_id: UUID, owner_user_id: UUID, trip_id: UUI
         payload={"user_id": str(user_id)},
         idempotency_key=f"access:{row.id}:revoked",
     )
+    await repo.session.flush()
     return {"revoked": True, "user_id": user_id}
 
 

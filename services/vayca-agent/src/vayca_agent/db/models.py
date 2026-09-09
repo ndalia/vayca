@@ -1223,6 +1223,7 @@ class GraphEntityType(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "graph_entity_types"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_graph_entity_types_tenant_id_id"),
         UniqueConstraint("tenant_id", "key", name="uq_graph_entity_types_key"),
         Index("ix_graph_entity_types_active", "tenant_id", "active"),
     )
@@ -1241,6 +1242,7 @@ class GraphEntity(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "graph_entities"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_graph_entities_tenant_id_id"),
         UniqueConstraint(
             "tenant_id",
             "entity_type_id",
@@ -1270,6 +1272,7 @@ class GraphRelationshipType(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "graph_relationship_types"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_graph_relationship_types_tenant_id_id"),
         UniqueConstraint("tenant_id", "key", name="uq_graph_relationship_types_key"),
         Index("ix_graph_relationship_types_active", "tenant_id", "active"),
     )
@@ -1293,6 +1296,7 @@ class GraphDimension(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "graph_dimensions"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_graph_dimensions_tenant_id_id"),
         UniqueConstraint("tenant_id", "key", name="uq_graph_dimensions_key"),
         ForeignKeyConstraint(
             ["tenant_id", "parent_dimension_id"],
@@ -1393,6 +1397,7 @@ class Person(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "people"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_people_tenant_id_id"),
         UniqueConstraint("tenant_id", "graph_entity_id", name="uq_people_graph_entity"),
         ForeignKeyConstraint(
             ["tenant_id", "graph_entity_id"],
@@ -1481,6 +1486,7 @@ class ShareGrant(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "share_grants"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_share_grants_tenant_id_id"),
         UniqueConstraint("tenant_id", "token_hash", name="uq_share_grants_token_hash"),
         ForeignKeyConstraint(
             ["tenant_id", "trip_id"],
@@ -1714,7 +1720,10 @@ class SignalType(UUIDMixin, TenantMixin, Base):
     """Extensible registry for behavioral and outcome signals."""
 
     __tablename__ = "signal_types"
-    __table_args__ = (UniqueConstraint("tenant_id", "key", name="uq_signal_types_key"),)
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_signal_types_tenant_id_id"),
+        UniqueConstraint("tenant_id", "key", name="uq_signal_types_key"),
+    )
 
     key: Mapped[str] = mapped_column(String(100), nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)

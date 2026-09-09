@@ -2008,6 +2008,14 @@ class ApplicationCoordinator:
                 )
             remembered = await memory_reply(repo, envelope, conversation)
             if remembered is not None:
+                if (
+                    metadata.get("awaiting_home_base")
+                    and conversation.metadata_json.get("home_base_confirmed")
+                    and re.search(r"\bhome(?: base| airport)?\b", text, re.I)
+                ):
+                    reminder = _reminder_question(conversation, envelope.external_message_id)
+                    if reminder:
+                        remembered += f"\n\n{reminder}"
                 return await queue_reply(self, repo, envelope, remembered)
             if text.strip().casefold().rstrip(".!?") in {"helpful", "not helpful", "wrong"}:
                 previous = (

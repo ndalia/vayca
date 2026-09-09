@@ -6,7 +6,7 @@ from sqlalchemy import select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
 from vayca_agent.db.models import ShareGrant
-from vayca_agent.db.repositories import Repository
+from vayca_agent.db.repositories import Repository, TenantScopeError
 from vayca_agent.db.session import create_session_factory
 from vayca_agent.domain.enums import TripItemKind
 from vayca_agent.services.coordinator import ApplicationCoordinator
@@ -74,9 +74,10 @@ async def test_share_claim_is_idempotent_and_revocable(engine):  # noqa: F811
         revoked = await revoke_access(Repository(session), tenant.id, owner.id, trip.id, peer.id)
         assert revoked["revoked"]
         assert not await can_view_trip(Repository(session), tenant.id, peer.id, trip.id)
+        await session.commit()
 
-    projection = await ApplicationCoordinator(factory).get_trip(tenant.id, peer.id, trip.id)
-    assert projection is None
+    with pytest.raises(TenantScopeError):
+        await ApplicationCoordinator(factory).get_trip(tenant.id, peer.id, trip.id)
 
 
 @pytest.mark.asyncio
