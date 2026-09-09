@@ -1,0 +1,14 @@
+dataset:
+  ratings_file: ratings.csv
+  relationships_file: trust.csv
+  domains_file: item_domains.csv
+  fourth_column: timestamp
+  default_domain: unknown
+  domain_mapping:
+    restaurant: restaurants
+    restaurants: restaurants
+    food: restaurants
+    electronics: electronics
+    electronic: electronics
+    books: books
+    book: books

@@ -1,0 +1,254 @@
+{
+  "affinity_rows": 26,
+  "benchmark_potential": {
+    "answer_distribution": {
+      "Daniel": 6,
+      "INSUFFICIENT_EVIDENCE": 4,
+      "Maya": 9,
+      "Priya": 4
+    },
+    "answer_position_distribution": {
+      "0": 8,
+      "1": 11,
+      "2": 4
+    },
+    "by_question_type": {
+      "abstention": 4,
+      "cross_domain": 8,
+      "domain_affinity": 11
+    },
+    "by_split": {
+      "dev": 6,
+      "test": 6,
+      "train": 11
+    },
+    "domain_distribution": {
+      "books": 12,
+      "electronics": 8,
+      "restaurants": 3
+    },
+    "insufficient_evidence_ratio": 0.17391304347826086,
+    "name_distribution": {
+      "Daniel": 12,
+      "HIGH": 4,
+      "LOW": 4,
+      "Maya": 16,
+      "Priya": 10
+    },
+    "split_names": [
+      "dev",
+      "test",
+      "train"
+    ],
+    "total_questions": 23,
+    "world_count": 4
+  },
+  "cross_domain_evidence": {
+    "counts_by_minimum_overlap_and_gap": {
+      "10": {
+        "0.2": 0,
+        "0.3": 0,
+        "0.4": 0,
+        "0.5": 0
+      },
+      "2": {
+        "0.2": 7,
+        "0.3": 6,
+        "0.4": 6,
+        "0.5": 6
+      },
+      "3": {
+        "0.2": 7,
+        "0.3": 6,
+        "0.4": 6,
+        "0.5": 6
+      },
+      "5": {
+        "0.2": 7,
+        "0.3": 6,
+        "0.4": 6,
+        "0.5": 6
+      }
+    },
+    "strongest_examples": [
+      {
+        "absolute_gap": 1.2307692307692308,
+        "affinity_a": -0.6153846153846153,
+        "affinity_b": 0.6153846153846154,
+        "domain_a": "books",
+        "domain_b": "electronics",
+        "source_user_id": "u2",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u4"
+      },
+      {
+        "absolute_gap": 1.2307692307692308,
+        "affinity_a": 0.6153846153846153,
+        "affinity_b": -0.6153846153846154,
+        "domain_a": "books",
+        "domain_b": "electronics",
+        "source_user_id": "u3",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u4"
+      },
+      {
+        "absolute_gap": 1.2307692307692306,
+        "affinity_a": 0.6153846153846153,
+        "affinity_b": -0.6153846153846153,
+        "domain_a": "books",
+        "domain_b": "electronics",
+        "source_user_id": "u1",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u2"
+      },
+      {
+        "absolute_gap": 1.2307692307692306,
+        "affinity_a": -0.6153846153846153,
+        "affinity_b": 0.6153846153846153,
+        "domain_a": "electronics",
+        "domain_b": "restaurants",
+        "source_user_id": "u1",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u2"
+      },
+      {
+        "absolute_gap": 1.2307692307692306,
+        "affinity_a": -0.6153846153846153,
+        "affinity_b": 0.6153846153846153,
+        "domain_a": "books",
+        "domain_b": "electronics",
+        "source_user_id": "u1",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u3"
+      },
+      {
+        "absolute_gap": 1.2307692307692306,
+        "affinity_a": 0.6153846153846153,
+        "affinity_b": -0.6153846153846153,
+        "domain_a": "electronics",
+        "domain_b": "restaurants",
+        "source_user_id": "u1",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u3"
+      },
+      {
+        "absolute_gap": 1.0805716590882797,
+        "affinity_a": -0.6153846153846154,
+        "affinity_b": 0.4651870437036642,
+        "domain_a": "electronics",
+        "domain_b": "restaurants",
+        "source_user_id": "u1",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u4"
+      },
+      {
+        "absolute_gap": 1.0805716590882795,
+        "affinity_a": -0.6153846153846153,
+        "affinity_b": 0.4651870437036642,
+        "domain_a": "books",
+        "domain_b": "restaurants",
+        "source_user_id": "u1",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u4"
+      },
+      {
+        "absolute_gap": 1.0805716590882795,
+        "affinity_a": -0.6153846153846153,
+        "affinity_b": 0.4651870437036642,
+        "domain_a": "books",
+        "domain_b": "restaurants",
+        "source_user_id": "u2",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u4"
+      },
+      {
+        "absolute_gap": 1.0805716590882795,
+        "affinity_a": 0.6153846153846153,
+        "affinity_b": -0.4651870437036642,
+        "domain_a": "books",
+        "domain_b": "restaurants",
+        "source_user_id": "u3",
+        "support_a": 8,
+        "support_b": 8,
+        "target_user_id": "u4"
+      }
+    ]
+  },
+  "dataset_fingerprint": "3b4cfcadd94275ff3bf4f1c059f54e07d01993a042e292acaae839b6060faf86",
+  "dataset_health": {
+    "domains": 3,
+    "explicit_social_edges": 20,
+    "interactions": 112,
+    "items": 24,
+    "median_ratings_per_user": 24.0,
+    "median_social_degree": 4.0,
+    "ratings_per_domain": {
+      "books": 32,
+      "electronics": 40,
+      "restaurants": 40
+    },
+    "users": 5
+  },
+  "domain_coverage": {
+    "social_users_per_domain": {
+      "books": 4,
+      "electronics": 5,
+      "restaurants": 5
+    },
+    "users_per_domain": {
+      "books": 4,
+      "electronics": 5,
+      "restaurants": 5
+    }
+  },
+  "ego_worlds": {
+    "qualifying_worlds": 4
+  },
+  "recommendation": "PROMISING BUT NEEDS ADJUSTMENT",
+  "run_id": "20260909T024806Z-3b4cfcad",
+  "social_overlap": {
+    "by_domain": {
+      "books": {
+        "10": 0,
+        "2": 6,
+        "3": 6,
+        "5": 6
+      },
+      "electronics": {
+        "10": 0,
+        "2": 10,
+        "3": 10,
+        "5": 10
+      },
+      "restaurants": {
+        "10": 0,
+        "2": 10,
+        "3": 10,
+        "5": 10
+      }
+    },
+    "pairs_with_any_overlap": 10,
+    "thresholds": [
+      2,
+      3,
+      5,
+      10
+    ]
+  },
+  "source": "synthetic_fixture",
+  "timestamp_coverage": {
+    "coverage_ratio": 1.0,
+    "interactions_with_timestamp": 112,
+    "max": 1231782800,
+    "min": 1230768000
+  }
+}

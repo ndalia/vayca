@@ -1,0 +1,13 @@
+# Phase I is deterministic and does not call an LLM.
+llm:
+  provider: none
+  model: null
+
+future_baselines:
+  - full_context
+  - bm25
+  - dense_rag
+  - person_summary
+  - generic_knowledge_graph
+  - static_social_graph
+  - social_context_graph

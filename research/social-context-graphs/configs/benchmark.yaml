@@ -1,0 +1,30 @@
+seed: 42
+
+affinity:
+  method: shrunk_pearson
+  lambda: 5
+  rating_scale: 4
+  confidence_k: 5
+  min_common_items: 1
+
+worlds:
+  min_user_interactions: 20
+  min_social_neighbors: 3
+  min_domains: 2
+  max_one_hop_people: 10
+  max_two_hop_people: 5
+
+benchmark:
+  min_common_items: 3
+  min_affinity_gap: 0.30
+  abstention_fraction: 0.20
+
+splits:
+  train: 0.70
+  dev: 0.15
+  test: 0.15
+
+outputs:
+  processed_dir: data/processed
+  benchmark_dir: data/benchmark
+  results_dir: results

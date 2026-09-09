@@ -1,0 +1,27 @@
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.uv-cache/
+*.py[cod]
+
+# Raw public datasets are placed locally and never committed.
+data/raw/epinions/*
+!data/raw/epinions/.gitkeep
+
+# Generated intermediate data, benchmarks, and run histories.
+data/interim/*
+!data/interim/.gitkeep
+data/processed/*
+!data/processed/.gitkeep
+data/benchmark/*
+!data/benchmark/.gitkeep
+results/runs/*
+!results/runs/.gitkeep
+
+# Local credentials and model caches.
+.env
+.env.*
+!*.env.example
+.cache/
