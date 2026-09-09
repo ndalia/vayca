@@ -2,7 +2,7 @@ UV_CACHE_DIR ?= .uv-cache
 PYTHON ?= UV_CACHE_DIR=$(UV_CACHE_DIR) uv run python
 PYTEST ?= UV_CACHE_DIR=$(UV_CACHE_DIR) uv run pytest
 
-.PHONY: install inspect-data preprocess build-graph build-worlds benchmark validate demo test report phase2
+.PHONY: install inspect-data preprocess build-graph build-worlds benchmark validate demo test report phase2 phase2-llm
 
 install:
 	UV_CACHE_DIR=$(UV_CACHE_DIR) uv sync --dev
@@ -33,6 +33,9 @@ report:
 
 phase2:
 	$(PYTHON) scripts/run_phase2.py
+
+phase2-llm:
+	$(PYTHON) scripts/run_phase2_llm.py --model gpt-4.1-mini --splits test
 
 test:
 	$(PYTEST) -q

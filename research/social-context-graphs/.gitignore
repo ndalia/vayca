@@ -21,6 +21,8 @@ results/runs/*
 !results/runs/.gitkeep
 results/phase2/*
 !results/phase2/.gitkeep
+results/phase2-llm/*
+!results/phase2-llm/.gitkeep
 
 # Local credentials and model caches.
 .env

@@ -94,6 +94,7 @@ make benchmark        # data/benchmark/{train,dev,test}.jsonl
 make validate         # fail-fast benchmark integrity checks
 make report           # results/data_viability.{json,md}
 make phase2           # offline controlled memory-baseline comparison
+make phase2-llm       # explicit OpenAI Responses API run on the test split
 ```
 
 The single-command equivalent is:
@@ -116,6 +117,25 @@ embedding model; a same-downstream-LLM comparison remains a later gate.
 
 The latest summary is written to `results/phase2_report.md` and per-question results are kept in
 `results/phase2/{run_id}/results.jsonl`.
+
+## Phase II model-backed gate
+
+`make phase2-llm` is an explicit networked run using the same `gpt-4.1-mini` model configured by
+the existing VAYCA agent. It reads only `OPENAI_API_KEY` from the process environment or an
+explicit `--env-file`, defaults to the test split, and stores the model, prompt hashes, response
+hashes, and results under the ignored `results/phase2-llm/` directory. It is not invoked by tests
+or by `make phase2`.
+
+For a local run that reads only `OPENAI_API_KEY` from the existing ignored root environment file:
+
+```bash
+UV_CACHE_DIR=.uv-cache uv run python scripts/run_phase2_llm.py \
+  --env-file ../../.env --model gpt-4.1-mini --splits test
+```
+
+Use `--splits train dev test` for a full run or `--question-limit 1` for a seven-architecture
+connectivity smoke test. The default `configs/models.yaml` remains `provider: none`, so ordinary
+preprocessing and offline evaluations never make an API call.
 
 ## Architecture
 
