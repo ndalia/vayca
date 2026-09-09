@@ -69,11 +69,7 @@
       "Sam": 11,
       "Taylor": 38
     },
-    "split_names": [
-      "dev",
-      "test",
-      "train"
-    ],
+    "split_names": ["dev", "test", "train"],
     "total_questions": 235,
     "world_count": 122
   },
@@ -473,12 +469,7 @@
       }
     },
     "pairs_with_any_overlap": 27134,
-    "thresholds": [
-      2,
-      3,
-      5,
-      10
-    ]
+    "thresholds": [2, 3, 5, 10]
   },
   "source": "epinions",
   "timestamp_coverage": {

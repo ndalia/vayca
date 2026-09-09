@@ -11,35 +11,35 @@ Median ratings per user: 19.0; median social degree: 7.0.
 
 ## Domain coverage
 
-| Domain | Ratings | Users | Social users |
-|---|---:|---:|---:|
-| books | 102957 | 10731 | 841 |
-| business_technology | 6562 | 2463 | 140 |
-| cars_motorsports | 22926 | 8857 | 293 |
-| computer_hardware | 33218 | 9198 | 527 |
-| computers_internet | 269 | 205 | 4 |
-| education | 5475 | 3114 | 42 |
-| electronics | 45459 | 11385 | 653 |
-| games | 45730 | 8169 | 1072 |
-| gifts | 808 | 564 | 4 |
-| home_garden | 45113 | 8074 | 649 |
-| hotels_travel | 61503 | 10660 | 1419 |
-| kids_family | 85113 | 8606 | 1790 |
-| magazines_newspapers | 12383 | 4980 | 533 |
-| media | 6830 | 3287 | 761 |
-| movies | 167263 | 14180 | 3541 |
-| music | 85419 | 9010 | 708 |
-| musical_instruments | 3300 | 747 | 7 |
-| online_stores_services | 41561 | 10672 | 3023 |
-| personal_finance | 8739 | 4342 | 622 |
-| pets | 10969 | 2698 | 154 |
-| photo_optics | 2 | 2 | 0 |
-| preview_categories | 24 | 21 | 0 |
-| restaurants_gourmet | 48112 | 8376 | 1545 |
-| software | 5947 | 3251 | 279 |
-| sports_outdoors | 21019 | 5022 | 194 |
-| websites_internet_services | 479 | 331 | 64 |
-| wellness_beauty | 55087 | 7209 | 686 |
+| Domain                     | Ratings | Users | Social users |
+| -------------------------- | ------: | ----: | -----------: |
+| books                      |  102957 | 10731 |          841 |
+| business_technology        |    6562 |  2463 |          140 |
+| cars_motorsports           |   22926 |  8857 |          293 |
+| computer_hardware          |   33218 |  9198 |          527 |
+| computers_internet         |     269 |   205 |            4 |
+| education                  |    5475 |  3114 |           42 |
+| electronics                |   45459 | 11385 |          653 |
+| games                      |   45730 |  8169 |         1072 |
+| gifts                      |     808 |   564 |            4 |
+| home_garden                |   45113 |  8074 |          649 |
+| hotels_travel              |   61503 | 10660 |         1419 |
+| kids_family                |   85113 |  8606 |         1790 |
+| magazines_newspapers       |   12383 |  4980 |          533 |
+| media                      |    6830 |  3287 |          761 |
+| movies                     |  167263 | 14180 |         3541 |
+| music                      |   85419 |  9010 |          708 |
+| musical_instruments        |    3300 |   747 |            7 |
+| online_stores_services     |   41561 | 10672 |         3023 |
+| personal_finance           |    8739 |  4342 |          622 |
+| pets                       |   10969 |  2698 |          154 |
+| photo_optics               |       2 |     2 |            0 |
+| preview_categories         |      24 |    21 |            0 |
+| restaurants_gourmet        |   48112 |  8376 |         1545 |
+| software                   |    5947 |  3251 |          279 |
+| sports_outdoors            |   21019 |  5022 |          194 |
+| websites_internet_services |     479 |   331 |           64 |
+| wellness_beauty            |   55087 |  7209 |          686 |
 
 ## Social overlap
 
@@ -313,11 +313,7 @@ Qualifying deterministic ego worlds: 298.
     "Sam": 11,
     "Taylor": 38
   },
-  "split_names": [
-    "dev",
-    "test",
-    "train"
-  ],
+  "split_names": ["dev", "test", "train"],
   "total_questions": 235,
   "world_count": 122
 }

@@ -31,6 +31,10 @@ gcloud run jobs execute vayca-schema-check --project="$PROJECT_ID" --region="$RE
 
 # ponytail: one warm instance handles this MVP; durable row claims fence rollout overlap.
 # Split HTTP and worker services when traffic requires independent scaling.
+if [ "${INITIAL_DEPLOY:-0}" != 1 ]; then
+  gcloud run services update "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
+    --remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID --quiet
+fi
 gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
   --image="$IMAGE" --service-account="$RUNTIME" --set-cloudsql-instances="$SQL" \
   --port=8080 --cpu=1 --memory=2Gi --min=1 --max=1 --concurrency=20 \

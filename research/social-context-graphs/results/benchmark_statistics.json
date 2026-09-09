@@ -67,11 +67,7 @@
     "Sam": 11,
     "Taylor": 38
   },
-  "split_names": [
-    "dev",
-    "test",
-    "train"
-  ],
+  "split_names": ["dev", "test", "train"],
   "total_questions": 235,
   "world_count": 122
 }
