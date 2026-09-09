@@ -4,10 +4,11 @@ from __future__ import annotations
 
 from datetime import datetime
 from enum import StrEnum
+from math import isfinite
 from typing import Any
 from uuid import UUID, uuid4
 
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from vayca_agent.domain.base import DomainModel
 
@@ -68,6 +69,15 @@ class ProviderRetentionPolicy(DomainModel):
     freshness_ttl_seconds: int = Field(default=86_400, ge=0)
 
 
+class EvidenceFreshnessPolicy(DomainModel):
+    """Configurable TTL for one provider signal and place category."""
+
+    provider: str = Field(min_length=1, max_length=100)
+    signal_type: str = Field(min_length=1, max_length=80)
+    category: str = Field(default="*", min_length=1, max_length=80)
+    ttl_seconds: int = Field(ge=0)
+
+
 class EvidenceFreshness(DomainModel):
     observed_at: datetime
     expires_at: datetime | None = None
@@ -80,6 +90,14 @@ class EvidenceFreshness(DomainModel):
         total = (self.expires_at - self.observed_at).total_seconds()
         remaining = (self.expires_at - now).total_seconds()
         return max(0.0, min(1.0, remaining / total)) if total > 0 else 0.0
+
+
+class RecommendationWeightProfile(DomainModel):
+    """Versioned, inspectable weight override for a natural-language intent."""
+
+    id: str = Field(min_length=1, max_length=80)
+    terms: list[str] = Field(min_length=1, max_length=20)
+    weights: dict[str, float] = Field(min_length=1, max_length=12)
 
 
 class RecommendationPolicy(DomainModel):
@@ -97,6 +115,23 @@ class RecommendationPolicy(DomainModel):
     min_reviews_for_proven: int = Field(default=50, ge=0)
     allow_trusted: bool = True
     allow_discovery: bool = False
+    quality_weights: dict[str, float] = Field(
+        default_factory=lambda: {
+            "bayesian_rating": 0.42,
+            "popularity": 0.20,
+            "editorial": 0.10,
+            "consensus": 0.10,
+            "freshness": 0.08,
+            "data_quality": 0.10,
+        },
+        max_length=20,
+    )
+    threshold_overrides: dict[str, dict[str, float | int]] = Field(
+        default_factory=dict, max_length=20
+    )
+    diversification: dict[str, float | bool] = Field(
+        default_factory=lambda: {"enabled": True, "quality_floor": 0.12}, max_length=8
+    )
     score_weights: dict[str, float] = Field(
         default_factory=lambda: {
             "base": 0.45,
@@ -110,13 +145,17 @@ class RecommendationPolicy(DomainModel):
         default_factory=list, max_length=12
     )
 
-
-class RecommendationWeightProfile(DomainModel):
-    """Versioned, inspectable weight override for a natural-language intent."""
-
-    id: str = Field(min_length=1, max_length=80)
-    terms: list[str] = Field(min_length=1, max_length=20)
-    weights: dict[str, float] = Field(min_length=1, max_length=12)
+    @model_validator(mode="after")
+    def validate_weights(self) -> RecommendationPolicy:
+        for name, weights in (
+            ("quality_weights", self.quality_weights),
+            ("score_weights", self.score_weights),
+        ):
+            if not weights or any(not isfinite(value) or value < 0 for value in weights.values()):
+                raise ValueError(f"{name} must contain finite non-negative weights")
+            if sum(weights.values()) <= 0:
+                raise ValueError(f"{name} must contain a positive weight")
+        return self
 
 
 class PlaceAssessment(DomainModel):
@@ -180,6 +219,101 @@ class TripContext(DomainModel):
     next_stop_at: datetime | None = None
     hotel_location: str | None = Field(default=None, max_length=500)
     current_user_state: str | None = Field(default=None, max_length=100)
+    execution: TripExecutionContext | None = None
+    replan: ReplanState | None = None
+
+
+class TripExecutionContext(DomainModel):
+    """Ephemeral day-of context; callers should not persist precise movement by default."""
+
+    current_time: datetime | None = None
+    current_location: str | None = Field(default=None, max_length=500)
+    previous_stop: str | None = Field(default=None, max_length=500)
+    current_stop: str | None = Field(default=None, max_length=500)
+    next_stop: str | None = Field(default=None, max_length=500)
+    upcoming_stops: list[str] = Field(default_factory=list, max_length=20)
+    hotel_location: str | None = Field(default=None, max_length=500)
+    travel_mode: str | None = Field(default=None, max_length=30)
+    available_minutes: int | None = Field(default=None, ge=0, le=24 * 60)
+    user_state: str | None = Field(default=None, max_length=100)
+    location_source: str | None = Field(default=None, max_length=80)
+    expires_at: datetime | None = None
+
+
+class ReplanState(DomainModel):
+    """Structured objective for a conversational replan, separate from the base trip."""
+
+    objectives: list[str] = Field(default_factory=list, max_length=12)
+    constraints: list[str] = Field(default_factory=list, max_length=20)
+    requested_at: datetime | None = None
+    fixed_commitment_ids: list[UUID] = Field(default_factory=list, max_length=50)
+
+
+class RecommendationReason(DomainModel):
+    """Grounded explanation token; user-visible claims must be backed by evidence."""
+
+    type: str = Field(min_length=1, max_length=80)
+    signal: str = Field(min_length=1, max_length=120)
+    strength: float = Field(ge=0, le=1)
+    source: str = Field(min_length=1, max_length=120)
+    user_visible: bool = True
+
+
+class UserPlaceInteraction(DomainModel):
+    """Future-learning event contract; persistence remains tenant-scoped by the caller."""
+
+    interaction: str = Field(min_length=1, max_length=40)
+    user_id: UUID
+    place_id: UUID | None = None
+    provider_place_id: str | None = Field(default=None, max_length=500)
+    trip_id: UUID | None = None
+    recommendation_request_id: UUID | None = None
+    occurred_at: datetime
+    metadata: dict[str, Any] = Field(default_factory=dict)
+
+
+class UserTasteProfile(DomainModel):
+    user_id: UUID
+    signals: dict[str, float] = Field(default_factory=dict, max_length=100)
+    evidence_count: int = Field(default=0, ge=0)
+    version: int = Field(default=1, ge=1)
+
+
+class UserPreferenceSignal(DomainModel):
+    user_id: UUID
+    key: str = Field(min_length=1, max_length=120)
+    value: str = Field(min_length=1, max_length=500)
+    source: str = Field(min_length=1, max_length=80)
+    confidence: float = Field(default=1, ge=0, le=1)
+    trip_id: UUID | None = None
+
+
+class UserPlaceAffinity(DomainModel):
+    user_id: UUID
+    place_id: UUID
+    score: float = Field(ge=-1, le=1)
+    evidence_count: int = Field(default=0, ge=0)
+
+
+class UserRelationship(DomainModel):
+    user_id: UUID
+    other_user_id: UUID
+    relationship_strength: float = Field(ge=0, le=1)
+
+
+class TasteSimilarity(DomainModel):
+    user_id: UUID
+    other_user_id: UUID
+    score: float = Field(ge=0, le=1)
+    evidence_count: int = Field(default=0, ge=0)
+
+
+class SocialRecommendationSignal(DomainModel):
+    place_id: UUID
+    source_user_id: UUID
+    relationship_strength: float = Field(ge=0, le=1)
+    taste_similarity: float = Field(ge=0, le=1)
+    interaction: str = Field(min_length=1, max_length=40)
 
 
 class RecommendationRequest(DomainModel):
@@ -197,6 +331,7 @@ class RecommendationRequest(DomainModel):
     pack_id: str | None = Field(default=None, max_length=100)
     pack_version: int | None = Field(default=None, ge=1)
     policy: str = Field(default="PROVEN_ONLY", max_length=80)
+    mode: RecommendationMode = RecommendationMode.SAFE
     provider_call_budget: int = Field(default=25, ge=1, le=100)
 
 
@@ -265,6 +400,7 @@ class RankedCandidate(DomainModel):
     itinerary_fit_score: float | None = Field(default=None, ge=0, le=1)
     detour_minutes: float | None = Field(default=None, ge=0)
     score_breakdown: RecommendationScore | None = None
+    recommendation_reasons: list[RecommendationReason] = Field(default_factory=list, max_length=20)
 
 
 class RecommendationScore(DomainModel):
@@ -275,9 +411,14 @@ class RecommendationScore(DomainModel):
     context_relevance: float = Field(ge=0, le=1)
     personalization: float = Field(default=0, ge=0, le=1)
     social_affinity: float = Field(default=0, ge=0, le=1)
+    novelty: float = Field(default=0.5, ge=0, le=1)
+    distance: float = Field(default=0.5, ge=0, le=1)
+    availability: float = Field(default=0.5, ge=0, le=1)
+    destination_worthiness: float = Field(default=0.5, ge=0, le=1)
     itinerary_fit: float = Field(ge=0, le=1)
     route_fit: float = Field(ge=0, le=1)
     detour_penalty: float = Field(default=0, ge=0, le=1)
+    backtracking_penalty: float = Field(default=0, ge=0, le=1)
     final: float = Field(ge=0, le=1)
 
 
@@ -293,6 +434,7 @@ class RecommendationCandidateEvaluation(DomainModel):
     contributions: list[FeatureContribution] = Field(default_factory=list, max_length=50)
     reasons: list[str] = Field(default_factory=list, max_length=10)
     assessment: PlaceAssessment | None = None
+    evidence: list[ProviderEvidence] = Field(default_factory=list, max_length=20)
 
 
 class RecommendationResult(DomainModel):
@@ -318,3 +460,5 @@ class RecommendationResult(DomainModel):
     provider_calls: int = Field(default=0, ge=0)
     provider_failures: int = Field(default=0, ge=0)
     provider_latency_ms: int = Field(default=0, ge=0)
+    provider_cache_hit: bool = False
+    provider_estimated_cost: float = Field(default=0, ge=0)

@@ -916,11 +916,16 @@ def create_runtime(
     """Build a graph runtime from API-owned resources and injected seams."""
 
     from vayca_agent.config import validate_runtime_settings
-    from vayca_agent.recommendation import load_policy, validate_default_packs
+    from vayca_agent.recommendation import (
+        load_freshness_policies,
+        load_policy,
+        validate_default_packs,
+    )
 
     validate_runtime_settings(settings, private_api=True)
     validate_default_packs()
     load_policy(getattr(settings, "recommendation_policy", "PROVEN_ONLY"))
+    load_freshness_policies()
     providers = provider_registry or build_provider_registry(settings)
     channels = channel_registry or build_channel_registry(settings)
     coordinator = ApplicationCoordinator(
@@ -930,6 +935,7 @@ def create_runtime(
         unit_of_work_factory=unit_of_work_factory,
         onboarding_flow_id=getattr(settings, "whatsapp_onboarding_flow_id", None),
         preference_flow_id=getattr(settings, "whatsapp_preference_flow_id", None),
+        recommendation_flow_id=getattr(settings, "whatsapp_recommendation_flow_id", None),
         itinerary_base_url=getattr(settings, "itinerary_base_url", None),
         recommendation_backend=getattr(settings, "recommendation_provider", "web"),
         recommendation_policy=getattr(settings, "recommendation_policy", "PROVEN_ONLY"),
@@ -940,7 +946,7 @@ def create_runtime(
         recommendation_cache_max_entries=getattr(settings, "recommendation_cache_max_entries", 256),
         **service_overrides,
     )
-    if coordinator.recommendation_backend == "google_places":
+    if coordinator.recommendation_backend in {"google_places", "overture_google"}:
         places_key = getattr(settings, "google_places_api_key", None)
         if not places_key:
             raise ValueError("GOOGLE_PLACES_API_KEY is required for Google Places recommendations")
@@ -948,10 +954,23 @@ def create_runtime(
             CachedPlaceProvider,
             GooglePlacesProvider,
             GoogleRoutesProvider,
+            OvertureGooglePlaceProvider,
+            OverturePlaceProvider,
         )
 
+        google_places = GooglePlacesProvider(places_key.get_secret_value())
+        if coordinator.recommendation_backend == "overture_google":
+            overture_url = getattr(settings, "overture_places_base_url", None)
+            if not overture_url:
+                raise ValueError("OVERTURE_PLACES_BASE_URL is required for Overture discovery")
+            provider = OvertureGooglePlaceProvider(
+                OverturePlaceProvider(overture_url),
+                google_places,
+            )
+        else:
+            provider = google_places
         coordinator.place_provider = CachedPlaceProvider(
-            GooglePlacesProvider(places_key.get_secret_value()),
+            provider,
             ttl_seconds=coordinator.recommendation_cache_ttl_seconds,
             max_entries=coordinator.recommendation_cache_max_entries,
         )

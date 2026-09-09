@@ -117,7 +117,7 @@ async def queue_reply(coordinator, repo, envelope, reply, *, choices=None, flow=
             provider = "console" if coordinator.channel_registry.get("console") else provider
         key = f"response:{payload.get('request_id') or envelope.external_message_id}"
         interactive = (
-            choices
+            (choices or flow)
             and len(reply) <= 1024
             and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
         )

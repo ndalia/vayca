@@ -29,3 +29,9 @@ def test_model_tiers_are_configurable_independently() -> None:
     assert settings.model_for_tier("fast") == "openai:fast"
     assert settings.model_for_tier("balanced") == "openai:balanced"
     assert settings.model_for_tier("reasoning") == "anthropic:reasoning"
+
+
+def test_google_api_key_alias_configures_places():
+    settings = Settings(GOOGLE_API_KEY="google-key")
+
+    assert settings.google_places_api_key.get_secret_value() == "google-key"

@@ -30,8 +30,8 @@ async def test_recommendation_golden_case(case):
             name=item["name"],
             address="1 Main St",
             categories=["restaurant"],
-            rating=item["rating"],
-            review_count=item["review_count"],
+            rating=item.get("rating"),
+            review_count=item.get("review_count"),
             metadata={
                 "business_status": item.get("status", "OPERATIONAL"),
                 "existence_confidence": 0.95,
@@ -52,5 +52,8 @@ async def test_recommendation_golden_case(case):
     )
 
     names = [item.place.name for item in result.results]
-    assert names[0] == case["expected_top"]
+    if case["expected_top"] is None:
+        assert names == []
+    else:
+        assert names[0] == case["expected_top"]
     assert not set(names).intersection(case["expected_excluded"])

@@ -12,6 +12,7 @@ from typing import Protocol
 from .config import LoadedRecommendationPack
 from .identity import PlaceResolver
 from .models import (
+    DetourPreference,
     FeatureContribution,
     FeatureValue,
     FilterDecision,
@@ -20,6 +21,7 @@ from .models import (
     RankedCandidate,
     RecommendationCandidate,
     RecommendationCandidateEvaluation,
+    RecommendationReason,
     RecommendationRequest,
     RecommendationResult,
     RecommendationScore,
@@ -307,7 +309,7 @@ class WeightedRuleRanker:
             sorted(
                 ranked,
                 key=lambda item: (-item.score, item.retrieval_position, item.place.name.lower()),
-            )[: request.limit]
+            )
         )
 
 
@@ -324,6 +326,8 @@ class RecommendationEngine:
         pack: LoadedRecommendationPack,
     ) -> RecommendationResult:
         policy = load_policy(request.policy)
+        if request.mode.value == "DISCOVERY" and not policy.allow_discovery:
+            policy = policy.model_copy(update={"allow_discovery": True})
         retrieved_count = len(candidates)
         kept: list[RecommendationCandidate] = []
         outcomes: list[tuple[RecommendationCandidate, bool, str | None]] = []
@@ -421,6 +425,44 @@ class RecommendationEngine:
                     explanation="fits the available itinerary window",
                 ),
             ]
+            grounded_reasons = [
+                RecommendationReason(
+                    type="QUALITY_TIER",
+                    signal=assessment.tier.value,
+                    strength=assessment.global_quality_score,
+                    source="recommendation_policy",
+                ),
+                *(
+                    [
+                        RecommendationReason(
+                            type="ROUTE_FIT",
+                            signal=f"detour_minutes={item.place.metadata['detour_minutes']:g}",
+                            strength=route_score,
+                            source="routing_provider",
+                        )
+                    ]
+                    if isinstance(item.place.metadata.get("detour_minutes"), (int, float))
+                    else []
+                ),
+                RecommendationReason(
+                    type="ITINERARY_FIT",
+                    signal=f"score={itinerary_score:.2f}",
+                    strength=itinerary_score,
+                    source="itinerary_context",
+                ),
+            ]
+            novelty = _contribution_value(item.contributions, "novelty")
+            distance = _contribution_value(item.contributions, "distance_fit")
+            availability = _contribution_value(item.contributions, "itinerary_fit")
+            destination_worthiness = (
+                assessment.global_quality_score
+                if request.context.detour_preference is DetourPreference.DESTINATION_WORTHY
+                else 0.5
+            )
+            backtracking_penalty = max(
+                0.0,
+                min(1.0, float(item.place.metadata.get("backtracking_penalty", 0) or 0)),
+            )
             adjusted.append(
                 item.model_copy(
                     update={
@@ -440,20 +482,21 @@ class RecommendationEngine:
                             global_quality=assessment.global_quality_score,
                             quality_confidence=assessment.recommendation_confidence,
                             context_relevance=item.score,
+                            novelty=novelty,
+                            distance=distance,
+                            availability=availability,
+                            destination_worthiness=destination_worthiness,
                             itinerary_fit=itinerary_score,
                             route_fit=route_score,
                             detour_penalty=max(0.0, 1 - route_score),
+                            backtracking_penalty=backtracking_penalty,
                             final=score,
                         ),
+                        "recommendation_reasons": grounded_reasons,
                     }
                 )
             )
-        ranked = tuple(
-            sorted(
-                adjusted,
-                key=lambda item: (-item.score, item.retrieval_position, item.place.name.lower()),
-            )[: request.limit]
-        )
+        ranked = _diversify(adjusted, request.limit, policy)
         ranked_by_identity = {
             (item.place.provider, item.place.provider_id or item.place.id): (position, item)
             for position, item in enumerate(ranked, 1)
@@ -507,7 +550,8 @@ class RecommendationEngine:
     ) -> RecommendationResult:
         started = perf_counter()
         raw = await provider.search(request, limit=min(100, max(request.limit * 10, 20)))
-        provider_calls = 1
+        provider_calls = int(getattr(provider, "last_search_provider_calls", 1))
+        provider_cache_hit = bool(getattr(provider, "last_search_cache_hit", False))
         provider_failures = 0
         if routing_provider is not None:
             raw, route_calls, route_failures = await _route_annotated_places(
@@ -523,11 +567,42 @@ class RecommendationEngine:
             for index, place in enumerate(raw, 1)
         ]
         result = self.rank(request, candidates, pack)
+        evidence_provider = getattr(provider, "evidence", None)
+        if evidence_provider is not None:
+            evidence_by_identity = {}
+            for evaluation in result.candidate_evaluations:
+                identity = (
+                    evaluation.place.provider,
+                    evaluation.place.provider_id or evaluation.place.id,
+                )
+                evidence_by_identity[identity] = list(await evidence_provider(evaluation.place))
+            result = result.model_copy(
+                update={
+                    "candidate_evaluations": [
+                        evaluation.model_copy(
+                            update={
+                                "evidence": evidence_by_identity.get(
+                                    (
+                                        evaluation.place.provider,
+                                        evaluation.place.provider_id or evaluation.place.id,
+                                    ),
+                                    [],
+                                )
+                            }
+                        )
+                        for evaluation in result.candidate_evaluations
+                    ]
+                }
+            )
         return result.model_copy(
             update={
                 "provider_calls": provider_calls,
                 "provider_failures": provider_failures,
                 "provider_latency_ms": round((perf_counter() - started) * 1000),
+                "provider_cache_hit": provider_cache_hit,
+                "provider_estimated_cost": float(
+                    getattr(provider, "estimated_cost_per_call", 0.0) * provider_calls
+                ),
             }
         )
 
@@ -594,6 +669,48 @@ async def _route_annotated_places(
             )
         estimates.append(estimate)
     return annotate_route_context(places, estimates), provider_calls, provider_failures
+
+
+def _diversify(items, limit: int, policy) -> tuple[RankedCandidate, ...]:
+    """Avoid near-identical options without admitting a materially weaker place."""
+
+    ordered = sorted(
+        items,
+        key=lambda item: (-item.score, item.retrieval_position, item.place.name.lower()),
+    )
+    settings = policy.diversification
+    if not bool(settings.get("enabled", True)) or len(ordered) <= limit:
+        return tuple(ordered[:limit])
+    floor = max(0.0, float(settings.get("quality_floor", 0.12)))
+    selected: list[RankedCandidate] = []
+    used: set[str] = set()
+    while ordered and len(selected) < limit:
+        best_score = ordered[0].score
+        eligible = [item for item in ordered if item.score >= best_score - floor]
+        candidate = next(
+            (
+                item
+                for item in eligible
+                if not _place_group(item.place).intersection(used)
+            ),
+            eligible[0],
+        )
+        selected.append(candidate)
+        used.update(_place_group(candidate.place))
+        ordered.remove(candidate)
+    return tuple(selected)
+
+
+def _place_group(place: Place) -> set[str]:
+    values = place.cuisines[:2] or place.categories[:2]
+    return {value.casefold().strip() for value in values if value.strip()}
+
+
+def _contribution_value(contributions: Sequence[FeatureContribution], name: str) -> float:
+    for contribution in contributions:
+        if contribution.name == name:
+            return contribution.normalized_value
+    return 0.5
 
 
 def _score_weights(request: RecommendationRequest, policy):

@@ -86,7 +86,7 @@ async def add_item(data: PlanCreate, auth=Depends(access)):
 async def recommendations(data: RecommendationRequest, auth=Depends(access)):
     coordinator, scope, token = auth
     try:
-        result = await recommend(coordinator, scope, data.query)
+        result = await recommend(coordinator, scope, data.query, mode=data.mode)
         async with coordinator._unit_of_work() as uow:
             await grant_scope(uow.repository, token)
             conversation = await uow.repository.session.get(Conversation, UUID(token.split(".")[0]))

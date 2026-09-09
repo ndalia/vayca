@@ -12,7 +12,7 @@ ModelRole = Literal["planner", "fast", "extractor", "research", "balanced", "rea
 FlightProviderName = Literal["fake", "flightaware", "airlabs", "aerodatabox"]
 WeatherProviderName = Literal["fake", "open-meteo", "weatherapi"]
 SearchProviderName = Literal["fake"]
-RecommendationProviderName = Literal["web", "google_places"]
+RecommendationProviderName = Literal["web", "google_places", "overture_google"]
 
 
 class Settings(BaseSettings):
@@ -57,6 +57,12 @@ class Settings(BaseSettings):
             "WHATSAPP_PREFERENCE_FLOW_ID", "VAYCA_WHATSAPP_PREFERENCE_FLOW_ID"
         ),
     )
+    whatsapp_recommendation_flow_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "WHATSAPP_RECOMMENDATION_FLOW_ID", "VAYCA_WHATSAPP_RECOMMENDATION_FLOW_ID"
+        ),
+    )
     itinerary_base_url: str | None = None
     recommendation_provider: RecommendationProviderName = Field(
         default="web",
@@ -68,11 +74,19 @@ class Settings(BaseSettings):
     )
     google_places_api_key: SecretStr | None = Field(
         default=None,
-        validation_alias=AliasChoices("GOOGLE_PLACES_API_KEY", "GOOGLE_MAPS_API_KEY"),
+        validation_alias=AliasChoices(
+            "GOOGLE_PLACES_API_KEY", "GOOGLE_MAPS_API_KEY", "GOOGLE_API_KEY"
+        ),
     )
     google_routes_enabled: bool = Field(
         default=False,
         validation_alias=AliasChoices("GOOGLE_ROUTES_ENABLED", "VAYCA_GOOGLE_ROUTES_ENABLED"),
+    )
+    overture_places_base_url: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "OVERTURE_PLACES_BASE_URL", "VAYCA_OVERTURE_PLACES_BASE_URL"
+        ),
     )
     recommendation_model: str = "gpt-4.1-mini"
     recommendation_cache_ttl_seconds: float = Field(

@@ -11,6 +11,32 @@
   "min_reviews_for_proven": 50,
   "allow_trusted": true,
   "allow_discovery": false,
+  "quality_weights": {
+    "bayesian_rating": 0.42,
+    "popularity": 0.20,
+    "editorial": 0.10,
+    "consensus": 0.10,
+    "freshness": 0.08,
+    "data_quality": 0.10
+  },
+  "threshold_overrides": {
+    "default": {
+      "min_reviews_for_proven": 50,
+      "min_reviews_for_trusted": 10
+    },
+    "cafe": {
+      "min_reviews_for_proven": 35,
+      "min_reviews_for_trusted": 8
+    },
+    "museum": {
+      "min_reviews_for_proven": 20,
+      "min_reviews_for_trusted": 5
+    }
+  },
+  "diversification": {
+    "enabled": true,
+    "quality_floor": 0.12
+  },
   "score_weights": {
     "base": 0.45,
     "quality": 0.4,

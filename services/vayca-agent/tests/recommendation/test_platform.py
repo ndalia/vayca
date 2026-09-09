@@ -1,4 +1,5 @@
 import json
+from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
 
@@ -10,6 +11,8 @@ from vayca_agent.recommendation import (
     CachedPlaceProvider,
     GooglePlacesProvider,
     GoogleRoutesProvider,
+    OvertureGooglePlaceProvider,
+    OverturePlaceProvider,
     Place,
     RecommendationConstraints,
     RecommendationIntent,
@@ -20,9 +23,15 @@ from vayca_agent.recommendation import (
     TripContext,
     default_engine,
     default_pack_loader,
+    evidence_expires_at,
     next_question,
 )
-from vayca_agent.services.recommendations import Option, _recommendation_pack, rank_verified_options
+from vayca_agent.services.recommendations import (
+    Option,
+    _recommendation_pack,
+    _trip_recommendation_context,
+    rank_verified_options,
+)
 
 
 def test_default_packs_validate_and_questions_are_configured():
@@ -35,6 +44,42 @@ def test_default_packs_validate_and_questions_are_configured():
 def test_pack_selection_uses_words_not_substrings():
     assert _recommendation_pack("What should we do in Seattle?").id == "general"
     assert _recommendation_pack("Where should we eat in Seattle?").id == "restaurants"
+
+
+def test_trip_context_carries_ephemeral_execution_and_replan_state():
+    now = datetime(2026, 9, 9, 12, tzinfo=UTC)
+    fixed_id = uuid4()
+    context = _trip_recommendation_context(
+        {
+            "trip": {"destination": "Seattle"},
+            "items": [
+                {
+                    "id": str(uuid4()),
+                    "starts_at": "2026-09-09T10:00:00+00:00",
+                    "status": "planned",
+                    "location": "Museum",
+                    "kind": "activity",
+                },
+                {
+                    "id": str(fixed_id),
+                    "starts_at": "2026-09-09T14:00:00+00:00",
+                    "status": "planned",
+                    "location": "Dinner",
+                    "kind": "dining",
+                },
+            ],
+        },
+        "I'm tired, skip shopping and find dinner earlier with less walking",
+        preference_text="Keep it on route — less backtracking and walking.",
+        received_at=now,
+    )
+
+    assert context.execution is not None
+    assert context.execution.current_location == "Museum"
+    assert context.execution.user_state == "tired"
+    assert context.replan is not None
+    assert context.replan.fixed_commitment_ids == [fixed_id]
+    assert context.detour_preference.value == "MINIMIZE_DETOURS"
 
 
 def test_verified_options_receive_pack_and_feature_metadata():
@@ -202,8 +247,10 @@ async def test_google_places_provider_uses_field_mask_and_normalizes_results():
     assert places[0].price_level == 2
     assert places[0].website == "https://www.google.com/maps/place/Cafe"
     evidence = await provider.evidence(places[0])
-    assert evidence[0].signal_type == "existence"
+    assert evidence[0].signal_type == "EXISTENCE"
     assert evidence[0].expires_at is not None
+    assert evidence_expires_at("google_places", "RATING", "restaurant", evidence[0].observed_at)
+    assert len(evidence) == 2
 
 
 @pytest.mark.asyncio
@@ -225,6 +272,73 @@ async def test_google_routes_provider_normalizes_duration_and_distance():
     assert json.loads(requests[0].content)["travelMode"] == "DRIVE"
     assert route.duration_minutes == 1.5
     assert route.distance_km == 1.5
+
+
+@pytest.mark.asyncio
+async def test_overture_discovery_is_enriched_by_google_without_promoting_existence_to_quality():
+    def overture_handler(request):
+        assert request.url.params["q"] == "coffee in Seattle"
+        return httpx.Response(
+            200,
+            json={
+                "features": [
+                    {
+                        "id": "overture-cafe",
+                        "geometry": {"coordinates": [-122.3, 47.6]},
+                        "properties": {
+                            "id": "overture-cafe",
+                            "name": "Cafe",
+                            "confidence": 0.98,
+                            "categories": {"primary": "cafe"},
+                        },
+                    }
+                ]
+            },
+        )
+
+    def google_handler(request):
+        assert json.loads(request.content)["textQuery"] == "Cafe"
+        return httpx.Response(
+            200,
+            json={
+                "places": [
+                    {
+                        "id": "ChIJCafe",
+                        "displayName": {"text": "Cafe"},
+                        "formattedAddress": "1 Main St, Seattle, WA",
+                        "location": {"latitude": 47.6, "longitude": -122.3},
+                        "primaryType": "cafe",
+                        "rating": 4.7,
+                        "userRatingCount": 800,
+                        "businessStatus": "OPERATIONAL",
+                        "googleMapsUri": "https://www.google.com/maps/place/Cafe",
+                    }
+                ]
+            },
+        )
+
+    async with (
+        httpx.AsyncClient(transport=httpx.MockTransport(overture_handler)) as overture_client,
+        httpx.AsyncClient(transport=httpx.MockTransport(google_handler)) as google_client,
+    ):
+        provider = OvertureGooglePlaceProvider(
+            OverturePlaceProvider("https://overture.test/places", client=overture_client),
+            GooglePlacesProvider("google-key", client=google_client),
+        )
+        places = await provider.search(
+            RecommendationRequest(
+                entity_type="restaurant",
+                query="coffee",
+                context=TripContext(destination="Seattle"),
+            ),
+            limit=1,
+        )
+
+    assert places[0].provider == "overture"
+    assert places[0].provider_id == "overture-cafe"
+    assert places[0].rating == 4.7
+    assert places[0].metadata["google_place_id"] == "ChIJCafe"
+    assert places[0].metadata["overture_confidence"] == 0.98
 
 
 @pytest.mark.asyncio

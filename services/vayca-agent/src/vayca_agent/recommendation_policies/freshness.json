@@ -1,0 +1,7 @@
+[
+  {"provider": "google_places", "signal_type": "EXISTENCE", "category": "*", "ttl_seconds": 86400},
+  {"provider": "google_places", "signal_type": "RATING", "category": "*", "ttl_seconds": 86400},
+  {"provider": "google_places", "signal_type": "OPERATING_STATUS", "category": "*", "ttl_seconds": 21600},
+  {"provider": "overture", "signal_type": "EXISTENCE", "category": "*", "ttl_seconds": 604800},
+  {"provider": "recommendation_engine", "signal_type": "GLOBAL_QUALITY", "category": "*", "ttl_seconds": 86400}
+]

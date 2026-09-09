@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -139,6 +140,31 @@ def recommendation_choices(options, token):
             }
         )
     return choices or None
+
+
+def recommendation_flow(coordinator, envelope, options, token):
+    """Render recommendation choices in a configured Meta Flow; buttons remain fallback."""
+
+    flow_id = getattr(coordinator, "recommendation_flow_id", None)
+    if envelope.channel.value != "whatsapp" or not flow_id or not token:
+        return None
+    values = [
+        {
+            "id": f"vayca:recommendation:{token}:{index}",
+            "title": str(option.get("title") or f"Option {index + 1}")[:60],
+        }
+        for index, option in enumerate(options[:5])
+        if isinstance(option, dict) and option.get("title")
+    ]
+    if not values:
+        return None
+    return {
+        "id": str(flow_id),
+        "token": token,
+        "screen": "RECOMMENDATIONS",
+        "cta": "Choose",
+        "data": {"form": "vayca_recommendations_v1", "options": values},
+    }
 
 
 class DraftPlan(BaseModel):
@@ -443,6 +469,21 @@ async def plan_reply(coordinator, envelope):
             return None
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
+        flow_response = envelope.metadata.get("flow_response")
+        if not clicked and isinstance(flow_response, Mapping):
+            if flow_response.get("form") == "vayca_recommendations_v1":
+                selected = next(
+                    (
+                        flow_response.get(key)
+                        for key in ("selection", "selected_option", "choice", "option")
+                        if flow_response.get(key) is not None
+                    ),
+                    None,
+                )
+                if isinstance(selected, Mapping):
+                    selected = selected.get("id") or selected.get("value")
+                if isinstance(selected, str) and selected.startswith("vayca:recommendation:"):
+                    clicked = selected
         from .runtime import _query_intent
 
         if clicked.startswith("vayca:recommendation:"):
@@ -745,6 +786,8 @@ async def plan_reply(coordinator, envelope):
     lowered = text.casefold()
     intent = plan_intent(text)
     if intent == "recommend":
+        from vayca_agent.recommendation import RecommendationMode
+
         from .recommendations import recommend
 
         interests = metadata.get("trip_interests", {}).get(str(trip_id), {}).get("text", "")
@@ -844,6 +887,11 @@ async def plan_reply(coordinator, envelope):
                 interests=interests,
                 run_id=envelope.metadata.get("agent_run_id"),
                 received_at=envelope.timestamp,
+                mode=(
+                    RecommendationMode.DISCOVERY
+                    if any(term in lowered for term in ("hidden gem", "offbeat", "niche"))
+                    else RecommendationMode.SAFE
+                ),
             )
         except ValueError as exc:
             reply = str(exc)

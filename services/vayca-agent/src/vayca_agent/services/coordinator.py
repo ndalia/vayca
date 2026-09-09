@@ -110,6 +110,7 @@ class ApplicationCoordinator:
     flight_service: FlightService | None = None
     onboarding_flow_id: str | None = None
     preference_flow_id: str | None = None
+    recommendation_flow_id: str | None = None
     learning_model: Any | None = None
     planning_model: Any | None = None
     itinerary_base_url: str | None = None

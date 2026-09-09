@@ -6,7 +6,7 @@ import hashlib
 import json
 import re
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from time import monotonic
 from typing import Protocol
 
@@ -15,6 +15,7 @@ import httpx
 from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
+from .freshness import evidence_expires_at
 from .models import LocationIntent, Place, ProviderEvidence, RecommendationRequest
 from .route import PlaceRouteEstimate, RouteEstimate
 
@@ -86,17 +87,23 @@ class SearchProviderPlaceAdapter:
             ProviderEvidence(
                 source_type="place_provider",
                 source_name=self.name,
-                signal_type="existence",
+                signal_type="EXISTENCE",
                 value=True,
                 normalized_value=float(place.metadata.get("existence_confidence", 0.95)),
                 observed_at=observed_at,
-                expires_at=observed_at + timedelta(hours=24),
+                expires_at=evidence_expires_at(
+                    self.name, "EXISTENCE", place.entity_type, observed_at
+                ),
                 reliability_weight=0.8,
             )
         ]
 
     def _place(self, result: SearchResult, entity_type: str, position: int) -> Place:
         metadata = dict(result.metadata)
+        metadata.setdefault(
+            "evidence_expires_at",
+            evidence_expires_at(self.name, "EXISTENCE", entity_type, datetime.now(UTC)).isoformat(),
+        )
         return Place(
             id=f"{self.name}:{result.url}",
             entity_type=entity_type,
@@ -116,6 +123,205 @@ class SearchProviderPlaceAdapter:
             description=result.snippet,
             metadata={"retrieval_position": position, **metadata},
         )
+
+
+class OverturePlaceProvider:
+    """Discovery adapter for an Overture-compatible POI endpoint.
+
+    Overture supplies existence and location facts only. Quality evidence is
+    deliberately left unset until a separate enrichment provider contributes it.
+    """
+
+    name = "overture"
+
+    def __init__(
+        self,
+        base_url: str,
+        *,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        if not base_url.strip():
+            raise ValueError("Overture base URL is required")
+        self._base_url = base_url.rstrip("/")
+        self._client = client or httpx.AsyncClient(timeout=15)
+        self._owns_client = client is None
+
+    async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
+        response = await self._client.get(
+            self._base_url,
+            params={
+                "q": _provider_query(request),
+                "limit": min(max(limit, 1), 100),
+            },
+        )
+        response.raise_for_status()
+        payload = response.json()
+        values = payload.get("features") if isinstance(payload, dict) else None
+        if values is None and isinstance(payload, dict):
+            values = payload.get("places") or payload.get("results")
+        if not isinstance(values, list):
+            raise ValueError("Overture response did not include places")
+        entity_type = "restaurant" if request.entity_type == "restaurant" else request.entity_type
+        return [
+            place
+            for place in (
+                self._normalize(value, entity_type, index)
+                for index, value in enumerate(values, 1)
+            )
+            if place is not None
+        ]
+
+    async def details(self, place: Place) -> Place:
+        return place
+
+    async def evidence(self, place: Place) -> list[ProviderEvidence]:
+        observed_at = datetime.now(UTC)
+        return [
+            ProviderEvidence(
+                source_type="discovery_provider",
+                source_name=self.name,
+                signal_type="EXISTENCE",
+                value=True,
+                normalized_value=float(place.metadata.get("existence_confidence", 0.5)),
+                observed_at=observed_at,
+                expires_at=evidence_expires_at(
+                    self.name, "EXISTENCE", place.entity_type, observed_at
+                ),
+                reliability_weight=0.65,
+            )
+        ]
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self._client.aclose()
+
+    def _normalize(self, value, entity_type: str, position: int) -> Place | None:
+        if not isinstance(value, dict):
+            return None
+        properties = value.get("properties") if isinstance(value.get("properties"), dict) else value
+        provider_id = _text(
+            properties.get("id")
+            or properties.get("element_id")
+            or properties.get("place_id")
+            or value.get("id")
+        )
+        name_value = properties.get("name") or properties.get("display_name")
+        if isinstance(name_value, dict):
+            name_value = name_value.get("primary") or name_value.get("text")
+        name = _text(name_value)
+        if not provider_id or not name:
+            return None
+        geometry = value.get("geometry") if isinstance(value.get("geometry"), dict) else {}
+        coordinates = geometry.get("coordinates")
+        longitude = latitude = None
+        if isinstance(coordinates, (list, tuple)) and len(coordinates) >= 2:
+            longitude = _number(coordinates[0], -180, 180)
+            latitude = _number(coordinates[1], -90, 90)
+        if latitude is None:
+            latitude = _number(properties.get("latitude"), -90, 90)
+            longitude = _number(properties.get("longitude"), -180, 180)
+        categories = _overture_categories(properties.get("categories"))
+        existence = properties.get("confidence", properties.get("existence_confidence", 0.5))
+        existence_confidence = _bounded_number(existence, 0, 1, 0.5)
+        return Place(
+            id=f"{self.name}:{provider_id}",
+            entity_type=entity_type,
+            provider=self.name,
+            provider_id=provider_id,
+            name=name,
+            address=_text(properties.get("address") or properties.get("formatted_address")),
+            latitude=latitude,
+            longitude=longitude,
+            categories=categories,
+            website=_text(properties.get("website")),
+            phone=_text(properties.get("phone")),
+            metadata={
+                "retrieval_position": position,
+                "existence_confidence": existence_confidence,
+                "overture_confidence": existence_confidence,
+                "operating_status": _text(properties.get("operating_status")) or "UNKNOWN",
+                "evidence_source_count": 1,
+                "evidence_expires_at": evidence_expires_at(
+                    self.name, "EXISTENCE", entity_type, datetime.now(UTC)
+                ).isoformat(),
+            },
+        )
+
+
+class OvertureGooglePlaceProvider:
+    """Discover broadly with Overture, then enrich only a bounded shortlist in Google."""
+
+    name = "overture_google"
+
+    def __init__(
+        self,
+        discovery: OverturePlaceProvider,
+        enrichment: GooglePlacesProvider,
+        *,
+        shortlist_multiplier: int = 2,
+    ) -> None:
+        self.discovery = discovery
+        self.enrichment = enrichment
+        self.shortlist_multiplier = max(1, shortlist_multiplier)
+
+    async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
+        discovered = await self.discovery.search(
+            request, limit=min(100, max(limit * 5, 20))
+        )
+        shortlist = [
+            place
+            for place in discovered
+            if float(place.metadata.get("existence_confidence", 0)) >= 0.5
+        ][: min(
+            max(limit * self.shortlist_multiplier, limit),
+            max(0, request.provider_call_budget - 1),
+        )]
+        enriched: list[Place] = []
+        self.last_search_provider_calls = 1
+        for place in shortlist:
+            self.last_search_provider_calls += 1
+            try:
+                google = await self.enrichment.enrich(place)
+            except (httpx.HTTPError, ValueError):
+                continue
+            if google.provider != self.enrichment.name or not google.provider_id:
+                continue
+            enriched.append(
+                place.model_copy(
+                    update={
+                        "address": google.address or place.address,
+                        "latitude": google.latitude or place.latitude,
+                        "longitude": google.longitude or place.longitude,
+                        "categories": google.categories or place.categories,
+                        "price_level": google.price_level,
+                        "rating": google.rating,
+                        "review_count": google.review_count,
+                        "website": google.website or place.website,
+                        "metadata": {
+                            **place.metadata,
+                            **google.metadata,
+                            "discovery_provider": self.discovery.name,
+                            "google_place_id": google.provider_id,
+                            "evidence_source_count": 2,
+                        },
+                    }
+                )
+            )
+        # Keep un-enriched discovery rows only as evidence-bound candidates; the
+        # PROVEN_ONLY gate will reject them rather than letting them pad results.
+        return [*enriched, *[place for place in shortlist if place not in enriched]]
+
+    async def details(self, place: Place) -> Place:
+        return await self.enrichment.details(place)
+
+    async def evidence(self, place: Place) -> Sequence[ProviderEvidence]:
+        discovery = await self.discovery.evidence(place)
+        enriched = await self.enrichment.evidence(place)
+        return [*discovery, *enriched]
+
+    async def aclose(self) -> None:
+        await self.discovery.aclose()
+        await self.enrichment.aclose()
 
 
 class GooglePlacesProvider:
@@ -151,9 +357,37 @@ class GooglePlacesProvider:
         self._base_url = base_url.rstrip("/")
         self._client = client or httpx.AsyncClient(timeout=15)
         self._owns_client = client is None
+        self.last_search_provider_calls = 0
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
         query = _provider_query(request)
+        places = await self._search_values(query, limit=limit)
+        entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
+        return [
+            place
+            for place in (
+                self._normalize(item, entity_type, index)
+                for index, item in enumerate(places, 1)
+            )
+            if place is not None
+        ]
+
+    async def enrich(self, place: Place) -> Place:
+        query = " ".join(part for part in (place.name, place.address) if part)
+        values = await self._search_values(query, limit=3)
+        entity_type = "restaurant" if place.entity_type == "restaurant" else "activity"
+        normalized = [
+            item
+            for item in (
+                self._normalize(value, entity_type, index)
+                for index, value in enumerate(values, 1)
+            )
+            if item is not None
+        ]
+        return normalized[0] if normalized else place
+
+    async def _search_values(self, query: str, *, limit: int) -> list[dict]:
+        self.last_search_provider_calls = 1
         response = await self._client.post(
             f"{self._base_url}/places:searchText",
             headers={
@@ -167,15 +401,7 @@ class GooglePlacesProvider:
         places = payload.get("places") if isinstance(payload, dict) else None
         if not isinstance(places, list):
             raise ValueError("Google Places response did not include places")
-        entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
-        return [
-            place
-            for place in (
-                self._normalize(item, entity_type, index)
-                for index, item in enumerate(places, 1)
-            )
-            if place is not None
-        ]
+        return places
 
     async def details(self, place: Place) -> Place:
         return place
@@ -184,18 +410,53 @@ class GooglePlacesProvider:
         """Expose short-lived derived evidence without retaining raw provider payloads."""
 
         observed_at = datetime.now(UTC)
-        return [
+        evidence = [
             ProviderEvidence(
                 source_type="place_provider",
                 source_name=self.name,
-                signal_type="existence",
+                signal_type="EXISTENCE",
                 value=True,
                 normalized_value=float(place.metadata.get("existence_confidence", 0.95)),
                 observed_at=observed_at,
-                expires_at=observed_at + timedelta(hours=24),
+                expires_at=evidence_expires_at(
+                    self.name, "EXISTENCE", place.entity_type, observed_at
+                ),
                 reliability_weight=0.8,
             )
         ]
+        if place.rating is not None:
+            evidence.append(
+                ProviderEvidence(
+                    source_type="place_provider",
+                    source_name=self.name,
+                    signal_type="RATING",
+                    value=place.rating,
+                    normalized_value=place.rating / 5,
+                    observed_at=observed_at,
+                    expires_at=evidence_expires_at(
+                        self.name, "RATING", place.entity_type, observed_at
+                    ),
+                    reliability_weight=0.8,
+                    metadata={"review_count": place.review_count},
+                )
+            )
+        status = place.metadata.get("business_status")
+        if status:
+            evidence.append(
+                ProviderEvidence(
+                    source_type="place_provider",
+                    source_name=self.name,
+                    signal_type="OPERATING_STATUS",
+                    value=status,
+                    normalized_value=1.0 if status == "OPERATIONAL" else 0.0,
+                    observed_at=observed_at,
+                    expires_at=evidence_expires_at(
+                        self.name, "OPERATING_STATUS", place.entity_type, observed_at
+                    ),
+                    reliability_weight=0.9,
+                )
+            )
+        return evidence
 
     async def aclose(self) -> None:
         if self._owns_client:
@@ -232,6 +493,9 @@ class GooglePlacesProvider:
                 "business_status": _text(value.get("businessStatus")),
                 "existence_confidence": 0.95,
                 "evidence_source_count": 1,
+                "evidence_expires_at": evidence_expires_at(
+                    self.name, "EXISTENCE", entity_type, datetime.now(UTC)
+                ).isoformat(),
             },
         )
 
@@ -341,14 +605,22 @@ class CachedPlaceProvider:
         self._clock = clock
         self._search_cache: dict[str, tuple[float, tuple[Place, ...]]] = {}
         self._details_cache: dict[str, tuple[float, Place]] = {}
+        self.last_search_cache_hit = False
+        self.last_search_provider_calls = 0
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
         key = _request_cache_key(request, limit)
         now = self._clock()
         cached = self._search_cache.get(key)
         if cached is not None and cached[0] > now:
+            self.last_search_cache_hit = True
+            self.last_search_provider_calls = 0
             return list(cached[1])
+        self.last_search_cache_hit = False
         places = tuple(await self.provider.search(request, limit=limit))
+        self.last_search_provider_calls = int(
+            getattr(self.provider, "last_search_provider_calls", 1)
+        )
         self._put(self._search_cache, key, places, now)
         return list(places)
 
@@ -392,9 +664,12 @@ class CachedPlaceProvider:
 def _request_cache_key(request: RecommendationRequest, limit: int) -> str:
     context = request.context.model_dump(mode="json")
     context.pop("trip_id", None)
+    context.pop("execution", None)
+    context.pop("replan", None)
     payload = {
         "entity_type": request.entity_type,
         "query": request.query,
+        "mode": request.mode.value,
         "intent": request.intent.model_dump(mode="json") if request.intent else None,
         "constraints": request.constraints.model_dump(mode="json"),
         "context": context,
@@ -416,6 +691,14 @@ def _provider_query(request: RecommendationRequest) -> str:
         and context.route_destination
     ):
         return f"{query} along the route from {context.route_origin} to {context.route_destination}"
+    nearby = {
+        LocationIntent.NEAR_CURRENT_LOCATION: context.current_location,
+        LocationIntent.NEAR_NEXT_ITINERARY_STOP: context.next_commitment_location,
+        LocationIntent.NEAR_HOTEL: context.hotel_location,
+        LocationIntent.NEAR_DESTINATION: context.destination,
+    }.get(context.location_intent)
+    if nearby:
+        return f"{query} near {nearby}"
     if context.destination:
         return f"{query} in {context.destination}"
     return query
@@ -462,6 +745,20 @@ def _google_price_level(value) -> int | None:
         "PRICE_LEVEL_EXPENSIVE": 3,
         "PRICE_LEVEL_VERY_EXPENSIVE": 4,
     }.get(value)
+
+
+def _bounded_number(value, minimum: float, maximum: float, fallback: float) -> float:
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return max(minimum, min(maximum, float(value)))
+    return fallback
+
+
+def _overture_categories(value) -> list[str]:
+    if isinstance(value, dict):
+        values = [value.get("primary"), *(value.get("alternate") or [])]
+    else:
+        values = value if isinstance(value, (list, tuple, set)) else []
+    return [item.strip() for item in values if isinstance(item, str) and item.strip()][:30]
 
 
 def _duration_seconds(value) -> float | None:

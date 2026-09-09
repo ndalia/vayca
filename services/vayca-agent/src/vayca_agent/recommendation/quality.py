@@ -43,6 +43,18 @@ def assess_place(
     now = now or datetime.now(UTC)
     metadata = place.metadata
     status = str(metadata.get("business_status") or metadata.get("operating_status") or "").upper()
+    if _freshness(metadata, now) <= 0:
+        return PlaceAssessment(
+            tier=RecommendationTier.REJECTED,
+            eligible=False,
+            global_quality_score=0,
+            recommendation_confidence=0,
+            popularity_score=0,
+            source_consensus_score=0,
+            freshness_score=0,
+            data_quality_score=0,
+            rejection_reasons=["stale_evidence"],
+        )
     if status in {"CLOSED_PERMANENTLY", "CLOSED", "PERMANENTLY_CLOSED"}:
         return PlaceAssessment(
             tier=RecommendationTier.REJECTED,
@@ -85,15 +97,27 @@ def assess_place(
     operational = 1.0 if status in {"OPERATIONAL", "OPEN"} else 0.75
     consensus = _bounded(metadata.get("source_consensus_score"), _source_consensus(metadata))
     editorial = _bounded(metadata.get("editorial_score"), 0.0)
-    freshness = _bounded(metadata.get("freshness_score"), 0.75)
+    freshness = _freshness(metadata, now)
     data_quality = _data_quality(place)
+    quality_weights = {
+        "bayesian_rating": 0.42,
+        "popularity": 0.20,
+        "editorial": 0.10,
+        "consensus": 0.10,
+        "freshness": 0.08,
+        "data_quality": 0.10,
+        **policy.quality_weights,
+    }
     quality = _weighted(
-        (None if bayesian_rating is None else (bayesian_rating - 1) / 4, 0.42),
-        (popularity, 0.20),
-        (editorial, 0.10),
-        (consensus, 0.10),
-        (freshness, 0.08),
-        (data_quality, 0.10),
+        (
+            None if bayesian_rating is None else (bayesian_rating - 1) / 4,
+            quality_weights["bayesian_rating"],
+        ),
+        (popularity, quality_weights["popularity"]),
+        (editorial, quality_weights["editorial"]),
+        (consensus, quality_weights["consensus"]),
+        (freshness, quality_weights["freshness"]),
+        (data_quality, quality_weights["data_quality"]),
     )
     confidence = _weighted(
         (existence, 0.30),
@@ -102,7 +126,7 @@ def assess_place(
         (consensus, 0.15),
         (freshness, 0.10),
     )
-    tier = _tier(quality, confidence, review_count, policy)
+    thresholds = _thresholds(place, policy)
     reasons = []
     if bayesian_rating is None:
         reasons.append("missing_rating_evidence")
@@ -110,7 +134,12 @@ def assess_place(
         reasons.append("limited_review_volume")
     if status not in {"OPERATIONAL", "OPEN"}:
         reasons.append("operating_status_not_confirmed")
-    eligible = _eligible(tier, confidence, policy)
+    tier = (
+        RecommendationTier.INSUFFICIENT_EVIDENCE
+        if bayesian_rating is None and editorial <= 0
+        else _tier(quality, confidence, review_count, policy, thresholds)
+    )
+    eligible = _eligible(tier, confidence, policy, thresholds)
     if not eligible and tier not in {
         RecommendationTier.REJECTED,
         RecommendationTier.INSUFFICIENT_EVIDENCE,
@@ -138,20 +167,21 @@ def _tier(
     confidence: float,
     review_count: int,
     policy: RecommendationPolicy,
+    thresholds: dict[str, float | int],
 ) -> RecommendationTier:
     if (
-        review_count >= policy.min_reviews_for_proven
-        and quality >= policy.min_proven_quality
-        and confidence >= policy.min_proven_confidence
+        review_count >= thresholds["min_reviews_for_proven"]
+        and quality >= thresholds["min_proven_quality"]
+        and confidence >= thresholds["min_proven_confidence"]
     ):
         return RecommendationTier.PROVEN
     if (
-        review_count >= policy.min_reviews_for_trusted
-        and quality >= policy.min_trusted_quality
-        and confidence >= policy.min_trusted_confidence
+        review_count >= thresholds["min_reviews_for_trusted"]
+        and quality >= thresholds["min_trusted_quality"]
+        and confidence >= thresholds["min_trusted_confidence"]
     ):
         return RecommendationTier.TRUSTED
-    if confidence >= policy.min_discovery_confidence:
+    if confidence >= thresholds["min_discovery_confidence"]:
         return RecommendationTier.DISCOVERY
     return RecommendationTier.INSUFFICIENT_EVIDENCE
 
@@ -160,16 +190,33 @@ def _eligible(
     tier: RecommendationTier,
     confidence: float,
     policy: RecommendationPolicy,
+    thresholds: dict[str, float | int],
 ) -> bool:
     if tier is RecommendationTier.PROVEN:
-        return True
+        return confidence >= thresholds["min_proven_confidence"]
     if tier is RecommendationTier.TRUSTED:
-        return policy.allow_trusted and confidence >= policy.min_trusted_confidence
+        return policy.allow_trusted and confidence >= thresholds["min_trusted_confidence"]
     return policy.allow_discovery and tier is RecommendationTier.DISCOVERY
 
 
 def _bounded(value, fallback: float) -> float:
     return max(0.0, min(1.0, float(value))) if isinstance(value, (int, float)) else fallback
+
+
+def _freshness(metadata: dict, now: datetime) -> float:
+    value = _bounded(metadata.get("freshness_score"), 0.75)
+    expires_at = metadata.get("evidence_expires_at")
+    if isinstance(expires_at, str):
+        try:
+            expires_at = datetime.fromisoformat(expires_at)
+        except ValueError:
+            expires_at = None
+    if isinstance(expires_at, datetime):
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if now >= expires_at:
+            return 0.0
+    return value
 
 
 def _weighted(*parts: tuple[float | None, float]) -> float:
@@ -194,6 +241,47 @@ def _data_quality(place: Place) -> float:
         bool(place.name),
     )
     return sum(fields) / len(fields)
+
+
+def _thresholds(place: Place, policy: RecommendationPolicy) -> dict[str, float | int]:
+    """Select a category/market override while preserving a conservative floor."""
+
+    defaults: dict[str, float | int] = {
+        "min_proven_confidence": policy.min_proven_confidence,
+        "min_proven_quality": policy.min_proven_quality,
+        "min_trusted_confidence": policy.min_trusted_confidence,
+        "min_trusted_quality": policy.min_trusted_quality,
+        "min_discovery_confidence": policy.min_discovery_confidence,
+        "min_reviews_for_trusted": policy.min_reviews_for_trusted,
+        "min_reviews_for_proven": policy.min_reviews_for_proven,
+    }
+    floors: dict[str, float | int] = {
+        "min_proven_confidence": 0.60,
+        "min_proven_quality": 0.55,
+        "min_trusted_confidence": 0.45,
+        "min_trusted_quality": 0.45,
+        "min_discovery_confidence": 0.25,
+        "min_reviews_for_trusted": 3,
+        "min_reviews_for_proven": 10,
+    }
+    density = place.metadata.get("market_density")
+    keys = (
+        f"{place.entity_type}:{density}" if isinstance(density, str) and density else None,
+        place.entity_type,
+        "default",
+    )
+    for key in keys:
+        if key is None:
+            continue
+        override = policy.threshold_overrides.get(key)
+        if isinstance(override, dict):
+            for field, value in override.items():
+                if field in defaults and isinstance(value, (int, float)):
+                    # ponytail: overrides may only lower thresholds to a conservative floor.
+                    bounded = max(0, value) if "reviews" in field else max(0.0, min(1.0, value))
+                    defaults[field] = max(floors[field], bounded)
+            break
+    return defaults
 
 
 def _percentile(value: float | int | None, values: Sequence[float | int]) -> float:

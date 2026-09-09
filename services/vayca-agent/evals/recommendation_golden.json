@@ -18,5 +18,14 @@
     ],
     "expected_top": "Reliable",
     "expected_excluded": ["Closed"]
+  },
+  {
+    "case_id": "missing-quality-evidence-is-never-endorsed",
+    "query": "dinner",
+    "places": [
+      {"name": "Unrated Place", "rating": null, "review_count": 500}
+    ],
+    "expected_top": null,
+    "expected_excluded": ["Unrated Place"]
   }
 ]

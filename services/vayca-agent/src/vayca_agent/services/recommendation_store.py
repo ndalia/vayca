@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 from uuid import UUID
@@ -21,6 +21,7 @@ from vayca_agent.db.models import (
     RecommendationFeatureRecord,
     RecommendationRequestRecord,
 )
+from vayca_agent.recommendation.freshness import evidence_expires_at
 from vayca_agent.recommendation.identity import normalize_name
 from vayca_agent.recommendation.models import RecommendationRequest, RecommendationResult
 
@@ -69,7 +70,7 @@ class RecommendationStore:
                     ranking_strategy="",
                     ranking_version="",
                     status="running",
-                    context_snapshot=request.context.model_dump(mode="json"),
+                    context_snapshot=_durable_context_snapshot(request.context),
                     taste_evidence_keys=list(taste_evidence_keys)[:20],
                     data_provenance={
                         "source": "recommendation_pipeline",
@@ -124,6 +125,8 @@ class RecommendationStore:
                 "provider_calls": result.provider_calls,
                 "provider_failures": result.provider_failures,
                 "provider_latency_ms": result.provider_latency_ms,
+                "provider_cache_hit": result.provider_cache_hit,
+                "provider_estimated_cost": result.provider_estimated_cost,
             }
             for evaluation in result.candidate_evaluations:
                 canonical_place_id = await _upsert_canonical_place(
@@ -134,6 +137,7 @@ class RecommendationStore:
                     policy_id=result.policy,
                     policy_version=result.policy_version,
                     feature_version=result.feature_version,
+                    provider_evidence=evaluation.evidence,
                 )
                 candidate = RecommendationCandidateRecord(
                     tenant_id=tenant_id,
@@ -153,6 +157,8 @@ class RecommendationStore:
                         "assessment": evaluation.assessment.model_dump(mode="json")
                         if evaluation.assessment
                         else None,
+                        "reasons": evaluation.reasons,
+                        "evidence_count": len(evaluation.evidence),
                     },
                 )
                 uow.session.add(candidate)
@@ -184,6 +190,8 @@ class RecommendationStore:
                         "provider_calls": result.provider_calls,
                         "provider_failures": result.provider_failures,
                         "provider_latency_ms": result.provider_latency_ms,
+                        "provider_cache_hit": result.provider_cache_hit,
+                        "provider_estimated_cost": result.provider_estimated_cost,
                     },
                     data_provenance={"source": "recommendation_pipeline"},
                 )
@@ -285,6 +293,14 @@ def _decimal(value: float | None) -> Decimal | None:
     return Decimal(str(value)) if value is not None else None
 
 
+def _durable_context_snapshot(context) -> dict[str, Any]:
+    """Keep replan intent, but never persist ephemeral execution location by default."""
+
+    snapshot = context.model_dump(mode="json")
+    snapshot.pop("execution", None)
+    return snapshot
+
+
 async def _upsert_canonical_place(
     session,
     tenant_id: UUID,
@@ -294,6 +310,7 @@ async def _upsert_canonical_place(
     policy_id: str,
     policy_version: int,
     feature_version: str,
+    provider_evidence=(),
 ) -> UUID:
     """Persist a tenant-scoped identity plus derived score, never raw Google payloads."""
 
@@ -350,21 +367,26 @@ async def _upsert_canonical_place(
             session.add(canonical)
             await session.flush()
         if place.provider_id:
-            session.add(
-                PlaceExternalIdentity(
-                    tenant_id=tenant_id,
-                    place_id=canonical.id,
-                    provider=place.provider,
-                    provider_place_id=place.provider_id,
-                    match_confidence=Decimal("1.0"),
-                    metadata_json={
-                        "retention": "identifier_only"
-                        if place.provider == "google_places"
-                        else "provider_normalized"
-                    },
-                )
+            await _attach_external_identity(
+                session,
+                tenant_id,
+                canonical.id,
+                place.provider,
+                place.provider_id,
+                retention="identifier_only"
+                if place.provider == "google_places"
+                else "provider_normalized",
             )
-            await session.flush()
+    google_place_id = str(place.metadata.get("google_place_id") or "").strip()
+    if google_place_id and place.provider != "google_places":
+        await _attach_external_identity(
+            session,
+            tenant_id,
+            canonical.id,
+            "google_places",
+            google_place_id,
+            retention="identifier_only",
+        )
     if assessment is not None:
         now = datetime.now(UTC)
         session.add(
@@ -380,7 +402,9 @@ async def _upsert_canonical_place(
                 },
                 normalized_value=Decimal(str(assessment.global_quality_score)),
                 observed_at=now,
-                expires_at=now + timedelta(hours=24),
+                expires_at=evidence_expires_at(
+                    "recommendation_engine", "GLOBAL_QUALITY", place.entity_type, now
+                ),
                 reliability_weight=Decimal("1.0"),
                 metadata_json={"policy": policy_id, "policy_version": policy_version},
             )
@@ -415,7 +439,58 @@ async def _upsert_canonical_place(
             for key, value in values.items():
                 setattr(score, key, value)
         await session.flush()
+    for evidence in provider_evidence:
+        session.add(
+            PlaceEvidenceRecord(
+                tenant_id=tenant_id,
+                place_id=canonical.id,
+                source_type=evidence.source_type,
+                source_name=evidence.source_name,
+                signal_type=evidence.signal_type,
+                value_json=evidence.value,
+                normalized_value=_decimal(evidence.normalized_value),
+                observed_at=evidence.observed_at,
+                expires_at=evidence.expires_at,
+                reliability_weight=Decimal(str(evidence.reliability_weight)),
+                metadata_json={"retention": "normalized", **evidence.metadata},
+            )
+        )
+    if provider_evidence:
+        await session.flush()
     return canonical.id
+
+
+async def _attach_external_identity(
+    session,
+    tenant_id: UUID,
+    place_id: UUID,
+    provider: str,
+    provider_place_id: str,
+    *,
+    retention: str,
+) -> None:
+    identity = await session.scalar(
+        select(PlaceExternalIdentity).where(
+            PlaceExternalIdentity.tenant_id == tenant_id,
+            PlaceExternalIdentity.provider == provider,
+            PlaceExternalIdentity.provider_place_id == provider_place_id,
+        )
+    )
+    if identity is not None:
+        if identity.place_id == place_id:
+            identity.last_seen_at = datetime.now(UTC)
+        return
+    session.add(
+        PlaceExternalIdentity(
+            tenant_id=tenant_id,
+            place_id=place_id,
+            provider=provider,
+            provider_place_id=provider_place_id,
+            match_confidence=Decimal("1.0"),
+            metadata_json={"retention": retention},
+        )
+    )
+    await session.flush()
 
 
 def _place_snapshot(place) -> dict[str, Any]:

@@ -6,7 +6,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlparse
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
@@ -17,7 +17,10 @@ from vayca_agent.recommendation import (
     LocationIntent,
     Place,
     RecommendationCandidate,
+    RecommendationMode,
+    ReplanState,
     TripContext,
+    TripExecutionContext,
     default_engine,
     default_pack_loader,
     parse_recommendation_query,
@@ -32,6 +35,7 @@ from .trip_dna import build_trip_dna
 
 class RecommendationRequest(BaseModel):
     query: str = Field(min_length=5, max_length=300)
+    mode: RecommendationMode = RecommendationMode.SAFE
 
 
 class Option(BaseModel):
@@ -267,15 +271,27 @@ async def _explicit_taste(repo, tenant_id, user_id):
     )
 
 
-def _trip_recommendation_context(view, query: str, *, received_at: datetime | None = None):
+def _trip_recommendation_context(
+    view,
+    query: str,
+    *,
+    received_at: datetime | None = None,
+    preference_text: str = "",
+):
     """Derive bounded route context from known itinerary items; never invent a location."""
 
-    lowered = query.casefold()
+    lowered = f"{query} {preference_text}".casefold()
     location_intent = LocationIntent.FLEXIBLE
     if any(term in lowered for term in ("along the way", "on the way", "between")):
         location_intent = LocationIntent.ALONG_ROUTE
-    elif "next stop" in lowered or "next activity" in lowered:
+    elif (
+        "next stop" in lowered
+        or "next activity" in lowered
+        or "near there" in lowered
+    ):
         location_intent = LocationIntent.NEAR_NEXT_ITINERARY_STOP
+    elif "before that" in lowered or "before my reservation" in lowered:
+        location_intent = LocationIntent.WITHIN_ITINERARY_GAP
     elif "hotel" in lowered:
         location_intent = LocationIntent.NEAR_HOTEL
     elif any(term in lowered for term in ("nearby", "near me", "around here")):
@@ -283,12 +299,24 @@ def _trip_recommendation_context(view, query: str, *, received_at: datetime | No
     detour = DetourPreference.UNKNOWN
     if any(
         term in lowered
-        for term in ("nothing out of the way", "stay close", "close to the itinerary")
+        for term in (
+            "nothing out of the way",
+            "stay close",
+            "close to the itinerary",
+            "keep it on route",
+            "less backtracking",
+        )
     ):
         detour = DetourPreference.MINIMIZE_DETOURS
     elif any(
         term in lowered
-        for term in ("worth going out of the way", "absolute best", "worth the detour")
+        for term in (
+            "worth going out of the way",
+            "absolute best",
+            "worth the detour",
+            "make it a destination",
+            "detour for a great meal",
+        )
     ):
         detour = DetourPreference.DESTINATION_WORTHY
     now = received_at or datetime.now(UTC)
@@ -311,6 +339,90 @@ def _trip_recommendation_context(view, query: str, *, received_at: datetime | No
             0,
             int((datetime.fromisoformat(upcoming["starts_at"]) - now).total_seconds() / 60),
         )
+    locations = [
+        item.get("location")
+        for item in scheduled
+        if isinstance(item.get("location"), str) and item["location"].strip()
+    ]
+    upcoming_items = [
+        item
+        for item in scheduled
+        if datetime.fromisoformat(item["starts_at"]) >= now
+    ]
+    user_state = next(
+        (
+            state
+            for state, terms in {
+                "tired": ("tired", "exhausted"),
+                "hungry": ("hungry",),
+                "running late": ("running late", "behind schedule", "delayed"),
+                "running early": ("running early", "early"),
+                "less walking": ("less walking", "not much walking"),
+            }.items()
+            if any(term in lowered for term in terms)
+        ),
+        None,
+    )
+    travel_mode = next(
+        (mode for mode in ("walking", "driving", "transit", "bicycling") if mode in lowered),
+        None,
+    )
+    replan_terms = any(
+        term in lowered
+        for term in (
+            "skip",
+            "earlier",
+            "later",
+            "replan",
+            "change the plan",
+            "running late",
+            "running early",
+            "less walking",
+            "more time",
+        )
+    )
+    fixed_commitment_ids = []
+    for item in upcoming_items:
+        try:
+            fixed_commitment_ids.append(UUID(item["id"]))
+        except (TypeError, ValueError):
+            continue
+    hotel_location = next(
+        (item.get("location") for item in scheduled if item.get("kind") == "hotel"),
+        None,
+    )
+    execution = TripExecutionContext(
+        current_time=now,
+        current_location=previous.get("location") if previous else None,
+        previous_stop=previous.get("location") if previous else None,
+        current_stop=previous.get("location") if previous else None,
+        next_stop=upcoming.get("location") if upcoming else None,
+        upcoming_stops=list(dict.fromkeys(locations))[:20],
+        hotel_location=hotel_location,
+        travel_mode=travel_mode,
+        available_minutes=available,
+        user_state=user_state,
+        location_source="itinerary_stop" if previous else None,
+        expires_at=now + timedelta(minutes=30),
+    )
+    replan = (
+        ReplanState(
+            objectives=[query[:300]],
+            constraints=[
+                value
+                for value in (
+                    "protect upcoming commitments" if upcoming else None,
+                    f"available_minutes={available}" if available is not None else None,
+                    user_state,
+                )
+                if value
+            ],
+            requested_at=now,
+            fixed_commitment_ids=fixed_commitment_ids,
+        )
+        if replan_terms
+        else None
+    )
     return TripContext(
         trip_id=None,
         destination=view["trip"]["destination"],
@@ -322,12 +434,25 @@ def _trip_recommendation_context(view, query: str, *, received_at: datetime | No
         route_destination=upcoming.get("location") if upcoming else None,
         available_minutes=available,
         next_stop_at=datetime.fromisoformat(upcoming["starts_at"]) if upcoming else None,
+        hotel_location=hotel_location,
+        current_user_state=user_state,
+        execution=execution,
+        replan=replan,
     )
 
 
-async def recommend(coordinator, scope, query, *, interests="", run_id=None, received_at=None):
+async def recommend(
+    coordinator,
+    scope,
+    query,
+    *,
+    interests="",
+    run_id=None,
+    received_at=None,
+    mode=RecommendationMode.SAFE,
+):
     backend = getattr(coordinator, "recommendation_backend", "web")
-    if backend == "google_places":
+    if backend in {"google_places", "overture_google"}:
         if coordinator.place_provider is None:
             raise ValueError("Google Places recommendations are not configured.")
     elif coordinator.recommendation_client is None and coordinator.recommendation_provider is None:
@@ -394,7 +519,12 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
                 "trip_dna_item_count": trip_dna.item_count,
             },
         )
-    context = _trip_recommendation_context(view, query, received_at=received_at)
+    context = _trip_recommendation_context(
+        view,
+        query,
+        preference_text=effective_interests,
+        received_at=received_at,
+    )
     context = context.model_copy(update={"trip_id": trip_id})
     parsed_intent, parsed_constraints = parse_recommendation_query(
         " ".join(part for part in (query, effective_interests) if part)
@@ -411,6 +541,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
         pack_id=pack.id,
         pack_version=pack.version,
         policy=getattr(coordinator, "recommendation_policy", "PROVEN_ONLY"),
+        mode=mode,
         provider_call_budget=getattr(coordinator, "recommendation_provider_call_budget", 25),
     )
     store = getattr(coordinator, "recommendation_store", None)
@@ -449,7 +580,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
                 taste_evidence_keys=taste_evidence_keys,
             )
             store_started = True
-        if backend == "google_places":
+        if backend in {"google_places", "overture_google"}:
             ranking = await default_engine().recommend(
                 coordinator.place_provider,
                 pipeline_request,
@@ -534,7 +665,7 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
             )
         message = (
             "Google Places is unavailable right now. No plans were added."
-            if backend == "google_places"
+            if backend in {"google_places", "overture_google"}
             else "Web research is unavailable right now. No plans were added."
         )
         raise ValueError(message) from None
@@ -566,6 +697,8 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
                 "provider_calls": ranking.provider_calls,
                 "provider_failures": ranking.provider_failures,
                 "provider_latency_ms": ranking.provider_latency_ms,
+                "provider_cache_hit": ranking.provider_cache_hit,
+                "provider_estimated_cost": ranking.provider_estimated_cost,
                 "taste_evidence_count": len(taste_evidence),
                 **{
                     key: getattr(usage, key)
@@ -595,6 +728,8 @@ async def recommend(coordinator, scope, query, *, interests="", run_id=None, rec
             "provider_calls": ranking.provider_calls,
             "provider_failures": ranking.provider_failures,
             "provider_latency_ms": ranking.provider_latency_ms,
+            "provider_cache_hit": ranking.provider_cache_hit,
+            "provider_estimated_cost": ranking.provider_estimated_cost,
         },
         "checked_at": datetime.now(UTC).isoformat(),
         "notice": "Ideas, not bookings. Reserve opens the venue's booking page; check availability "
