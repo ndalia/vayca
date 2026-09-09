@@ -6,6 +6,7 @@ from uuid import uuid4
 import httpx
 import pytest
 
+from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.main import create_app
 
 
@@ -36,6 +37,8 @@ async def test_public_boundary_and_embedded_worker_lifecycle(monkeypatch):
             home = await client.get("/")
             assert home.status_code == 200
             assert "VAYCA" in home.text
+            for detail in ("whatsapp", "reservation", "evidence", "disruption", "flight"):
+                assert detail not in home.text.lower()
             for path in ("/styles.css", "/script.js", "/assets/hero-train.jpg"):
                 assert (await client.get(path)).status_code == 200
             for path in ("/docs", "/openapi.json", "/ready", "/v1/trips", "/itinerary/api/admin"):
@@ -57,3 +60,47 @@ async def test_stopped_worker_fails_liveness(monkeypatch):
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             assert (await client.get("/health")).status_code == 503
+
+
+@pytest.mark.asyncio
+async def test_request_throttle_rejects_overlapping_work():
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    class SlowCoordinator:
+        async def process_message(
+            self, envelope: IncomingEnvelope, *, thread_id: str
+        ) -> dict[str, str]:
+            del envelope, thread_id
+            started.set()
+            await release.wait()
+            return {"status": "completed", "response_text": "ok"}
+
+    settings = SimpleNamespace(
+        app_env="test",
+        internal_api_key="internal-secret",
+        request_max_in_flight=1,
+    )
+    app = create_app(settings=settings, coordinator=SlowCoordinator())
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        first = asyncio.create_task(
+            client.post(
+                "/v1/messages",
+                headers={"X-Internal-API-Key": "internal-secret"},
+                json={"text": "first"},
+            )
+        )
+        await asyncio.wait_for(started.wait(), 1)
+        second = await client.post(
+            "/v1/messages",
+            headers={"X-Internal-API-Key": "internal-secret"},
+            json={"text": "second"},
+        )
+        release.set()
+        first_response = await first
+
+    assert second.status_code == 429
+    assert second.headers["retry-after"] == "1"
+    assert first_response.status_code == 200

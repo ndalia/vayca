@@ -41,6 +41,7 @@ from vayca_agent.api.schemas import (
     TripPersonRequest,
     WhatsAppLinkRequest,
 )
+from vayca_agent.api.throttle import RequestThrottle
 from vayca_agent.channels.loopmessage import (
     LoopMessageWebhookAuthError,
     normalize_loopmessage_inbound,
@@ -510,6 +511,11 @@ def create_app(
         lifespan=lifespan,
     )
     app.state.settings = settings
+    # ponytail: process-local gate; Cloud Run max=1 keeps this global for the MVP,
+    # move the limit to the edge or a shared store when the service scales out.
+    app.state.request_throttle = RequestThrottle(
+        int(getattr(settings, "request_max_in_flight", 20))
+    )
     if injected is not None:
         app.state.container = injected
     app.mount(
@@ -537,18 +543,34 @@ def create_app(
         request_id = _request_id(request)
         started = time.perf_counter()
         status_code = 500
+        acquired = False
         try:
             if getattr(settings, "public_channel_only", False):
                 from vayca_agent.api.public_routes import allowed
 
                 if not allowed(request.method, request.url.path):
                     status_code = 404
-                    return JSONResponse({"detail": "Not Found"}, status_code=404)
+                    response = JSONResponse({"detail": "Not Found"}, status_code=404)
+                    response.headers["x-request-id"] = request_id
+                    return response
+            if request.url.path != "/health":
+                acquired = await app.state.request_throttle.try_acquire()
+                if not acquired:
+                    status_code = 429
+                    response = JSONResponse(
+                        {"detail": "Too many requests; try again shortly."},
+                        status_code=429,
+                        headers={"Cache-Control": "no-store", "Retry-After": "1"},
+                    )
+                    response.headers["x-request-id"] = request_id
+                    return response
             response = await call_next(request)
             status_code = response.status_code
             response.headers["x-request-id"] = request_id
             return response
         finally:
+            if acquired:
+                await app.state.request_throttle.release()
             log_request(
                 logger,
                 "http_request",

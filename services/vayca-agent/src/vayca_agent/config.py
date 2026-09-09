@@ -114,6 +114,12 @@ class Settings(BaseSettings):
     # Cloud Run keeps this process allocated CPU outside HTTP requests.
     embedded_inbox_worker: bool = False
     public_channel_only: bool = False
+    request_max_in_flight: int = Field(
+        default=20,
+        ge=1,
+        le=1000,
+        validation_alias=AliasChoices("VAYCA_REQUEST_MAX_IN_FLIGHT", "REQUEST_MAX_IN_FLIGHT"),
+    )
     checkpoint_auto_setup: bool = True
 
     host: str = "0.0.0.0"
