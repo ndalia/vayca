@@ -3,6 +3,8 @@
 set -eu
 : "${PROJECT_ID:?}"
 : "${IMAGE:?}"
+: "${WHATSAPP_TENANT_ID:?Set the existing VAYCA tenant UUID for the embedded worker}"
+: "${WHATSAPP_USER_ID:?Set the existing VAYCA bootstrap user UUID}"
 [ "$PROJECT_ID" = project-d7d262e6-00ab-4204-b27 ] || { echo "Wrong deployment project" >&2; exit 1; }
 REGION=us-west1
 SERVICE=vayca-agent
@@ -35,8 +37,9 @@ gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
   --no-cpu-throttling --timeout=60 \
   --startup-probe='httpGet.path=/health,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=24' \
   --liveness-probe='httpGet.path=/health,initialDelaySeconds=30,timeoutSeconds=3,periodSeconds=30,failureThreshold=3' \
-  --set-env-vars="APP_ENV=production,STORAGE_PROVIDER=gcs,GCS_BUCKET=vayca-private-1040240521852,EMBEDDED_INBOX_WORKER=true,PUBLIC_CHANNEL_ONLY=true,CHECKPOINT_AUTO_SETUP=false,FLIGHT_PROVIDER=aerodatabox,WEATHER_PROVIDER=weatherapi,WHATSAPP_API_VERSION=v25.0,ITINERARY_BASE_URL=https://vayca-agent-1040240521852.us-west1.run.app" \
-  --set-secrets='DATABASE_URL=vayca-database-url:1,INTERNAL_API_KEY=vayca-internal-api-key:1,OPENAI_API_KEY=vayca-openai-api-key:1,AERODATABOX_API_KEY=vayca-aerodatabox-api-key:1,WEATHERAPI_API_KEY=vayca-weatherapi-api-key:1,WHATSAPP_ACCESS_TOKEN=vayca-whatsapp-access-token:1,WHATSAPP_PHONE_NUMBER_ID=vayca-whatsapp-phone-number-id:1,WHATSAPP_APP_SECRET=vayca-whatsapp-app-secret:1,WHATSAPP_VERIFY_TOKEN=vayca-whatsapp-verify-token:1,WHATSAPP_TENANT_ID=vayca-whatsapp-tenant-id:1,WHATSAPP_USER_ID=vayca-whatsapp-user-id:1' \
+  --set-env-vars="APP_ENV=production,STORAGE_PROVIDER=gcs,GCS_BUCKET=vayca-private-1040240521852,EMBEDDED_INBOX_WORKER=true,PUBLIC_CHANNEL_ONLY=true,CHECKPOINT_AUTO_SETUP=false,FLIGHT_PROVIDER=aerodatabox,WEATHER_PROVIDER=weatherapi,WHATSAPP_API_VERSION=v25.0,WHATSAPP_TENANT_ID=$WHATSAPP_TENANT_ID,WHATSAPP_USER_ID=$WHATSAPP_USER_ID,ITINERARY_BASE_URL=https://vayca-agent-1040240521852.us-west1.run.app" \
+  --remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID \
+  --set-secrets='DATABASE_URL=vayca-database-url:1,INTERNAL_API_KEY=vayca-internal-api-key:1,OPENAI_API_KEY=vayca-openai-api-key:1,AERODATABOX_API_KEY=vayca-aerodatabox-api-key:1,WEATHERAPI_API_KEY=vayca-weatherapi-api-key:1,WHATSAPP_ACCESS_TOKEN=vayca-whatsapp-access-token:1,WHATSAPP_PHONE_NUMBER_ID=vayca-whatsapp-phone-number-id:1,WHATSAPP_APP_SECRET=vayca-whatsapp-app-secret:1,WHATSAPP_VERIFY_TOKEN=vayca-whatsapp-verify-token:1' \
   "$@" --tag=candidate --quiet
 
 # Candidate testing and traffic promotion occur only after deployment succeeds.

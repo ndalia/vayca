@@ -10,6 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[3]
 PROJECT = "project-d7d262e6-00ab-4204-b27"
+TENANT = "11111111-1111-1111-1111-111111111111"
+USER = "22222222-2222-2222-2222-222222222222"
 
 
 @pytest.mark.parametrize("initial,failed", [(False, False), (True, False), (False, True)])
@@ -28,6 +30,8 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         "PATH": f"{tmp_path}:{os.defpath}",
         "PROJECT_ID": PROJECT,
         "IMAGE": f"us-west1-docker.pkg.dev/{PROJECT}/vayca/agent@sha256:" + "a" * 64,
+        "WHATSAPP_TENANT_ID": TENANT,
+        "WHATSAPP_USER_ID": USER,
         "INITIAL_DEPLOY": str(int(initial)),
         "FAIL": str(int(failed)),
         "COMMAND_LOG": str(log),
@@ -47,3 +51,30 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         assert "--no-cpu-throttling" in deploy
         assert "--max=1" in deploy
         assert all("run_migrations.py" not in argument for argument in deploy)
+        env_arg = next(argument for argument in deploy if argument.startswith("--set-env-vars="))
+        assert f"WHATSAPP_TENANT_ID={TENANT}" in env_arg
+        assert f"WHATSAPP_USER_ID={USER}" in env_arg
+        assert "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID" in deploy
+        secrets_arg = next(argument for argument in deploy if argument.startswith("--set-secrets="))
+        assert "WHATSAPP_TENANT_ID=" not in secrets_arg
+        assert "WHATSAPP_USER_ID=" not in secrets_arg
+
+
+def test_deploy_requires_server_owned_whatsapp_scope(tmp_path):
+    executable = tmp_path / "gcloud"
+    executable.write_text(f"#!{sys.executable}\nraise SystemExit(99)\n")
+    executable.chmod(0o700)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path}:{os.defpath}",
+        "PROJECT_ID": PROJECT,
+        "IMAGE": f"us-west1-docker.pkg.dev/{PROJECT}/vayca/agent@sha256:" + "a" * 64,
+    }
+    result = subprocess.run(
+        ["sh", str(ROOT / "infra/cloud-run/deploy.sh")],
+        env=env,
+        capture_output=True,
+        text=True,
+    )
+    assert result.returncode != 0
+    assert "WHATSAPP_TENANT_ID" in result.stderr

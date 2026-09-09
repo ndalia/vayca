@@ -32,8 +32,18 @@ Manual deployment of an already-built digest:
 ```sh
 PROJECT_ID=project-d7d262e6-00ab-4204-b27 \
 IMAGE=us-west1-docker.pkg.dev/project-d7d262e6-00ab-4204-b27/vayca/agent@sha256:YOUR_VERIFIED_DIGEST \
+WHATSAPP_TENANT_ID=YOUR_EXISTING_TENANT_UUID \
+WHATSAPP_USER_ID=YOUR_EXISTING_BOOTSTRAP_USER_UUID \
 sh infra/cloud-run/deploy.sh
 ```
+
+`WHATSAPP_TENANT_ID` and `WHATSAPP_USER_ID` are server-owned configuration,
+not credentials. They must identify records that already exist in the VAYCA
+database; the deploy script passes them as Cloud Run environment variables so
+the embedded inbox/reply worker cannot start against an implicit or fabricated
+scope. The GitHub workflow reads the same two values from repository secrets
+`VAYCA_WHATSAPP_TENANT_ID` and `VAYCA_WHATSAPP_USER_ID`. All tokens and keys
+remain in the `vayca-*` Secret Manager entries above.
 
 The script stages a candidate; verify it before promoting with `gcloud run services update-traffic`. Keep the same service hostname and database on subsequent updates. To roll back code, route traffic to a previous compatible revision; do not roll back the database blindly.
 

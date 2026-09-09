@@ -28,6 +28,8 @@ jobs:
       PROJECT_ID: project-d7d262e6-00ab-4204-b27
       REGION: us-west1
       SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+      WHATSAPP_TENANT_ID: ${{ secrets.VAYCA_WHATSAPP_TENANT_ID }}
+      WHATSAPP_USER_ID: ${{ secrets.VAYCA_WHATSAPP_USER_ID }}
     steps:
       - uses: actions/checkout@v6
         with:
