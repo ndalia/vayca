@@ -957,7 +957,7 @@ def create_runtime(
         recommendation_backend=getattr(settings, "recommendation_provider", "web"),
         recommendation_policy=getattr(settings, "recommendation_policy", "PROVEN_ONLY"),
         recommendation_provider_call_budget=getattr(
-            settings, "recommendation_provider_call_budget", 25
+            settings, "recommendation_provider_call_budget", 12
         ),
         recommendation_cache_ttl_seconds=getattr(settings, "recommendation_cache_ttl_seconds", 300),
         recommendation_cache_max_entries=getattr(settings, "recommendation_cache_max_entries", 256),

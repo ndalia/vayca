@@ -266,7 +266,14 @@ async def test_google_places_provider_uses_field_mask_and_normalizes_results():
 
     assert requests[0].url == "https://places.test/v1/places:searchText"
     assert requests[0].headers["X-Goog-Api-Key"] == "google-key"
-    assert "places.googleMapsUri" in requests[0].headers["X-Goog-FieldMask"]
+    assert set(requests[0].headers["X-Goog-FieldMask"].split(",")) == {
+        "places.displayName",
+        "places.formattedAddress",
+        "places.location",
+        "places.types",
+        "places.viewport",
+    }
+    assert "places.googleMapsUri" in requests[1].headers["X-Goog-FieldMask"]
     payload = json.loads(requests[1].content)
     assert payload["textQuery"] == "coffee in Seattle"
     assert payload["pageSize"] == 3
@@ -437,6 +444,9 @@ async def test_place_cache_reuses_results_without_keying_on_identity():
     now[0] = 111
     await cached.search(second, limit=3)
     assert provider.calls == 2
+    for update in ({"policy": "EXPLORER"}, {"provider_call_budget": 3}, {"limit": 10}):
+        await cached.search(second.model_copy(update=update), limit=3)
+    assert provider.calls == 5
 
 
 @pytest.mark.asyncio

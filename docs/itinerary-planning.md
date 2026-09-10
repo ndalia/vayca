@@ -91,8 +91,10 @@ The private editor only reviews suggestions and saved details; its old discovery
 returns a message directing older clients back to WhatsApp. Choices are stored with the owning conversation and
 trip, and stale buttons cannot answer a newer question.
 
-Google Places searches up to eight category/style combinations, two at a time, within the
-configured provider call budget. Source and quality gates still apply. A ten-day trip targets
+Google Places searches category/style combinations in batches of two, stopping when enough
+eligible varied candidates are available. The default provider budget is 12 calls, including
+the city lookup. See [recommendation cost controls](recommendation-costs.md) for field selection,
+limits and the Grounding Lite evaluation path. Source and quality gates still apply. A ten-day trip targets
 30 stops at three per day or 50 at five per day. Existing dated commitments consume capacity;
 existing titles and duplicate places are excluded. Missing coordinates and unsuitable results
 leave visible open slots rather than fabricated places. Trips are bounded to 30 days per draft.

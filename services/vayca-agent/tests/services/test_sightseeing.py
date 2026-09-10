@@ -458,3 +458,114 @@ async def test_google_city_boundary_rejects_london_even_when_search_returns_it_f
         assert any("Louvre Museum in Paris" == query["textQuery"] for query in queries)
         assert len(queries) == provider.last_search_provider_calls == 8
         assert provider.last_search_provider_failures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quality,expected_calls", [(True, 3), (False, 7)])
+async def test_progressive_search_stops_only_after_eligible_varied_candidates(
+    quality, expected_calls
+):
+    import json
+
+    queries = []
+
+    def respond(request):
+        query = json.loads(request.content)["textQuery"]
+        fields = set(request.headers["X-Goog-FieldMask"].split(","))
+        queries.append(query)
+        if query == "Paris":
+            assert "places.rating" not in fields
+            return httpx.Response(
+                200,
+                json={
+                    "places": [
+                        {
+                            "displayName": {"text": "Paris"},
+                            "types": ["locality"],
+                            "location": {"latitude": 48.85, "longitude": 2.3},
+                            "viewport": {
+                                "low": {"latitude": 48.7, "longitude": 2.1},
+                                "high": {"latitude": 49.0, "longitude": 2.5},
+                            },
+                        }
+                    ]
+                },
+            )
+        assert "places.editorialSummary" not in fields
+        assert "places.servesVegetarianFood" not in fields
+        assert "places.priceLevel" not in fields
+        assert {"places.rating", "places.regularOpeningHours"} <= fields
+        names = (
+            ["Amber Museum", "Birch Monument"]
+            if "famous" in query
+            else ["Cedar Gallery", "Dahlia Museum"]
+        )
+        return httpx.Response(
+            200,
+            json={
+                "places": [
+                    {
+                        "id": name,
+                        "displayName": {"text": name},
+                        "formattedAddress": f"{index} Example Road, Paris",
+                        "primaryType": "museum",
+                        "types": ["museum"],
+                        "location": {"latitude": 48.8 + index * 0.01, "longitude": 2.3},
+                        "businessStatus": "OPERATIONAL",
+                        "rating": 5 if quality else 1,
+                        "userRatingCount": 5000,
+                        "regularOpeningHours": {"periods": []},
+                    }
+                    for index, name in enumerate(names)
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GooglePlacesProvider("test-key", client=client)
+        result = await default_engine().recommend(
+            provider,
+            RecommendationRequest(
+                query="Plan Paris",
+                entity_type="any",
+                limit=4,
+                context=TripContext(destination="Paris"),
+                provider_call_budget=7,
+                sightseeing=SightseeingPreferences(
+                    famous_share=0.5, stops_per_day=2, interests=["culture"]
+                ),
+            ),
+            default_pack_loader().load("general"),
+        )
+    assert len(queries) == result.provider_calls == expected_calls
+    assert len(result.results) == (4 if quality else 0)
+    assert len({place.place.id for place in result.results}) == len(result.results)
+
+
+@pytest.mark.asyncio
+async def test_food_search_only_requests_premium_diet_field_when_needed():
+
+    from vayca_agent.recommendation import RecommendationConstraints
+
+    fields = []
+
+    def respond(request):
+        fields.append(set(request.headers["X-Goog-FieldMask"].split(",")))
+        return httpx.Response(200, json={"places": []})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GooglePlacesProvider("test-key", client=client)
+        for required in ([], ["vegetarian"]):
+            await provider.search(
+                RecommendationRequest(
+                    query="cafes",
+                    entity_type="restaurant",
+                    constraints=RecommendationConstraints(dietary_required=required),
+                ),
+                limit=3,
+            )
+    assert "places.servesVegetarianFood" not in fields[0]
+    assert "places.servesVegetarianFood" in fields[1]
+    assert all(
+        "places.priceLevel" in mask and "places.editorialSummary" not in mask for mask in fields
+    )

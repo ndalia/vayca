@@ -359,7 +359,7 @@ class RecommendationRequest(DomainModel):
     pack_version: int | None = Field(default=None, ge=1)
     policy: str = Field(default="PROVEN_ONLY", max_length=80)
     mode: RecommendationMode = RecommendationMode.SAFE
-    provider_call_budget: int = Field(default=25, ge=1, le=100)
+    provider_call_budget: int = Field(default=12, ge=1, le=100)
 
 
 class Place(DomainModel):

@@ -19,7 +19,13 @@ from vayca_agent.providers.base import SearchProvider
 from .freshness import evidence_expires_at
 from .geography import inside_bounds, normalized
 from .intent import is_broad_sightseeing_request
-from .models import LocationIntent, Place, ProviderEvidence, RecommendationRequest
+from .models import (
+    LocationIntent,
+    Place,
+    ProviderEvidence,
+    RecommendationCandidate,
+    RecommendationRequest,
+)
 from .route import PlaceRouteEstimate, RouteEstimate
 
 
@@ -346,7 +352,6 @@ class GooglePlacesProvider:
             "places.types",
             "places.rating",
             "places.userRatingCount",
-            "places.priceLevel",
             "places.businessStatus",
             "places.googleMapsUri",
         )
@@ -379,7 +384,14 @@ class GooglePlacesProvider:
             if request.context.destination
             else None
         )
-        places = await self._search_values(query, limit=limit, bounds=bounds)
+        places = await self._search_values(
+            query,
+            limit=limit,
+            bounds=bounds,
+            price=request.entity_type == "restaurant" or request.constraints.price_max is not None,
+            dietary="vegetarian" in request.constraints.dietary_required,
+            opening_hours=request.constraints.open_at is not None,
+        )
         self.last_search_provider_calls = 2 if bounds else 1
         entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
         return [
@@ -448,40 +460,101 @@ class GooglePlacesProvider:
             for lane, prefix in lanes
         ]
         searches = searches[: max(0, request.provider_call_budget - 1)]
-        semaphore = asyncio.Semaphore(2)
+        from .intent import parse_recommendation_query
 
-        async def search(query):
-            async with semaphore:
-                try:
-                    return await self._search_values(
-                        query, limit=20, opening_hours=True, bounds=bounds
-                    )
-                except (httpx.HTTPError, ValueError):
-                    return None
+        _, food_constraints = parse_recommendation_query(
+            request.sightseeing.food_preferences or "food"
+        )
 
-        batches = await asyncio.gather(*(search(query) for _, _, query in searches))
-        for (lane, interest, _), values in zip(searches, batches, strict=True):
-            if values is None:
-                failures += 1
-                continue
-            for value in values:
-                place = self._normalize(
-                    value, "restaurant" if interest == "dining" else "activity", len(places) + 1
+        async def search(interest, query):
+            try:
+                return await self._search_values(
+                    query,
+                    limit=20,
+                    opening_hours=True,
+                    bounds=bounds,
+                    price=interest == "dining",
+                    dietary=interest == "dining"
+                    and "vegetarian" in food_constraints.dietary_required,
                 )
-                if place and inside_bounds(place.latitude, place.longitude, bounds):
-                    place.metadata["destination_scope"] = {"name": destination, "bounds": bounds}
-                    place.metadata["discovery_lane"] = lane
-                    place.metadata["search_interest"] = interest
-                    places.append(place)
-        self.last_search_provider_calls = 1 + len(searches)
+            except (httpx.HTTPError, ValueError):
+                return None
+
+        completed = []
+        for offset in range(0, len(searches), 2):
+            batch = searches[offset : offset + 2]
+            batches = await asyncio.gather(
+                *(search(interest, query) for _, interest, query in batch)
+            )
+            completed.extend(batch)
+            for (lane, interest, _), values in zip(batch, batches, strict=True):
+                if values is None:
+                    failures += 1
+                    continue
+                for value in values:
+                    place = self._normalize(
+                        value, "restaurant" if interest == "dining" else "activity", len(places) + 1
+                    )
+                    if place and inside_bounds(place.latitude, place.longitude, bounds):
+                        place.metadata["destination_scope"] = {
+                            "name": destination,
+                            "bounds": bounds,
+                        }
+                        place.metadata["discovery_lane"] = lane
+                        place.metadata["search_interest"] = interest
+                        places.append(place)
+            # Use the same eligibility and duplicate checks as final ranking before stopping.
+            if self._enough_candidates(places, request, completed):
+                break
+        self.last_search_provider_calls = 1 + len(completed)
         self.last_search_provider_failures = failures
         if not places and failures:
             raise ValueError("Sightseeing searches failed")
-        return places
+        return list({place.id: place for place in places}.values())[:200]
+
+    def _enough_candidates(self, places, request, completed):
+        from .config import default_pack_loader
+        from .engine import default_engine
+
+        preferences = request.sightseeing
+        if sum(interest == "must_see" for _, interest, _ in completed) < len(preferences.must_see):
+            return False
+        searched_interests = {interest for _, interest, _ in completed}
+        if not set(preferences.interests).issubset(searched_interests):
+            return False
+        # ponytail: day-fit checks stay in the planner; move them here if early stops cause gaps.
+        unique = list({place.id: place for place in places}.values())[:200]
+        result = default_engine().rank(
+            request,
+            [
+                RecommendationCandidate(place=place, retrieval_position=i)
+                for i, place in enumerate(unique, 1)
+            ],
+            default_pack_loader().load(request.pack_id or "general"),
+        )
+        eligible = [item.place for item in result.candidate_evaluations if item.passed_filters]
+        activities = [place for place in eligible if place.entity_type != "restaurant"]
+        # request.limit already includes spare alternatives for scheduling and substitutions.
+        meal_target = (
+            max(1, request.limit // (preferences.stops_per_day + 1))
+            if preferences.include_meals
+            else 0
+        )
+        activity_target = request.limit - meal_target
+        famous_target = round(activity_target * preferences.famous_share)
+        counts = {
+            lane: sum(place.metadata.get("discovery_lane") == lane for place in activities)
+            for lane in ("famous", "local")
+        }
+        return (
+            counts["famous"] >= famous_target
+            and counts["local"] >= activity_target - famous_target
+            and len(eligible) - len(activities) >= meal_target
+        )
 
     async def enrich(self, place: Place) -> Place:
         query = " ".join(part for part in (place.name, place.address) if part)
-        values = await self._search_values(query, limit=3)
+        values = await self._search_values(query, limit=3, price=place.entity_type == "restaurant")
         entity_type = "restaurant" if place.entity_type == "restaurant" else "activity"
         normalized = [
             item
@@ -513,21 +586,28 @@ class GooglePlacesProvider:
         )
 
     async def _search_values(
-        self, query: str, *, limit: int, opening_hours: bool = False, bounds=None, locality=False
+        self,
+        query: str,
+        *,
+        limit: int,
+        opening_hours: bool = False,
+        bounds=None,
+        locality=False,
+        price=False,
+        dietary=False,
     ) -> list[dict]:
         self.last_search_provider_calls = 1
+        fields = (
+            "places.displayName,places.formattedAddress,places.location,places.types,places.viewport"
+            if locality
+            else self.field_mask
+            + (",places.regularOpeningHours" if opening_hours else "")
+            + (",places.priceLevel" if price else "")
+            + (",places.servesVegetarianFood" if dietary else "")
+        )
         response = await self._client.post(
             f"{self._base_url}/places:searchText",
-            headers={
-                "X-Goog-Api-Key": self._api_key,
-                "X-Goog-FieldMask": self.field_mask
-                + (
-                    ",places.regularOpeningHours,places.editorialSummary,places.servesVegetarianFood"
-                    if opening_hours
-                    else ""
-                )
-                + (",places.viewport" if locality else ""),
-            },
+            headers={"X-Goog-Api-Key": self._api_key, "X-Goog-FieldMask": fields},
             json={
                 "textQuery": query,
                 "pageSize": min(max(limit, 1), 20),
@@ -837,6 +917,11 @@ def _request_cache_key(request: RecommendationRequest, limit: int) -> str:
         "constraints": request.constraints.model_dump(mode="json"),
         "context": context,
         "limit": limit,
+        "requested_count": request.limit,
+        "policy": request.policy,
+        "pack_id": request.pack_id,
+        "pack_version": request.pack_version,
+        "provider_call_budget": request.provider_call_budget,
         "sightseeing": request.sightseeing.model_dump() if request.sightseeing else None,
     }
     return hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

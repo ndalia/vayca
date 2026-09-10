@@ -104,7 +104,7 @@ class Settings(BaseSettings):
         ),
     )
     recommendation_provider_call_budget: int = Field(
-        default=25,
+        default=12,
         ge=1,
         le=100,
         validation_alias=AliasChoices(

@@ -121,7 +121,7 @@ class ApplicationCoordinator:
     recommendation_cache_ttl_seconds: float = 300
     recommendation_cache_max_entries: int = 256
     recommendation_policy: str = "PROVEN_ONLY"
-    recommendation_provider_call_budget: int = 25
+    recommendation_provider_call_budget: int = 12
     recommendation_provider: Any | None = None
     model_router: Any | None = None
     place_provider: Any | None = None

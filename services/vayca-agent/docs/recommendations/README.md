@@ -19,7 +19,7 @@ Use the existing `.env` settings:
 RECOMMENDATION_PROVIDER=google_places
 GOOGLE_PLACES_API_KEY=...
 GOOGLE_ROUTES_ENABLED=false
-RECOMMENDATION_PROVIDER_CALL_BUDGET=25
+RECOMMENDATION_PROVIDER_CALL_BUDGET=12
 ```
 
 The runtime keeps Google payloads identifier-only in candidate snapshots. Enable Routes only when route-aware ranking is needed and the Maps API is enabled for the same key.

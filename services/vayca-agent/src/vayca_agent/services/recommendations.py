@@ -573,7 +573,7 @@ async def recommend(
         pack_version=pack.version,
         policy=getattr(coordinator, "recommendation_policy", "PROVEN_ONLY"),
         mode=pipeline_mode,
-        provider_call_budget=getattr(coordinator, "recommendation_provider_call_budget", 25),
+        provider_call_budget=getattr(coordinator, "recommendation_provider_call_budget", 12),
     )
     store = getattr(coordinator, "recommendation_store", None)
     store_started = False
