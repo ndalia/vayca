@@ -29,6 +29,13 @@ free-text answers ask for clarification instead of silently becoming positive pr
 Older drafts without an interest answer retain the mixed default. This is a trip-specific choice,
 not a permanent personal preference or a new model call.
 
+“Plan my trip” and “help me plan our Paris trip” use the owned selected trip and its full
+date range. They do not create another trip or restart a stale creation prompt. If no trip
+exists, the agent asks for the destination and dates. Creating a trip of up to 30 days now
+immediately offers the same tap-based planning questions, and completing them builds the
+whole day-by-day draft. “Create a new trip” remains a separate action. Missing hours or
+insufficient fitting places are still disclosed; a requested daily count is not padded.
+
 ## Evaluation and extension
 
 Quality, identity, route, provider normalization, and Flow behavior have deterministic tests. New providers should normalize into `Place`, return short-lived `ProviderEvidence`, declare retention limits, and add a golden case for a failure mode (weak evidence, closed place, ambiguous identity, route detour, or stale data) before becoming the default.

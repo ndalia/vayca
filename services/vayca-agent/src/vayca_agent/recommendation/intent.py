@@ -110,11 +110,25 @@ _LOGISTICS_CUES = (
 )
 
 
+def is_trip_planning_request(query: str) -> bool:
+    """Possessive trip planning refers to an existing trip, not a new booking."""
+    return bool(
+        re.search(
+            r"\b(?:plan|organize|map out)\s+(?:my|our|the|this|that)\s+"
+            r"(?:(?!new\b|another\b|separate\b)[\w-]+\s+){0,5}(?:trip|vacation|itinerary)\b",
+            query,
+            re.I,
+        )
+    )
+
+
 def is_broad_sightseeing_request(query: str) -> bool:
     """Identify broad sightseeing asks that need a destination starter set."""
 
     lowered = " ".join(query.casefold().replace("’", "'").split())
-    if re.search(r"\b(?:full|whole|complete|day.by.day) itinerary\b", lowered):
+    if is_trip_planning_request(lowered) or re.search(
+        r"\b(?:full|whole|complete|day.by.day) itinerary\b", lowered
+    ):
         return True
 
     def present(cue: str) -> bool:

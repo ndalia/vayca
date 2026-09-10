@@ -18,7 +18,10 @@ from vayca_agent.services.plans import PlanInput, issue_grant, save_plan
 
 
 @pytest.mark.asyncio
-async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(engine):  # noqa: F811
+@pytest.mark.parametrize("scenario", ["existing_10", "existing_7", "new_7"])
+async def test_questions_precede_search_and_full_draft_survives_new_link(engine, scenario):  # noqa: F811
+    day_count = 10 if scenario == "existing_10" else 7
+    expected_stops = day_count * 5
     factory, tenant, _, owner, peer = await setup(engine)
     runtime = runtime_for(factory, [])
     runtime.coordinator.itinerary_base_url = "https://example.com"
@@ -51,21 +54,25 @@ async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(e
     message, _ = await runtime.coordinator.persist_message(
         source, thread_id=source.external_thread_id
     )
-    async with UnitOfWork(factory) as uow:
-        trip = await uow.repo.create_trip(
-            tenant,
-            owner_user_id=owner,
-            name="Paris",
-            destination="Paris",
-            starts_on=date(2026, 10, 1),
-            ends_on=date(2026, 10, 10),
-            timezone="Europe/Paris",
-        )
-        row = await uow.session.get(Conversation, message.conversation_id)
-        row.metadata_json = {
-            "active_trip_id": str(trip.id),
-            "trip_interests": {str(trip.id): {"text": "Culture"}},
-        }
+    if scenario != "new_7":
+        async with UnitOfWork(factory) as uow:
+            trip = await uow.repo.create_trip(
+                tenant,
+                owner_user_id=owner,
+                name="Paris",
+                destination="Paris",
+                starts_on=date(2026, 10, 1),
+                ends_on=date(2026, 10, day_count),
+                timezone="Europe/Paris",
+            )
+            row = await uow.session.get(Conversation, message.conversation_id)
+            row.metadata_json = {
+                "active_trip_id": str(trip.id),
+                "trip_interests": {str(trip.id): {"text": "Culture"}},
+                "pending_trip_creation": {"destination": "", "awaiting": "destination"}
+                if scenario == "existing_7"
+                else None,
+            }
 
     async def send(text, click=None):
         incoming = envelope(tenant, text).model_copy(
@@ -86,7 +93,23 @@ async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(e
             )
             return row.message
 
-    first = await send("Give me a whole itinerary for Paris")
+    if scenario == "new_7":
+        destination_prompt = await send("Plan my trip")
+        assert "Where are you going" in destination_prompt["text"]
+        date_prompt = await send("Paris")
+        assert "start and end dates" in date_prompt["text"]
+        first = await send("October 1-7, 2026")
+        assert "Created your Paris trip" in first["text"]
+        assert "whole day-by-day itinerary" in first["text"]
+        assert "Europe/Paris" not in first["text"]
+        async with UnitOfWork(factory) as uow:
+            row = await uow.session.get(Conversation, message.conversation_id)
+            trip = await uow.repo.get_trip(tenant, UUID(row.metadata_json["active_trip_id"]))
+    else:
+        first = await send(
+            "Give me a whole itinerary for Paris" if scenario == "existing_10" else "Plan my trip"
+        )
+        assert f"whole {day_count}-day" in first["text"]
     assert "balance" in first["text"]
     buttons = first["metadata"]["whatsapp_choices"]
     second = await send("50/50 mix", buttons[1]["id"])
@@ -98,7 +121,7 @@ async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(e
     invalid = await send("I don't like museums")
     assert "enjoy most" in invalid["text"]  # A dislike must not become a positive preference.
     result = await send("Nature & views", third["metadata"]["whatsapp_choices"][2]["id"])
-    assert "50 of 50" in result["text"]
+    assert f"{expected_stops} of {expected_stops}" in result["text"]
     async with UnitOfWork(factory) as uow:
         row = await uow.session.get(Conversation, message.conversation_id)
         assert row.metadata_json["itinerary_question"] is None
@@ -107,8 +130,9 @@ async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(e
             "outdoors"
         ]
         assert draft["itinerary"]["preferences"]["interests"] == ["outdoors"]
-        assert draft["itinerary"]["planned_count"] == 50
-        assert len(draft["itinerary"]["days"]) == 10
+        assert draft["itinerary"]["planned_count"] == expected_stops
+        assert len(draft["itinerary"]["days"]) == day_count
+        assert len(await uow.repo.list_trips(tenant, owner_user_id=owner)) == 1
         assert not list(await uow.session.scalars(select(TripItem)))
         # Expiring transient recommendations leaves the owned draft reachable by a new link.
         row.metadata_json = {**row.metadata_json, "recommendation_options": None}
@@ -116,7 +140,9 @@ async def test_questions_precede_search_and_fifty_stop_draft_survives_new_link(e
     response = await get_agenda((runtime.coordinator, (tenant, owner, trip.id), token))
     import json
 
-    assert json.loads(response.body)["recommendations"]["itinerary"]["planned_count"] == 50
+    assert (
+        json.loads(response.body)["recommendations"]["itinerary"]["planned_count"] == expected_stops
+    )
     for day in json.loads(response.body)["recommendations"]["itinerary"]["days"]:
         assert len(day["schedule"]) == 5
         assert [stop["option_index"] for stop in day["schedule"]] == day["option_indices"]

@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 
 from vayca_agent.recommendation import is_broad_sightseeing_request
+from vayca_agent.recommendation.intent import is_trip_planning_request
 
 from .outbox import queue_reply
 from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
@@ -31,6 +32,16 @@ def sightseeing_prompt(state):
         {"id": f"vayca:sightseeing:{state['token']}:{index}", "title": label}
         for index, label in enumerate(question["options"])
     ]
+
+
+def planning_state(trip_id, query):
+    return {
+        "trip_id": str(trip_id),
+        "query": query[:300],
+        "answers": {},
+        "token": str(uuid4()),
+        "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+    }
 
 
 TRIP_PREFERENCE_QUESTIONS = (
@@ -267,6 +278,8 @@ def plan_intent(text):
     # Keep live flight/weather questions on their existing read-only routes.
     if re.search(r"\b(?:weather|forecast|flight status|flight delayed)\b", text):
         return None
+    if is_trip_planning_request(text):
+        return "recommend"
     if is_trip_creation_request(text):
         return "create"
     if re.search(
@@ -322,10 +335,15 @@ def _trip_creation_text(trip) -> str:
         if trip.starts_on.year == trip.ends_on.year
         else f"{trip.starts_on:%b %-d, %Y}–{trip.ends_on:%b %-d, %Y}"
     )
+    zone_label = datetime.combine(
+        trip.starts_on, datetime.min.time(), ZoneInfo(trip.timezone)
+    ).tzname()
+    days = (trip.ends_on - trip.starts_on).days + 1
     return (
         f"Created your {trip.destination or trip.name} trip · {date_text}.\n"
-        f"Timezone: {trip.timezone}.\n"
-        "Ask me for restaurant recommendations, activities, weather, or “my plan”."
+        f"{days} days · local times in {zone_label}.\n"
+        "I can help build your whole day-by-day itinerary, find places you'll enjoy, "
+        "and adjust it as your plans change. Nothing is booked automatically."
     )
 
 
@@ -383,44 +401,34 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 timezone=request.timezone,
                 trip_id=trip_id,
             )
-        known_preferences = [
-            key
-            for key, _, _ in TRIP_PREFERENCE_QUESTIONS
-            if await repo.get_preference(
-                envelope.tenant_id, user_id=envelope.user_id, preference_key=key
-            )
-        ]
-        preference = next_trip_preference(known_preferences)
-        preference_state = (
-            {
-                "trip_id": str(trip.id),
-                "key": preference["key"],
-                "question": preference["text"],
-                "options": preference["options"],
-                "flow_token": str(uuid4()),
-                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
-            }
-            if preference
-            else None
-        )
+        days = (trip.ends_on - trip.starts_on).days + 1
+        planning = planning_state(trip.id, "Plan my trip") if 1 <= days <= 30 else None
         conversation.metadata_json = {
             **conversation.metadata_json,
             "active_trip_id": str(trip.id),
             "pending_trip_creation": None,
             "plan_clarification": None,
             "recommendation_question": None,
-            "pending_trip_preference": preference_state,
+            "pending_trip_preference": None,
+            "itinerary_question": planning,
         }
         reply = _trip_creation_text(trip)
-        if preference:
-            reply += "\n\nOne quick question so I can tailor it:\n" + preference_prompt(preference)
+        choices = None
+        if planning:
+            prompt, choices = sightseeing_prompt(planning)
+            reply += (
+                "\n\nLet's shape it together. "
+                + prompt
+                + "\nYou can say ‘cancel planning’ to come back later."
+            )
+        else:
+            reply += "\nTell me which stretch of up to 30 days you'd like to plan first."
         return await queue_reply(
             coordinator,
             repo,
             envelope,
             reply,
-            choices=preference_choices(coordinator, envelope, preference_state or {}),
-            flow=preference_flow(coordinator, envelope, preference_state or {}),
+            choices=choices,
         )
 
 
@@ -815,13 +823,20 @@ async def plan_reply(coordinator, envelope):
         text = f"{prior}\nUser clarification: {envelope.text}" if continuing else envelope.text
     if answering_interests:
         text = question["query"]
-    pending_creation = metadata.get("pending_trip_creation")
+    # A stale creation prompt must not hijack an explicit request to plan an existing trip.
+    pending_creation = (
+        None if is_trip_planning_request(text) else metadata.get("pending_trip_creation")
+    )
     creation = parse_trip_request(
         text,
         reference_date=envelope.timestamp.date(),
         pending=pending_creation if isinstance(pending_creation, dict) else None,
     )
-    if creation is not None and (is_trip_creation_request(text) or pending_creation):
+    if (
+        planning_answers is None
+        and creation is not None
+        and (is_trip_creation_request(text) or pending_creation)
+    ):
         if not creation.destination:
             return await _create_trip_reply(
                 coordinator,
@@ -858,6 +873,14 @@ async def plan_reply(coordinator, envelope):
         else await coordinator.get_query_trip(envelope)
     )
     if isinstance(selected, str) or selected is None:
+        if selected is None and is_trip_planning_request(text):
+            return await _create_trip_reply(
+                coordinator,
+                envelope,
+                creation
+                or parse_trip_request("Create a trip", reference_date=envelope.timestamp.date()),
+                str(envelope.envelope_id),
+            )
         reply = selected or "Send your trip's flight details first so I can attach plans to a trip."
         choices = await coordinator._whatsapp_choices(envelope, reply)
         async with coordinator._unit_of_work() as uow:
@@ -872,6 +895,7 @@ async def plan_reply(coordinator, envelope):
                 conversation.metadata_json = {
                     **conversation.metadata_json,
                     "plan_clarification": text,
+                    "pending_trip_creation": None,
                 }
                 return await queue_reply(
                     coordinator, uow.repository, envelope, reply, choices=choices
@@ -902,13 +926,7 @@ async def plan_reply(coordinator, envelope):
 
         if is_broad_sightseeing_request(text) and planning_answers is None:
             days = len(trip_days(view))
-            state = {
-                "trip_id": str(trip_id),
-                "query": text[:300],
-                "answers": {},
-                "token": str(uuid4()),
-                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
-            }
+            state = planning_state(trip_id, text)
             async with coordinator._unit_of_work() as uow:
                 row = await uow.repository.find_conversation_by_thread(
                     envelope.tenant_id,
@@ -921,6 +939,7 @@ async def plan_reply(coordinator, envelope):
                 row.metadata_json = {
                     **row.metadata_json,
                     "itinerary_question": state,
+                    "pending_trip_creation": None,
                     "pending_trip_preference": None,
                     "recommendation_question": None,
                     "plan_clarification": None,
@@ -930,7 +949,9 @@ async def plan_reply(coordinator, envelope):
                     coordinator,
                     uow.repository,
                     envelope,
-                    f"Let's shape your {days}-day {view['trip']['name']} plan.\n{prompt}",
+                    f"Let's shape your whole {days}-day {view['trip']['name']} plan. "
+                    "I'll build each day around what you enjoy, nearby places, "
+                    f"and your existing bookings.\n{prompt}",
                     choices=choices,
                 )
         interests = metadata.get("trip_interests", {}).get(str(trip_id), {}).get("text", "")
@@ -1107,7 +1128,7 @@ async def plan_reply(coordinator, envelope):
                 if editor_available
                 else recommendation_choices(result["options"], selection_token)
             )
-            heading = "Starter itinerary" if is_broad_sightseeing_request(text) else "Ideas"
+            heading = "Day-by-day plan" if is_broad_sightseeing_request(text) else "Ideas"
             lines = [f"*{heading} for {view['trip']['name']}*"]
             draft = result.get("itinerary")
             if draft:

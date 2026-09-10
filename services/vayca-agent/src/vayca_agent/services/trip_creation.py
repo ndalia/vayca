@@ -7,6 +7,8 @@ from calendar import month_name
 from dataclasses import dataclass
 from datetime import date
 
+from vayca_agent.recommendation.intent import is_trip_planning_request
+
 from .trip_intake import destination_timezone
 
 _MONTHS = {
@@ -50,9 +52,12 @@ class TripCreation:
 def is_trip_creation_request(text: str) -> bool:
     """Recognize creation, not a question about an existing trip."""
 
+    if is_trip_planning_request(text):
+        return False
     return bool(
         re.search(
-            r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+(?:a\s+|an\s+|my\s+|new\s+)?trip\b"
+            r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
+            r"(?:(?:a|an|my|our|the)\s+)?(?:new\s+)?trip\b"
             r"|\bplanning\s+(?:for\s+)?(?:a\s+|an\s+|my\s+|our\s+|new\s+)?trip\b"
             r"|\b(?:new|another|separate)\s+trip\s+(?:to|in|for)\s+[A-Za-z]",
             text,
@@ -224,21 +229,24 @@ def trip_creation_question(request: TripCreation) -> str:
     if not request.destination:
         if request.month and request.year:
             return (
-                "I can set that up. What city or region should this trip be in? "
+                "I can help plan the whole trip with you. What city or region should it be in? "
                 f"I’ll keep {month_name[request.month]} {request.year} in mind."
             )
         return (
-            "I can set that up. Where are you going? Reply with a city or region "
+            "I can help plan the whole trip with you. Where are you going? "
+            "Reply with a city or region "
             "and I’ll ask for the dates next."
         )
     if request.month and request.year:
         return (
-            f"{request.destination} sounds good. What exact dates in "
+            f"{request.destination} sounds good. I'll help turn it into a day-by-day plan. "
+            "What exact dates in "
             f"{month_name[request.month]} {request.year} should I use? "
             "For example, Oct 10–15."
         )
     return (
-        f"I have {request.destination} as the destination. What start and end dates "
+        f"I have {request.destination} as the destination. Let's build a day-by-day plan. "
+        "What start and end dates "
         "should I use? For example, October 10–15, 2026."
     )
 

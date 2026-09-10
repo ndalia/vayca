@@ -15,6 +15,24 @@ from vayca_agent.services.trip_creation import (
 from vayca_agent.services.trip_intake import destination_timezone, trip_query_clues
 
 
+def test_existing_trip_planning_is_not_new_trip_creation():
+    from vayca_agent.recommendation import is_broad_sightseeing_request
+
+    for query in (
+        "plan my trip",
+        "Can you plan my whole 7-day Paris trip?",
+        "help me plan our trip",
+        "organize this trip",
+        "map out my Paris itinerary",
+    ):
+        assert plan_intent(query) == "recommend", query
+        assert is_broad_sightseeing_request(query), query
+        assert not is_trip_creation_request(query), query
+    assert plan_intent("Plan my new trip to Paris") == "create"
+    assert plan_intent("What's the weather for my trip?") is None
+    assert plan_intent("Show my itinerary") == "view"
+
+
 def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
     request = parse_trip_request(
         "I want to plan a trip to Paris October 10-15, 2026",
