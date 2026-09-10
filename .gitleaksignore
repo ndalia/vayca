@@ -1,3 +1,6 @@
 # Empty RESEND_WEBHOOK_SECRET assignment matched the following LANGSMITH_API_KEY variable name.
 # Reviewed in the initial commit; scope this exception to that exact historical finding only.
 b4b596988696d63d8f3bc6e85a1afbc7bf61e286:services/vayca-agent/.env.example:generic-api-key:29
+# Empty GOOGLE_MAPS_GROUNDING_API_KEY assignment matched the following budget variable name.
+# The example contains no credential; scope this exception to the exact historical finding only.
+d7fda5bae7ffc96db9a43447c7cea419a8b619db:services/vayca-agent/.env.example:generic-api-key:33
