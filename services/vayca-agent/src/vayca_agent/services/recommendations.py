@@ -261,7 +261,8 @@ def _google_options(result):
                 else None,
             ).model_dump()
             | {
-                "place_id": place.id,
+                "place_id": place.metadata.get("google_place_id") or place.provider_id or place.id,
+                "verification_level": place.metadata.get("verification_level", "checked"),
                 "discovery_lane": place.metadata.get("discovery_lane"),
                 "regular_opening_hours": place.metadata.get("regular_opening_hours"),
                 "search_interest": place.metadata.get("search_interest"),
@@ -463,7 +464,7 @@ async def recommend(
     sightseeing=None,
 ):
     backend = getattr(coordinator, "recommendation_backend", "web")
-    if backend in {"google_places", "overture_google"}:
+    if backend in {"google_places", "overture_google", "google_grounding"}:
         if coordinator.place_provider is None:
             raise ValueError("Google Places recommendations are not configured.")
     elif coordinator.recommendation_client is None and coordinator.recommendation_provider is None:
@@ -471,7 +472,7 @@ async def recommend(
     tenant_id, user_id, trip_id = scope
     if sightseeing is not None:
         sightseeing = SightseeingPreferences.model_validate(sightseeing)
-        if backend not in {"google_places", "overture_google"}:
+        if backend not in {"google_places", "overture_google", "google_grounding"}:
             raise ValueError("Full trip planning needs Google Places configured.")
     recommendation_request_id = uuid4()
     pack = default_pack_loader().load("general") if sightseeing else _recommendation_pack(query)
@@ -550,7 +551,7 @@ async def recommend(
     # Web search is source-checked discovery, not a quality endorsement.
     pipeline_mode = (
         RecommendationMode.DISCOVERY
-        if backend == "web" and mode == RecommendationMode.SAFE
+        if backend in {"web", "google_grounding"} and mode == RecommendationMode.SAFE
         else mode
     )
     requested_limit = 8 if is_broad_sightseeing_request(query) else 3
@@ -611,7 +612,7 @@ async def recommend(
                 taste_evidence_keys=taste_evidence_keys,
             )
             store_started = True
-        if backend in {"google_places", "overture_google"}:
+        if backend in {"google_places", "overture_google", "google_grounding"}:
             ranking = await default_engine().recommend(
                 coordinator.place_provider,
                 pipeline_request,
@@ -696,7 +697,7 @@ async def recommend(
             )
         message = (
             "Google Places is unavailable right now. No plans were added."
-            if backend in {"google_places", "overture_google"}
+            if backend in {"google_places", "overture_google", "google_grounding"}
             else "Web research is unavailable right now. No plans were added."
         )
         raise ValueError(message) from None

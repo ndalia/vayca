@@ -570,7 +570,9 @@ function renderRecommendations(result) {
     source.href = option.source_url;
     source.target = '_blank';
     source.rel = 'noopener noreferrer';
-    detail.append(source);
+    if (option.verification_level === 'discovery') {
+      row.append(source, element('p', 'Discovery suggestion · hours need checking.', 'optional'));
+    } else detail.append(source);
     row.append(detail);
     const actions = element('div', null, 'option-actions');
     const plan = recommendationPlan(option, suggestedDate, scheduled, view.trip.timezone);

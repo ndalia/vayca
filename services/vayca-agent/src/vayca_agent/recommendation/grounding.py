@@ -1,0 +1,226 @@
+"""Cheap sourced discovery with bounded, structured verification for essential facts."""
+
+from __future__ import annotations
+
+import re
+from datetime import UTC, datetime
+from urllib.parse import quote, urlparse
+
+import httpx
+
+from .freshness import evidence_expires_at
+from .geography import inside_bounds
+from .intent import parse_recommendation_query
+from .models import Place, ProviderEvidence
+
+
+class GoogleGroundingProvider:
+    name = "google_grounding"
+
+    def __init__(self, api_key, places, *, verification_budget=2, client=None):
+        if not api_key.strip():
+            raise ValueError("A Grounding Lite key is required")
+        if not 0 <= verification_budget <= 2:
+            raise ValueError("Grounding verification budget must be between zero and two")
+        self._key = api_key
+        self.places = places
+        self.verification_budget = verification_budget
+        self._client = client or httpx.AsyncClient(timeout=45)
+        self._owns_client = client is None
+
+    async def search(self, request, *, limit):
+        destination = request.context.destination
+        if not destination:
+            raise ValueError("A destination is required for grounded discovery")
+        if request.provider_call_budget < 2:
+            raise ValueError("Grounded discovery needs a city lookup and one search")
+        self.last_search_provider_calls = 1
+        self.last_search_provider_failures = 0
+        bounds = await self.places._destination_bounds(destination)
+        preferences = request.sightseeing
+        count = min(request.limit, 20)
+        if preferences:
+            query = (
+                f"Find {count} distinct places to visit in {destination}. "
+                f"Interests: {', '.join(preferences.interests)}. "
+                "Include well-known and less-known sights, "
+                f"with {preferences.famous_share:.0%} well-known. "
+                f"Must include if in this city: {', '.join(preferences.must_see) or 'none'}. "
+                "Give a short description for each place. Exclude restaurants, transport and tours."
+            )
+            queries = [("activity", query)]
+            food = preferences.food_preferences
+            if preferences.include_meals:
+                queries.append(
+                    (
+                        "restaurant",
+                        f"Find {count} {food} lunch restaurants and cafes in {destination}, "
+                        "with short descriptions.",
+                    )
+                )
+        else:
+            queries = [
+                (request.entity_type, f"{request.query} in {destination}. Give short descriptions.")
+            ]
+            food = request.query
+        _, dietary = parse_recommendation_query(food or "food")
+        required = set(dietary.dietary_required) | set(request.constraints.dietary_required)
+        found = {}
+        for kind, query in queries[: min(2, request.provider_call_budget - 1)]:
+            self.last_search_provider_calls += 1
+            try:
+                response = await self._client.post(
+                    "https://mapstools.googleapis.com/mcp",
+                    headers={
+                        "X-Goog-Api-Key": self._key,
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "search_places",
+                            "arguments": {"text_query": query, "language_code": "en"},
+                        },
+                    },
+                )
+                response.raise_for_status()
+                payload = response.json().get("result", {})
+                if payload.get("isError"):
+                    raise ValueError("Grounding search failed")
+                data = payload.get("structuredContent", {})
+                for place in self._normalize(data, kind, destination, bounds):
+                    found.setdefault(place.provider_id, place)
+            except (httpx.HTTPError, ValueError, TypeError):
+                self.last_search_provider_failures += 1
+        if not found and self.last_search_provider_failures:
+            raise ValueError("Grounding Lite is unavailable; no paid search fallback was run")
+
+        # Verify only essential constraints, never every discovery result by default.
+        remaining = min(
+            self.verification_budget, request.provider_call_budget - self.last_search_provider_calls
+        )
+        for identity, place in list(found.items()):
+            needs_details = bool(
+                request.constraints.open_at
+                or request.constraints.price_max is not None
+                or (required and place.entity_type == "restaurant")
+            )
+            if not needs_details or remaining <= 0:
+                continue
+            remaining -= 1
+            self.last_search_provider_calls += 1
+            try:
+                verified = await self._verify(place, dietary="vegetarian" in required)
+                if verified and inside_bounds(verified.latitude, verified.longitude, bounds):
+                    verified.metadata.update(
+                        {
+                            "destination_scope": {"name": destination, "bounds": bounds},
+                            "discovery_provider": self.name,
+                        }
+                    )
+                    found[identity] = verified
+                else:
+                    del found[identity]
+            except (httpx.HTTPError, ValueError):
+                self.last_search_provider_failures += 1
+                # Unknown dietary facts still fail the existing dietary filter.
+        return list(found.values())[: min(limit, 40)]
+
+    def _normalize(self, data, kind, destination, bounds):
+        if not isinstance(data, dict) or not isinstance(data.get("places"), list):
+            raise ValueError("Grounding returned no structured places")
+        paragraphs = re.split(r"\n\s*\n", str(data.get("summary", ""))[:30000])
+        for index, value in enumerate(data["places"][:20]):
+            if not isinstance(value, dict):
+                continue
+            identity = value.get("id", "")
+            attribution = value.get("attribution") or {}
+            links = value.get("googleMapsLinks") or {}
+            coordinates = value.get("location") or {}
+            if not all(isinstance(item, dict) for item in (attribution, links, coordinates)):
+                continue
+            title = str(attribution.get("title", "")).removesuffix(" - Google Maps").strip()
+            url = links.get("placeUrl") or attribution.get("url", "")
+            if not (
+                isinstance(identity, str)
+                and re.fullmatch(r"[\w-]{1,300}", identity)
+                and title
+                and isinstance(url, str)
+                and urlparse(url).scheme == "https"
+                and urlparse(url).hostname
+                in {"www.google.com", "maps.google.com", "maps.app.goo.gl"}
+                and inside_bounds(coordinates.get("latitude"), coordinates.get("longitude"), bounds)
+            ):
+                continue
+            excerpt = next(
+                (
+                    paragraph
+                    for paragraph in paragraphs
+                    if f"[{index}]" in paragraph
+                    and set(re.findall(r"\[(\d+)\]", paragraph)) == {str(index)}
+                ),
+                "",
+            )
+            description = re.sub(r"\[\d+\]|\*\*", "", excerpt).strip()
+            yield Place(
+                id=f"{self.name}:{identity}",
+                provider=self.name,
+                provider_id=identity,
+                name=title[:300],
+                entity_type="restaurant" if kind == "restaurant" else "activity",
+                address=f"{title}, {destination}"[:500],
+                website=url,
+                description=("Google Maps summary: " + description)[:500]
+                if description
+                else "See this place on Google Maps.",
+                latitude=coordinates["latitude"],
+                longitude=coordinates["longitude"],
+                metadata={
+                    "destination_scope": {"name": destination, "bounds": bounds},
+                    "existence_confidence": 0.95,
+                    "evidence_source_count": 1,
+                    "verification_level": "discovery",
+                    "attribution_title": attribution.get("title"),
+                    "evidence_expires_at": evidence_expires_at(
+                        self.name, "EXISTENCE", kind, datetime.now(UTC)
+                    ).isoformat(),
+                },
+            )
+
+    async def _verify(self, place, *, dietary):
+        fields = self.places.field_mask.replace("places.", "") + ",regularOpeningHours,priceLevel"
+        if dietary:
+            fields += ",servesVegetarianFood"
+        response = await self.places._client.get(
+            f"{self.places._base_url}/places/{quote(place.provider_id, safe='')}",
+            headers={"X-Goog-Api-Key": self.places._api_key, "X-Goog-FieldMask": fields},
+        )
+        response.raise_for_status()
+        return self.places._normalize(response.json(), place.entity_type, 1)
+
+    async def details(self, place):
+        return place
+
+    async def evidence(self, place):
+        if place.provider == "google_places":
+            return await self.places.evidence(place)
+        now = datetime.now(UTC)
+        return [
+            ProviderEvidence(
+                source_type="place_provider",
+                source_name=self.name,
+                signal_type="EXISTENCE",
+                value=True,
+                normalized_value=0.95,
+                observed_at=now,
+                expires_at=evidence_expires_at(self.name, "EXISTENCE", place.entity_type, now),
+                reliability_weight=0.8,
+            )
+        ]
+
+    async def aclose(self):
+        if self._owns_client:
+            await self._client.aclose()
+        await self.places.aclose()

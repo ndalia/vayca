@@ -963,7 +963,11 @@ def create_runtime(
         recommendation_cache_max_entries=getattr(settings, "recommendation_cache_max_entries", 256),
         **service_overrides,
     )
-    if coordinator.recommendation_backend in {"google_places", "overture_google"}:
+    if coordinator.recommendation_backend in {
+        "google_places",
+        "overture_google",
+        "google_grounding",
+    }:
         places_key = getattr(settings, "google_places_api_key", None)
         if not places_key:
             raise ValueError("GOOGLE_PLACES_API_KEY is required for Google Places recommendations")
@@ -976,7 +980,18 @@ def create_runtime(
         )
 
         google_places = GooglePlacesProvider(places_key.get_secret_value())
-        if coordinator.recommendation_backend == "overture_google":
+        if coordinator.recommendation_backend == "google_grounding":
+            from vayca_agent.recommendation.grounding import GoogleGroundingProvider
+
+            grounding_key = getattr(settings, "google_maps_grounding_api_key", None)
+            if not grounding_key:
+                raise ValueError("GOOGLE_MAPS_GROUNDING_API_KEY is required for Grounding Lite")
+            provider = GoogleGroundingProvider(
+                grounding_key.get_secret_value(),
+                google_places,
+                verification_budget=getattr(settings, "grounding_verification_budget", 2),
+            )
+        elif coordinator.recommendation_backend == "overture_google":
             overture_url = getattr(settings, "overture_places_base_url", None)
             if not overture_url:
                 raise ValueError("OVERTURE_PLACES_BASE_URL is required for Overture discovery")
@@ -988,7 +1003,9 @@ def create_runtime(
             provider = google_places
         coordinator.place_provider = CachedPlaceProvider(
             provider,
-            ttl_seconds=coordinator.recommendation_cache_ttl_seconds,
+            ttl_seconds=0
+            if coordinator.recommendation_backend == "google_grounding"
+            else coordinator.recommendation_cache_ttl_seconds,
             max_entries=coordinator.recommendation_cache_max_entries,
         )
         if getattr(settings, "google_routes_enabled", False):

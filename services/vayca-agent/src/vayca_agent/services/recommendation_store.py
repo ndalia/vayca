@@ -349,7 +349,7 @@ async def _upsert_canonical_place(
             .limit(1)
         )
         if canonical is None:
-            google_restricted = place.provider == "google_places"
+            google_restricted = place.provider in {"google_places", "google_grounding"}
             canonical = PlaceRecord(
                 tenant_id=tenant_id,
                 canonical_name=place.name,
@@ -375,7 +375,7 @@ async def _upsert_canonical_place(
                 place.provider,
                 place.provider_id,
                 retention="identifier_only"
-                if place.provider == "google_places"
+                if place.provider in {"google_places", "google_grounding"}
                 else "provider_normalized",
             )
     google_place_id = str(place.metadata.get("google_place_id") or "").strip()
@@ -497,7 +497,7 @@ async def _attach_external_identity(
 def _place_snapshot(place) -> dict[str, Any]:
     """Keep provider identifiers, not restricted Google Places payloads."""
 
-    if place.provider == "google_places":
+    if place.provider in {"google_places", "google_grounding"}:
         return {
             "id": place.id,
             "provider": place.provider,

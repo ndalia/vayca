@@ -21,7 +21,9 @@ from vayca_agent.services.plans import PlanInput, issue_grant, save_plan
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["existing_10", "existing_7", "new_7", "semantic_7"])
+@pytest.mark.parametrize(
+    "scenario", ["existing_10", "existing_7", "new_7", "semantic_7", "grounding_7"]
+)
 async def test_questions_precede_search_and_full_draft_survives_new_link(engine, scenario):  # noqa: F811
     day_count = 10 if scenario == "existing_10" else 7
     expected_stops = day_count * 5
@@ -31,23 +33,26 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     runtime.coordinator.model_router = ModelRouter({ModelTier.FAST: classifier})
     runtime.coordinator.itinerary_base_url = "https://example.com"
     runtime.coordinator.google_maps_embed_api_key = "embed-only-test-key"
-    runtime.coordinator.recommendation_backend = "google_places"
+    runtime.coordinator.recommendation_backend = (
+        "google_grounding" if scenario == "grounding_7" else "google_places"
+    )
     runtime.coordinator.place_provider = StaticPlaceProvider(
         [
             Place(
                 id=f"place-{i}",
-                provider="google_places",
+                provider="google_grounding" if scenario == "grounding_7" else "google_places",
                 provider_id=f"place-{i}",
                 entity_type="activity",
                 name=f"Attraction {i}",
                 address=f"{i} Example Street, Paris, France",
                 categories=["tourist_attraction"],
                 website=f"https://example.com/place/{i}",
-                rating=4.8,
-                review_count=10000,
+                rating=None if scenario == "grounding_7" else 4.8,
+                review_count=None if scenario == "grounding_7" else 10000,
                 latitude=48.85 + (i % 10) * 0.001,
                 longitude=2.3 + (i // 10) * 0.001,
                 metadata={
+                    "verification_level": "discovery" if scenario == "grounding_7" else "checked",
                     "business_status": "OPERATIONAL",
                     "existence_confidence": 0.95,
                     "discovery_lane": "famous" if i < 40 else "local",
@@ -177,6 +182,8 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
         ]
         assert draft["itinerary"]["preferences"]["interests"] == ["outdoors"]
         assert draft["itinerary"]["planned_count"] == expected_stops
+        if scenario == "grounding_7":
+            assert all(option["verification_level"] == "discovery" for option in draft["options"])
         assert len(draft["itinerary"]["days"]) == day_count
         assert len(await uow.repo.list_trips(tenant, owner_user_id=owner)) == 1
         assert not list(await uow.session.scalars(select(TripItem)))

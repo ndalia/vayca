@@ -1227,6 +1227,8 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     f"\n{prefix} {title if editor_available else f'*{title}*'}\n"
                     f"{(option.get('description') or option['reason'])[:150]}"
                 )
+                if option.get("verification_level") == "discovery":
+                    lines.append(f"Source: Google Maps · {option['source_url']}")
             if choices:
                 reply = "\n".join(lines) + "\n\nTap a button below to review it. Nothing is booked."
             elif result["options"] and editor_available:

@@ -12,7 +12,7 @@ ModelRole = Literal["planner", "fast", "extractor", "research", "balanced", "rea
 FlightProviderName = Literal["fake", "flightaware", "airlabs", "aerodatabox"]
 WeatherProviderName = Literal["fake", "open-meteo", "weatherapi"]
 SearchProviderName = Literal["fake"]
-RecommendationProviderName = Literal["web", "google_places", "overture_google"]
+RecommendationProviderName = Literal["web", "google_places", "overture_google", "google_grounding"]
 
 
 class Settings(BaseSettings):
@@ -78,6 +78,8 @@ class Settings(BaseSettings):
             "GOOGLE_PLACES_API_KEY", "GOOGLE_MAPS_API_KEY", "GOOGLE_API_KEY"
         ),
     )
+    google_maps_grounding_api_key: SecretStr | None = Field(default=None)
+    grounding_verification_budget: int = Field(default=2, ge=0, le=2)
     # Public browser credential: restrict to Maps Embed API and the itinerary website.
     google_maps_embed_api_key: str | None = Field(default=None, repr=False)
     google_routes_enabled: bool = Field(

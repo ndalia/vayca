@@ -76,6 +76,11 @@ discarded. Sources are displayed as clickable links. Choosing an option opens an
 it is not persisted until Save. Hours, availability, travel-time buffers and weather suitability
 are not guaranteed by this MVP and should be checked before committing to a plan.
 
+Set `RECOMMENDATION_PROVIDER=google_grounding` with `GOOGLE_MAPS_GROUNDING_API_KEY` and
+`GOOGLE_PLACES_API_KEY` for low-cost discovery and at most two essential Place Details checks.
+Unverified suggestions use the Discovery tier, retain source links and do not claim checked hours
+or dietary facts. See [recommendation cost controls](recommendation-costs.md) for budgets and limits.
+
 Set `RECOMMENDATION_PROVIDER=google_places` with `GOOGLE_PLACES_API_KEY` to use the provider-neutral
 Places API (New) adapter and the same deterministic ranking pipeline. Results link to Google Maps;
 they are suggestions, not reservations. Leave the provider as `web` to keep the existing OpenAI
@@ -94,7 +99,7 @@ trip, and stale buttons cannot answer a newer question.
 Google Places searches category/style combinations in batches of two, stopping when enough
 eligible varied candidates are available. The default provider budget is 12 calls, including
 the city lookup. See [recommendation cost controls](recommendation-costs.md) for field selection,
-limits and the Grounding Lite evaluation path. Source and quality gates still apply. A ten-day trip targets
+limits and the Grounding Lite discovery path. Source and quality gates still apply. A ten-day trip targets
 30 stops at three per day or 50 at five per day. Existing dated commitments consume capacity;
 existing titles and duplicate places are excluded. Missing coordinates and unsuitable results
 leave visible open slots rather than fabricated places. Trips are bounded to 30 days per draft.

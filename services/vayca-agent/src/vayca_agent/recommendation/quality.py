@@ -136,7 +136,9 @@ def assess_place(
         reasons.append("operating_status_not_confirmed")
     tier = (
         RecommendationTier.DISCOVERY
-        if bayesian_rating is None and editorial <= 0 and place.provider == "web_search"
+        if bayesian_rating is None
+        and editorial <= 0
+        and place.provider in {"web_search", "google_grounding"}
         else RecommendationTier.INSUFFICIENT_EVIDENCE
         if bayesian_rating is None and editorial <= 0
         else _tier(quality, confidence, review_count, policy, thresholds)

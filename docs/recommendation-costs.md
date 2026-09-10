@@ -1,116 +1,92 @@
 # Keeping VAYCA recommendations affordable
 
-The product should stay conversational and personal without paying to research every candidate
-in depth. Keep the existing deterministic destination, dietary and quality gates. Missing
-information must stay unknown rather than becoming an invented claim.
+Use cheap sourced discovery first, structured checks only for essential constraints, and the
+existing candidate pool for ordinary edits. Missing facts stay unknown.
 
-## Target architecture for a very low-cost product
+## Implemented tiers
 
-The first optimization below is an interim step, not the final cost target. Aim for under
-**$0.05 per draft for discovery**, then separately budget model, messaging and infrastructure.
-This is a design target, not an achieved production cost or a hard spending limit.
+1. **Discover:** `RECOMMENDATION_PROVIDER=google_grounding` uses one Places Pro city-boundary
+   lookup, then one Grounding Lite search for attractions and, when requested, one for food.
+   Coordinates must fall inside the destination. Generated summaries retain Google Maps source
+   links. Their prose is not converted into structured ratings, opening hours or dietary claims.
+   These options use the existing Discovery quality tier and are labeled as discovery suggestions.
+2. **Check essentials:** `GROUNDING_VERIFICATION_BUDGET` defaults to 2 and permits 0–2 Place
+   Details calls per request. Explicit opening-time or price constraints trigger checks; dietary
+   requests trigger restaurant checks. The vegetarian field is requested only when needed.
+   Unverified dietary facts still fail the existing dietary filter. With a small budget, some
+   requested meals or stops may remain open. This does not certify allergy safety.
+3. **Edit locally:** Keep, Reject and Substitute reuse the current candidate pool. A new discovery
+   search happens only through the existing conversational search flow. No model call is added
+   to process every candidate, and no automatic paid fallback or retry follows a failed search.
 
-- One or two Grounding Lite discovery calls for a whole draft would cost $0.007–$0.014 at the
-  initial paid rate, before additional verification. Validate coverage and accuracy first.
-- For places already in the candidate pool, reorder, reject and substitute deterministically;
-  do not repeat external discovery or regenerate the whole trip through a model.
-- Use structured tap choices for common preference answers. Spend model tokens on free-form
-  interpretation only when rules cannot handle the answer.
-- Verify only selected stops using paid Places fields when the user needs hours, dietary
-  evidence or other essential facts. Do not present unverified facts as confirmed.
-- For still lower marginal cost, evaluate a small set of supported destination catalogs built
-  from appropriately licensed open data such as Overture. Local lookup has hosting and update
-  costs, but no Google search charge per user. Do not build a worldwide data service first.
+Grounding is capped at two discovery calls and two verification calls, plus the city lookup,
+within the existing 12-call overall ceiling. Up to 20 places are accepted from each discovery
+response (40 total); long or demanding trips can have open slots. Famous/local balance and
+must-sees are query preferences, not guaranteed coverage. Google responses are not added to a
+shared provider cache on this path. Existing owned drafts retain their current persistence policy;
+this change does not extend Google-content retention.
 
-Two Grounding Lite calls per draft would mean **$140 for 10,000 drafts** before free allowances,
-verification, model and messaging charges. A realistic all-in target needs measured conversation
-length and messaging rates; do not describe the entire product as free to run.
+The separate server key is restricted to `mapstools.googleapis.com` and stored only in ignored
+local configuration. Both `GOOGLE_MAPS_GROUNDING_API_KEY` and `GOOGLE_PLACES_API_KEY` are required.
+The existing `google_places` provider remains selectable for richer retrieval; it uses progressive
+batches and field masks with a 12-call ceiling. Google Routes, if explicitly enabled, is separate.
 
-Open-data source: https://docs.overturemaps.org/guides/places/
+## Unit economics
 
-## Implemented cost controls
+Illustrative Google-only USD costs at the initial paid rates, before free allowances and volume
+discounts. These are request-budget calculations, not measured production averages or total trip
+costs. A trip can involve multiple drafts/searches.
 
-- The default provider budget is **12 calls per recommendation request**, including the city
-  lookup. Existing deployments with an explicit environment override keep that override.
-- Sightseeing runs two searches at a time. It stops when the existing ranking/filtering rules
-  find enough distinct eligible candidates, including the requested famous/local mix and meals.
-  Each selected interest is searched, and explicit must-see queries are attempted first.
-  The requested pool already includes spare alternatives. Geography and opening-window fit are
-  still checked by the day planner, so early stopping can leave gaps in difficult destinations.
-- City boundary lookup requests Pro fields only. It does not request ratings or prices.
-- Venue searches retain ratings and review counts for the quality gate. Scheduled sightseeing
-  also retains opening hours. Prices are requested for food searches or an explicit price limit.
-- The Atmosphere vegetarian-food field is requested only for relevant food searches. Descriptions
-  use the provider's category label when a richer description is unavailable; no extra description
-  request or language-model call runs for every candidate.
-- No automatic retry adds calls. Failed searches consume budget. Existing five-search hourly
-  limits remain; Keep, Reject and Substitute operate on the current candidate pool without a
-  new discovery search. Existing caching is not extended to retain Google content longer.
-- Cache keys include policy, pack, requested count and call budget because these now affect how
-  early retrieval stops. Candidate pools remain bounded at 200.
+| Draft                               | Requests                                          | Estimated cost |
+| ----------------------------------- | ------------------------------------------------- | -------------- |
+| Attractions discovery               | 1 Pro city lookup + 1 Grounding                   | $0.039         |
+| Attractions and food discovery      | 1 Pro city lookup + 2 Grounding                   | $0.046         |
+| Discovery plus two essential checks | Above + up to 2 Atmosphere Place Details          | Up to $0.096   |
+| Previous full mixed Places search   | 1 Enterprise city lookup + 10 Atmosphere searches | $0.435         |
 
-These changes are local until deployed. The API integration and database gate verify behavior
-without making paid provider calls.
+At 10,000 drafts, discovery is approximately **$390–$460**, or up to **$960** with two essential
+checks on every draft, before free allowances, model, WhatsApp and infrastructure charges.
+The city lookup is included: two Grounding calls alone cost 1.4 cents, but are not the whole path.
 
-## Cost model for decisions
+Grounding Lite includes 10,000 monthly requests at no charge, then $7 per 1,000 in the first paid
+tier. Text Search Pro is $32 per 1,000; Place Details Enterprise is $20 per 1,000 and Enterprise
 
-Use paid pricing for unit economics; free allowances are a development buffer. Track **cost per
-completed trip**, including its drafts, searches, model calls and WhatsApp messages. A cheaper
-individual request does not guarantee a cheaper trip if it requires more searches or verification.
+- Atmosphere is $25 per 1,000. Free allowances are a development buffer, not a scaling strategy.
+  Maps Embed and Google Maps URLs keep map display/navigation inexpensive.
 
-Illustrative Google-only costs, USD, before free allowances and volume discounts:
-
-| Example draft                                                             | Requests                                          | Estimated cost |
-| ------------------------------------------------------------------------- | ------------------------------------------------- | -------------- |
-| Previous full mixed search, no explicit must-sees                         | 1 Enterprise city lookup + 10 Atmosphere searches | $0.435         |
-| Lean discovery, if four attraction searches and two food searches suffice | 1 Pro city lookup + 4 Enterprise + 2 Atmosphere   | $0.252         |
-| Grounding Lite experiment                                                 | 5 requests, before any extra Places verification  | $0.035         |
-
-At 10,000 drafts, those examples are about $4,350, $2,520 and $350 respectively, excluding
-model, messaging and infrastructure costs. They are workload illustrations, not measured
-production averages. The current 12-call search ceiling is at most $0.472 for Places searches
-at these listed rates (1 Pro lookup plus 11 Atmosphere calls); optional routing is separate.
-
-Google prices checked September 10, 2026:
+Prices checked September 10, 2026:
 https://developers.google.com/maps/billing-and-pricing/pricing
 
-## Next provider: Grounding Lite trial
+## Validation and rollout
 
-Grounding Lite offers 10,000 monthly requests at no charge, then $7 per 1,000 in the first paid
-tier. It returns generated summaries with source references, place IDs and coordinates. It
-is not a drop-in source of the structured ratings, dietary evidence and opening periods used
-by the current planner. Do not relax those gates just to make a provider appear cheaper.
+The Google Cloud service and dedicated restricted key are configured. A live public Paris query
+through the new provider and ranking engine returned five museums using exactly two calls,
+with no invented structured ratings. Mocked tests cover destination rejection, zero/two-check
+budgets, dietary rejection and failure without a paid fallback. The conversational integration
+also exercises Discovery-tier candidates. No private trip data was used in the live probe.
 
-The first trial is one public Paris museum query asking for hours and ratings. Inspect returned
-field structure and coordinates, without storing raw Google content or sending private trip
-information. Before adopting it, compare additional food and ambiguous-destination cases and
-measure total cost including any Places verification. Keep Google Maps attribution with results
-and check the model's data handling against Grounding Lite's requirements. No automatic fallback
-should call both providers on every request.
+The local configuration uses Grounding Lite. Production deployment and production spend are not
+verified. The API does not promise live opening hours, ticket availability or food suitability
+from a generated summary alone. Sources must stay with grounded output, including WhatsApp text.
 
-The Google Cloud service was not enabled when inspected. The live trial requires explicit
-approval to enable it; the app stays on the existing Places provider meanwhile.
-
-https://developers.google.com/maps/ai/grounding-lite
+Provider reference: https://developers.google.com/maps/ai/grounding-lite
 
 ## Scale without adding machinery early
 
-1. Use the existing call counts, failures, latency and cache-hit telemetry to measure drafts per
-   completed trip and requests per successful draft. The generic `provider_estimated_cost` field
-   is not a billing ledger; it currently does not model individual Google SKUs. Reconcile against
-   Cloud Billing before making margin decisions.
-2. At launch, assign a paid-cost allowance to each plan/tier. Include a bounded number of new
-   drafts; routine edits and substitutions should stay local. Add more paid discovery only when
-   the user asks for a genuinely new search.
-3. Before multiple workers handle substantial traffic, reserve spend atomically in the existing
-   database per user and billing period before provider calls. The current hourly count is not
-   an atomic monthly spending cap. Budget alerts are notifications, not a spending stop.
-4. Keep free Embed maps and Google Maps navigation links. Fetch live hours, weather or transport
-   details only when relevant to the user's travel date or explicit request.
-5. If Places becomes the dominant cost, evaluate open-data discovery with Google verification
-   only for a short list. The repository already has an Overture provider seam; its hosting,
-   freshness and venue coverage still need evidence before switching.
+- Measure cost per completed trip using drafts, provider calls, model tokens and WhatsApp usage.
+  Existing `provider_estimated_cost` telemetry is not a SKU-aware billing ledger. Reconcile it
+  with Cloud Billing before using it for margins.
+- Give each eventual product tier a bounded allowance of new drafts. Keep routine edits local.
+  Before substantial multi-worker traffic, reserve spend atomically in the existing database
+  per user and billing period. The current hourly search limit is not a monthly hard spending cap;
+  Google budget alerts also do not stop spending.
+- Use structured tap choices for common preferences; spend model tokens on free-form input only
+  when existing deterministic handling cannot interpret it.
+- If discovery dominates cost, evaluate licensed open-data catalogs for a few supported cities
+  (for example Overture), with Google verification for selected stops. The repository has an
+  Overture seam, but its coverage, freshness and hosting still need validation. Do not build a
+  worldwide data service or a new queue/cache/search service in anticipation of scale.
 
-Do not add a new queue, cache service or search database solely for these optimizations. Google
-place IDs may be retained indefinitely, but that does not grant unrestricted storage of all
-Google place content: https://developers.google.com/maps/documentation/places/web-service/policies
+Open-data source: https://docs.overturemaps.org/guides/places/
+Google place IDs may be retained indefinitely; this does not grant unrestricted storage of all
+place content: https://developers.google.com/maps/documentation/places/web-service/policies
