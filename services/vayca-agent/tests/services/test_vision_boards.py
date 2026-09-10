@@ -6,6 +6,7 @@ import pytest
 
 from vayca_agent.services.vision_boards import (
     add_item,
+    handle_command,
     normalize_board_name,
     normalize_source_url,
     parse_command,
@@ -27,9 +28,7 @@ def test_saved_links_are_https_and_reel_links_are_classified() -> None:
 def test_local_command_parser_handles_named_boards_and_bare_reels() -> None:
     create = parse_command("Create a Paris vision board")
     assert create is not None and (create.action, create.board_name) == ("create", "Paris")
-    add = parse_command(
-        "Add https://www.instagram.com/reel/ABC/ to my Paris vision board"
-    )
+    add = parse_command("Add https://www.instagram.com/reel/ABC/ to my Paris vision board")
     assert add is not None and add.action == "add"
     assert add.board_name == "Paris"
     assert add.source_url == "https://www.instagram.com/reel/ABC"
@@ -38,6 +37,16 @@ def test_local_command_parser_handles_named_boards_and_bare_reels() -> None:
     bare = parse_command("https://www.instagram.com/reel/ABC/")
     assert bare is not None and bare.board_name is None and bare.source_url.endswith("/ABC")
     assert parse_command("https://example.com/not-a-reel") is None
+    listed = parse_command("show my vision boards")
+    assert listed is not None and listed.action == "list"
+    saved = parse_command("Save this to my Paris vision board: https://www.instagram.com/reel/XYZ/")
+    assert saved is not None and saved.source_url.endswith("/XYZ")
+    saved_tail = parse_command(
+        "Save this to my Paris vision board https://www.instagram.com/reel/TAIL/"
+    )
+    assert saved_tail is not None and saved_tail.board_name == "Paris"
+    shared = parse_command("This market looks great https://www.instagram.com/reel/XYZ/")
+    assert shared is not None and shared.item_text == "This market looks great"
 
 
 @pytest.mark.asyncio
@@ -105,3 +114,40 @@ async def test_add_item_is_idempotent_and_returns_share_card_metadata() -> None:
         "subtitle": "Paris · 1 saved idea",
         "preview_image_url": "https://cdn.example.com/paris.jpg",
     }
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_command_saves_reel_without_model_or_fetch(monkeypatch) -> None:
+    tenant_id, user_id, board_id = uuid4(), uuid4(), uuid4()
+    board = SimpleNamespace(id=board_id, owner_user_id=user_id, name="Paris")
+    envelope = SimpleNamespace(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        text="Add https://www.instagram.com/reel/ABC/ to my Paris vision board",
+    )
+    conversation = SimpleNamespace(metadata_json={})
+    saved: dict[str, object] = {}
+
+    class Repo:
+        async def get_vision_board_by_name(self, tenant, owner, name):
+            assert (tenant, owner, name) == (tenant_id, user_id, "paris")
+            return board
+
+    async def fake_add_item(repo, tenant, owner, selected_board, **kwargs):
+        saved.update(kwargs)
+        assert (tenant, owner, selected_board) == (tenant_id, user_id, board_id)
+        return {"duplicate": False}
+
+    async def fake_queue_reply(coordinator, repo, message, reply, **kwargs):
+        return reply
+
+    monkeypatch.setattr("vayca_agent.services.vision_boards.add_item", fake_add_item)
+    monkeypatch.setattr("vayca_agent.services.outbox.queue_reply", fake_queue_reply)
+    reply = await handle_command(object(), Repo(), envelope, conversation)
+
+    assert "Saved to Paris" in reply
+    assert saved == {
+        "title": "Saved Instagram Reel",
+        "source_url": "https://www.instagram.com/reel/ABC",
+    }
+    assert conversation.metadata_json["active_vision_board_id"] == str(board_id)

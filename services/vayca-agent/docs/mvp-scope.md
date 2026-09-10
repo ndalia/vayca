@@ -10,6 +10,10 @@
 - Fake/local providers, optional evidence-bound reservation extraction, and a
   separate monitor worker.
 - Chicago disruption demo and eight structural eval scenarios.
+- Private, undated vision boards with owner-scoped saved ideas. WhatsApp accepts
+  explicit create/add/show commands and stores Instagram Reel links without
+  scraping, downloads, or an Instagram API call. HTTPS links can render the
+  native WhatsApp preview when the provider supplies one.
 
 ## Deliberately deferred
 
@@ -21,6 +25,9 @@
   chat, booking integrations, and a separate web product.
 - Fully autonomous model-driven itinerary changes. Model output remains typed,
   evidence-bound, and behind the same policy/approval boundary.
+- Full Instagram account/Reels synchronization and dynamic private image cards.
+  Those require account permissions and a deliberate public, expiring asset
+  boundary; the MVP keeps the original link and optional preview image URL.
 
 The in-memory demo/eval mode proves graph behavior only. PostgreSQL mode is the
 required evidence for durable application records and checkpoints. Real

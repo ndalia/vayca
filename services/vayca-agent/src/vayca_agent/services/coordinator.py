@@ -2093,6 +2093,11 @@ class ApplicationCoordinator:
                         else " Ask me about a flight, your trips, or the weather."
                     ),
                 )
+            from .vision_boards import handle_command
+
+            board_reply = await handle_command(self, repo, envelope, conversation)
+            if board_reply is not None:
+                return board_reply
             remembered = await memory_reply(repo, envelope, conversation)
             if remembered is not None:
                 if (
