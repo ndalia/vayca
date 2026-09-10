@@ -21,6 +21,8 @@ from vayca_agent.db.models import (
     RecommendationFeatureRecord,
     RecommendationRequestRecord,
 )
+from vayca_agent.places.corpus import CorpusPlace
+from vayca_agent.places.store import _candidate_rows, _choose_match
 from vayca_agent.recommendation.freshness import evidence_expires_at
 from vayca_agent.recommendation.identity import normalize_name
 from vayca_agent.recommendation.models import RecommendationRequest, RecommendationResult
@@ -339,14 +341,24 @@ async def _upsert_canonical_place(
     else:
         normalized = normalize_name(place.name)
         primary_category = (place.categories[0] if place.categories else place.entity_type)[:100]
-        canonical = await session.scalar(
-            select(PlaceRecord)
-            .where(
-                PlaceRecord.tenant_id == tenant_id,
-                PlaceRecord.normalized_name == normalized,
-                PlaceRecord.primary_category == primary_category,
+        incoming = CorpusPlace(
+            external_id=place.provider_id or place.id,
+            name=place.name,
+            latitude=place.latitude,
+            longitude=place.longitude,
+            address=place.address,
+            categories=tuple(place.categories),
+            provider=place.provider,
+        )
+        candidate_rows = await _candidate_rows(session, tenant_id, incoming)
+        match = _choose_match(incoming, candidate_rows)
+        canonical = (
+            next(
+                (item for item in candidate_rows if item.id == match.place_id),
+                None,
             )
-            .limit(1)
+            if match.place_id is not None and not match.ambiguous
+            else None
         )
         if canonical is None:
             google_restricted = place.provider in {"google_places", "google_grounding"}
@@ -367,6 +379,21 @@ async def _upsert_canonical_place(
             )
             session.add(canonical)
             await session.flush()
+            match_confidence = match.confidence if match.ambiguous else Decimal("0.8")
+            matching_metadata = {
+                "matching_method": "new_canonical_after_ambiguous"
+                if match.ambiguous
+                else "new_canonical",
+                "ambiguous": match.ambiguous,
+                "candidate_ids": [str(item) for item in match.candidate_ids],
+            }
+        else:
+            match_confidence = match.confidence
+            matching_metadata = {
+                "matching_method": match.method,
+                "ambiguous": False,
+                "candidate_ids": [str(item) for item in match.candidate_ids],
+            }
         if place.provider_id:
             await _attach_external_identity(
                 session,
@@ -377,6 +404,8 @@ async def _upsert_canonical_place(
                 retention="identifier_only"
                 if place.provider in {"google_places", "google_grounding"}
                 else "provider_normalized",
+                match_confidence=match_confidence,
+                metadata=matching_metadata,
             )
     google_place_id = str(place.metadata.get("google_place_id") or "").strip()
     if google_place_id and place.provider != "google_places":
@@ -469,6 +498,8 @@ async def _attach_external_identity(
     provider_place_id: str,
     *,
     retention: str,
+    match_confidence: Decimal = Decimal("1.0"),
+    metadata: Mapping[str, Any] | None = None,
 ) -> None:
     identity = await session.scalar(
         select(PlaceExternalIdentity).where(
@@ -487,8 +518,8 @@ async def _attach_external_identity(
             place_id=place_id,
             provider=provider,
             provider_place_id=provider_place_id,
-            match_confidence=Decimal("1.0"),
-            metadata_json={"retention": retention},
+            match_confidence=match_confidence,
+            metadata_json={"retention": retention, **dict(metadata or {})},
         )
     )
     await session.flush()

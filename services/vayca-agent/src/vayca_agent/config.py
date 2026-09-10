@@ -79,6 +79,12 @@ class Settings(BaseSettings):
         ),
     )
     google_maps_grounding_api_key: SecretStr | None = Field(default=None)
+    places_corpus_manifest: str | None = None
+    places_google_enrichment_enabled: bool = False
+    places_max_external_calls: int = Field(default=2, ge=0, le=10)
+    places_max_external_cost: float = Field(default=0.05, ge=0, le=10)
+    places_candidate_limit: int = Field(default=100, ge=1, le=500)
+    places_finalist_limit: int = Field(default=8, ge=1, le=20)
     grounding_verification_budget: int = Field(default=2, ge=0, le=2)
     # Public browser credential: restrict to Maps Embed API and the itinerary website.
     google_maps_embed_api_key: str | None = Field(default=None, repr=False)

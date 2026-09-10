@@ -1118,6 +1118,67 @@ class PlaceScoreRecord(UUIDMixin, TenantMixin, Base):
     )
 
 
+class PlaceFactRecord(UUIDMixin, TenantMixin, Base):
+    """Structured, durable observation attached to a canonical place.
+
+    The value is provider-neutral JSON.  Provenance and provider policy stay
+    beside it so consumers can decide whether a value is usable without
+    recovering a raw provider response.
+    """
+
+    __tablename__ = "place_facts"
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["tenant_id", "place_id"],
+            ["places.tenant_id", "places.id"],
+            ondelete="CASCADE",
+            name="fk_place_facts_place_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "actor_user_id"],
+            ["users.tenant_id", "users.id"],
+            name="fk_place_facts_actor_user_tenant",
+        ),
+        Index(
+            "ix_place_facts_place_type_observed",
+            "tenant_id",
+            "place_id",
+            "fact_type",
+            "observed_at",
+        ),
+        Index("ix_place_facts_freshness", "tenant_id", "freshness_expires_at"),
+    )
+
+    place_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    actor_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    fact_type: Mapped[str] = mapped_column(String(120), nullable=False)
+    value_json: Mapped[Any] = mapped_column("value", JSON_TYPE, nullable=True)
+    source: Mapped[str] = mapped_column(String(160), nullable=False)
+    source_external_id: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    observed_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, server_default=func.now(), nullable=False
+    )
+    valid_from: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    valid_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confidence: Mapped[Decimal] = mapped_column(
+        Numeric(8, 6), default=Decimal("0.5"), nullable=False
+    )
+    freshness_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    provenance_json: Mapped[dict[str, Any]] = mapped_column(
+        "provenance", JSON_TYPE, default=dict, nullable=False
+    )
+    evidence_json: Mapped[dict[str, Any]] = mapped_column(
+        "evidence", JSON_TYPE, default=dict, nullable=False
+    )
+    provider_policy_json: Mapped[dict[str, Any]] = mapped_column(
+        "provider_policy", JSON_TYPE, default=dict, nullable=False
+    )
+    durable: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+    ephemeral: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+
+
 class RecommendationRequestRecord(UUIDMixin, TenantMixin, Base):
     """Durable provenance for one recommendation request and its ranking config."""
 
@@ -2012,6 +2073,11 @@ __all__ = [
     "Message",
     "MonitoringObservation",
     "MonitoringSubscription",
+    "PlaceEvidenceRecord",
+    "PlaceExternalIdentity",
+    "PlaceFactRecord",
+    "PlaceRecord",
+    "PlaceScoreRecord",
     "Person",
     "Preference",
     "ProposedAction",

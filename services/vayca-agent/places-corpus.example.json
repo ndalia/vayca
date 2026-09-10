@@ -1,0 +1,5 @@
+{
+  "release_path": "/data/fsq/places/*.parquet",
+  "release_id": "operator-selected-release",
+  "delta_paths": []
+}

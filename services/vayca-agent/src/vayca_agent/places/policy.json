@@ -1,0 +1,29 @@
+{
+  "version": "places-mvp-v1",
+  "weights": {
+    "semantic_match": 0.1,
+    "quality": 0.1,
+    "taste_affinity": 0.2,
+    "personal_outcome": 0.3,
+    "friend_affinity": 0.15,
+    "similar_taste_affinity": 0.1,
+    "price_fit": 0.1,
+    "distance_fit": 0.15
+  },
+  "outcome_values": {
+    "saved": 0.2,
+    "accepted": 0.4,
+    "itinerary_added": 0.4,
+    "itinerary_retained": 0.7,
+    "visited": 0.8,
+    "liked": 1.0,
+    "recommended_to_friend": 1.0,
+    "rejected": -0.5,
+    "itinerary_removed": -0.6,
+    "replanned_away": -0.8,
+    "disliked": -1.0
+  },
+  "walking_meters_per_minute": 70,
+  "walking_distance_multiplier": 1.4,
+  "google_cost_reservation_per_call": 0.02
+}

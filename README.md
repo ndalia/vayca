@@ -109,3 +109,9 @@ docker compose up --build
 ```
 
 For the GKE Autopilot sandbox, follow [docs/DEPLOY_GCP.md](docs/DEPLOY_GCP.md).
+
+## Places knowledge foundation
+
+The travel agent now has an opt-in local-first Places API with FSQ Parquet ingestion,
+canonical PostGIS places, provenance-aware facts, validated day drafts and budget replans.
+See [architecture, API, demo and rollout notes](docs/places/README.md).
