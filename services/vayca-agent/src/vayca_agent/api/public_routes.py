@@ -12,12 +12,16 @@ def allowed(method: str, path: str) -> bool:
         return path in {
             "/",
             "/health",
+            "/admin",
+            "/admin/assets/app.js",
+            "/admin/assets/style.css",
             "/itinerary",
             "/itinerary/assets/editor.js",
             "/itinerary/assets/style.css",
             "/itinerary/api",
             "/script.js",
             "/styles.css",
+            "/v1/admin/costs",
         } or path.startswith("/assets/")
     if method == "POST":
         return path in {"/itinerary/api/items", "/itinerary/api/recommendations"}

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import importlib
 import inspect
 import secrets
@@ -65,6 +66,7 @@ from vayca_agent.domain.events import ExternalEvent
 from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.logging import configure_logging, get_logger, log_request
 from vayca_agent.providers.errors import ProviderError
+from vayca_agent.services.admin_costs import build_cost_report
 
 
 class RuntimeUnavailable(RuntimeError):
@@ -84,6 +86,15 @@ MARKETING_HEADERS = {
     "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; style-src 'self'; "
     "script-src 'self'; connect-src 'none'; base-uri 'none'; frame-ancestors 'none'",
     "Referrer-Policy": "strict-origin-when-cross-origin",
+    "X-Content-Type-Options": "nosniff",
+    "X-Frame-Options": "DENY",
+}
+ADMIN_DIRECTORY = Path(__file__).resolve().parent / "static" / "admin"
+ADMIN_HEADERS = {
+    "Cache-Control": "no-store",
+    "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; "
+    "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
 }
@@ -227,6 +238,33 @@ def _require_internal_key(request: Request, settings: Any) -> None:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="invalid internal API key",
             headers={"WWW-Authenticate": "X-Internal-API-Key"},
+        )
+
+
+def _require_admin(request: Request, settings: Any) -> None:
+    username = str(getattr(settings, "admin_username", "") or "")
+    password = _secret_value(getattr(settings, "admin_password", None)) or ""
+    if not username or not password:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    authorization = request.headers.get("authorization", "")
+    scheme, _, encoded = authorization.partition(" ")
+    supplied_user = supplied_password = ""
+    if scheme.lower() == "basic" and encoded:
+        try:
+            decoded = base64.b64decode(encoded, validate=True).decode("utf-8")
+            supplied_user, separator, supplied_password = decoded.partition(":")
+            if not separator:
+                supplied_user = supplied_password = ""
+        except (ValueError, UnicodeDecodeError):
+            supplied_user = supplied_password = ""
+    valid_user = secrets.compare_digest(supplied_user, username)
+    valid_password = secrets.compare_digest(supplied_password, password)
+    if not (valid_user and valid_password):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="admin credentials required",
+            headers={"WWW-Authenticate": 'Basic realm="VAYCA admin"'},
         )
 
 
@@ -602,6 +640,33 @@ def create_app(
     @app.get("/script.js", include_in_schema=False)
     async def marketing_script() -> FileResponse:
         return FileResponse(MARKETING_DIRECTORY / "script.js", headers=MARKETING_HEADERS)
+
+    @app.get("/admin", include_in_schema=False)
+    async def admin_home(request: Request) -> FileResponse:
+        _require_admin(request, settings)
+        return FileResponse(ADMIN_DIRECTORY / "index.html", headers=ADMIN_HEADERS)
+
+    @app.get("/admin/assets/style.css", include_in_schema=False)
+    async def admin_styles(request: Request) -> FileResponse:
+        _require_admin(request, settings)
+        return FileResponse(ADMIN_DIRECTORY / "style.css", headers=ADMIN_HEADERS)
+
+    @app.get("/admin/assets/app.js", include_in_schema=False)
+    async def admin_script(request: Request) -> FileResponse:
+        _require_admin(request, settings)
+        return FileResponse(ADMIN_DIRECTORY / "app.js", headers=ADMIN_HEADERS)
+
+    @app.get("/v1/admin/costs", include_in_schema=False)
+    async def admin_costs(
+        request: Request,
+        days: int = Query(default=30, ge=1, le=365),
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        _require_admin(request, settings)
+        if active.session_factory is None:
+            raise HTTPException(status_code=503, detail="admin cost reporting requires a database")
+        report = await build_cost_report(active.session_factory, days=days)
+        return JSONResponse(content=report, headers={"Cache-Control": "no-store"})
 
     @app.get("/ready", tags=["system"])
     async def ready(active: AppContainer = Depends(get_container)) -> JSONResponse:

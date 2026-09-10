@@ -11,11 +11,15 @@ python3 -m http.server 4173
 
 Open `http://localhost:4173`.
 
-## Deploy to Vercel
+## Deploy with Cloud Run
 
-Create a Vercel project from this repository and set **Root Directory** to `marketing`. Leave the framework preset as **Other** and the build command empty.
+The marketing page is bundled into the VAYCA agent image and served by the same Cloud Run service
+as the protected `/admin` dashboard. Use the root deployment instructions in `docs/VAYCA_CLOUD_RUN.md`.
 
 The beta contact inbox is `withvayca@gmail.com`.
+
+The footer Admin link redirects to the protected Cloud Run cost dashboard at
+`https://vayca-agent-1040240521852.us-west1.run.app/admin`.
 
 ## Hero image
 

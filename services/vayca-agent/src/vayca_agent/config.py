@@ -40,6 +40,15 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("INTERNAL_API_KEY", "VAYCA_INTERNAL_API_KEY"),
     )
+    admin_username: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ADMIN_USERNAME", "VAYCA_ADMIN_USERNAME"),
+    )
+    admin_password: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices("ADMIN_PASSWORD", "VAYCA_ADMIN_PASSWORD"),
+        repr=False,
+    )
     loopmessage_webhook_token: SecretStr | None = Field(default=None)
     loopmessage_api_key: SecretStr | None = Field(default=None)
     loopmessage_sender_id: str | None = None

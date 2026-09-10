@@ -1,4 +1,5 @@
 import asyncio
+import base64
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -40,6 +41,7 @@ async def test_public_boundary_and_embedded_worker_lifecycle(monkeypatch):
             assert "withvayca@gmail.com" in home.text
             assert "Helpful enough to act." in home.text
             assert "Careful enough to ask." in home.text
+            assert 'href="/admin"' in home.text
             assert "HIGH RISK" in home.text
             assert "ON TRACK" in home.text
             for detail in ("whatsapp", "reservation", "evidence", "disruption", "flight"):
@@ -109,3 +111,29 @@ async def test_request_throttle_rejects_overlapping_work():
     assert second.status_code == 429
     assert second.headers["retry-after"] == "1"
     assert first_response.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_admin_surface_is_basic_auth_protected_inside_public_boundary():
+    settings = SimpleNamespace(
+        app_env="production",
+        public_channel_only=True,
+        admin_username="ops",
+        admin_password="secret",
+        request_max_in_flight=2,
+    )
+    app = create_app(settings=settings, coordinator=object())
+    credentials = base64.b64encode(b"ops:secret").decode()
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/admin")).status_code == 401
+        assert (
+            await client.get("/admin", headers={"Authorization": "Basic " + credentials})
+        ).status_code == 200
+        assert (
+            await client.get("/v1/admin/costs", headers={"Authorization": "Basic " + credentials})
+        ).status_code == 503
+        assert (
+            await client.get("/admin", headers={"Authorization": "Basic wrong"})
+        ).status_code == 401

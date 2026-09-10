@@ -10,6 +10,9 @@ REGION=us-west1
 SERVICE=vayca-agent
 RUNTIME="vayca-agent@$PROJECT_ID.iam.gserviceaccount.com"
 SQL="$PROJECT_ID:$REGION:vayca-db"
+ADMIN_SECRET_VERSION="${ADMIN_SECRET_VERSION:-1}"
+ADMIN_USERNAME_SECRET="${ADMIN_USERNAME_SECRET:-vayca-admin-username}"
+ADMIN_PASSWORD_SECRET="${ADMIN_PASSWORD_SECRET:-vayca-admin-password}"
 set -- --no-traffic
 if [ "${INITIAL_DEPLOY:-0}" = 1 ]; then
   # A new service cannot have zero traffic; keep it IAM-private during verification.
@@ -35,6 +38,7 @@ if [ "${INITIAL_DEPLOY:-0}" != 1 ]; then
   gcloud run services update "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
     --remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID --quiet
 fi
+SERVICE_SECRETS="DATABASE_URL=vayca-database-url:1,INTERNAL_API_KEY=vayca-internal-api-key:1,OPENAI_API_KEY=vayca-openai-api-key:1,AERODATABOX_API_KEY=vayca-aerodatabox-api-key:1,WEATHERAPI_API_KEY=vayca-weatherapi-api-key:1,GOOGLE_PLACES_API_KEY=vayca-google-places-api-key:1,WHATSAPP_ACCESS_TOKEN=vayca-whatsapp-access-token:1,WHATSAPP_PHONE_NUMBER_ID=vayca-whatsapp-phone-number-id:1,WHATSAPP_APP_SECRET=vayca-whatsapp-app-secret:1,WHATSAPP_VERIFY_TOKEN=vayca-whatsapp-verify-token:1,ADMIN_USERNAME=$ADMIN_USERNAME_SECRET:$ADMIN_SECRET_VERSION,ADMIN_PASSWORD=$ADMIN_PASSWORD_SECRET:$ADMIN_SECRET_VERSION"
 gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
   --image="$IMAGE" --service-account="$RUNTIME" --set-cloudsql-instances="$SQL" \
   --port=8080 --cpu=1 --memory=2Gi --min=1 --max=1 --concurrency=20 \
@@ -42,7 +46,7 @@ gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
   --startup-probe='httpGet.path=/health,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=24' \
   --liveness-probe='httpGet.path=/health,initialDelaySeconds=30,timeoutSeconds=3,periodSeconds=30,failureThreshold=3' \
   --set-env-vars="APP_ENV=production,STORAGE_PROVIDER=gcs,GCS_BUCKET=vayca-private-1040240521852,EMBEDDED_INBOX_WORKER=true,PUBLIC_CHANNEL_ONLY=true,VAYCA_REQUEST_MAX_IN_FLIGHT=20,CHECKPOINT_AUTO_SETUP=false,FLIGHT_PROVIDER=aerodatabox,WEATHER_PROVIDER=weatherapi,RECOMMENDATION_PROVIDER=google_places,RECOMMENDATION_POLICY=PROVEN_ONLY,RECOMMENDATION_PROVIDER_CALL_BUDGET=10,GOOGLE_ROUTES_ENABLED=false,WHATSAPP_API_VERSION=v25.0,WHATSAPP_TENANT_ID=$WHATSAPP_TENANT_ID,WHATSAPP_USER_ID=$WHATSAPP_USER_ID,ITINERARY_BASE_URL=https://vayca-agent-1040240521852.us-west1.run.app" \
-  --set-secrets='DATABASE_URL=vayca-database-url:1,INTERNAL_API_KEY=vayca-internal-api-key:1,OPENAI_API_KEY=vayca-openai-api-key:1,AERODATABOX_API_KEY=vayca-aerodatabox-api-key:1,WEATHERAPI_API_KEY=vayca-weatherapi-api-key:1,GOOGLE_PLACES_API_KEY=vayca-google-places-api-key:1,WHATSAPP_ACCESS_TOKEN=vayca-whatsapp-access-token:1,WHATSAPP_PHONE_NUMBER_ID=vayca-whatsapp-phone-number-id:1,WHATSAPP_APP_SECRET=vayca-whatsapp-app-secret:1,WHATSAPP_VERIFY_TOKEN=vayca-whatsapp-verify-token:1' \
+  --set-secrets="$SERVICE_SECRETS" \
   "$@" --tag=candidate --quiet
 
 # Candidate testing and traffic promotion occur only after deployment succeeds.
