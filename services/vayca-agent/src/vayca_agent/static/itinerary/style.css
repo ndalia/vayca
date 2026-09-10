@@ -665,3 +665,25 @@ a {
   font-size: 12px;
   font-weight: 700;
 }
+
+.question-form {
+  display: grid;
+  gap: 12px;
+  margin-top: 16px;
+}
+.sight-choice {
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  font-size: 14px;
+}
+.sight-choice input {
+  width: 20px;
+  height: 20px;
+  accent-color: var(--cobalt);
+}
+.draft-card .place-description {
+  color: var(--navy);
+  font-size: 13px;
+  margin: 12px 0;
+}

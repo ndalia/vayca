@@ -110,6 +110,12 @@ def _filter_entity_type(
         )
         if has_generic_category or has_generic_name:
             return FilterDecision(passed=False, reason="generic_transport")
+    if (
+        request.sightseeing
+        and request.sightseeing.include_meals
+        and candidate.place.entity_type == "restaurant"
+    ):
+        return FilterDecision(passed=True)
     if request.entity_type in {"any", candidate.place.entity_type}:
         return FilterDecision(passed=True)
     return FilterDecision(passed=False, reason="entity_type")
@@ -118,7 +124,15 @@ def _filter_entity_type(
 def _filter_dietary(
     request: RecommendationRequest, candidate: RecommendationCandidate
 ) -> FilterDecision:
-    required = {value.lower() for value in request.constraints.dietary_required}
+    if request.sightseeing:
+        if candidate.place.entity_type != "restaurant":
+            return FilterDecision(passed=True)
+        from .intent import parse_recommendation_query
+
+        _, constraints = parse_recommendation_query(request.sightseeing.food_preferences)
+        required = set(constraints.dietary_required)
+    else:
+        required = {value.lower() for value in request.constraints.dietary_required}
     if not required:
         return FilterDecision(passed=True)
     available = {value.lower() for value in candidate.place.dietary_features}

@@ -13,6 +13,7 @@ from vayca_agent.api.dependencies import get_container
 from vayca_agent.db.models import Conversation
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.recommendation import is_broad_sightseeing_request
+from vayca_agent.recommendation.geography import in_destination
 from vayca_agent.recommendation.models import SightseeingPreferences
 from vayca_agent.services.plans import (
     PlanConflict,
@@ -23,7 +24,7 @@ from vayca_agent.services.plans import (
     save_plan,
 )
 from vayca_agent.services.recommendations import RecommendationRequest, recommend
-from vayca_agent.services.sightseeing import QUESTIONS, build_day_draft
+from vayca_agent.services.sightseeing import build_day_draft, planning_questions
 
 router = APIRouter(prefix="/itinerary", tags=["itinerary"])
 ASSETS = Path(__file__).parents[1] / "static" / "itinerary"
@@ -85,6 +86,14 @@ async def get_agenda(auth=Depends(access)):
             )
         suggestions = result["recommendations"]
         if suggestions and suggestions.get("itinerary"):
+            suggestions = {
+                **suggestions,
+                "options": [
+                    option
+                    for option in suggestions["options"]
+                    if in_destination(option, result["trip"]["destination"])
+                ],
+            }
             # Replan from current owned commitments without another provider call or DB write.
             result["recommendations"] = {
                 **suggestions,
@@ -107,8 +116,12 @@ async def recommendations(data: RecommendationRequest, auth=Depends(access)):
     coordinator, scope, token = auth
     try:
         if is_broad_sightseeing_request(data.query) and data.sightseeing is None:
+            async with coordinator._unit_of_work() as uow:
+                await grant_scope(uow.repository, token)
+                view = await agenda(uow.repository, *scope)
             return JSONResponse(
-                {"questions": list(QUESTIONS), "query": data.query}, headers=HEADERS
+                {"questions": planning_questions(view["trip"]["destination"]), "query": data.query},
+                headers=HEADERS,
             )
         result = await recommend(
             coordinator, scope, data.query, mode=data.mode, sightseeing=data.sightseeing
@@ -164,6 +177,14 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
             if not draft:
                 raise ValueError("This draft is no longer available. Refresh your itinerary.")
             current = await agenda(uow.repository, *scope)
+            draft = {
+                **draft,
+                "options": [
+                    option
+                    for option in draft["options"]
+                    if in_destination(option, current["trip"]["destination"])
+                ],
+            }
             preferences = SightseeingPreferences(**draft["itinerary"]["preferences"])
             itinerary = build_day_draft(draft["options"], current, preferences)
             selected = {
@@ -171,6 +192,9 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
                 for day in itinerary["days"]
                 for index in day["option_indices"]
             }
+            original = next(
+                (o for o in draft["options"] if o["source_url"] == data.source_url), None
+            )
             replacement = next(
                 (o for o in draft["options"] if o["source_url"] == data.replacement_url), None
             )
@@ -178,6 +202,8 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
                 data.source_url not in selected
                 or data.replacement_url in selected
                 or not replacement
+                or not original
+                or original.get("kind") != replacement.get("kind")
             ):
                 raise ValueError("These choices have changed. Refresh and choose a new substitute.")
             options = [

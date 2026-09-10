@@ -321,6 +321,21 @@ class SightseeingPreferences(DomainModel):
         default_factory=lambda: ["culture", "food", "outdoors"], min_length=1, max_length=3
     )
 
+    food_preferences: str = Field(default="", max_length=200)
+    transport_mode: Literal["walking", "transit", "driving", "metro", "bus"] = "walking"
+    must_see: list[str] = Field(default_factory=list, max_length=8)
+
+    @field_validator("must_see")
+    @classmethod
+    def valid_must_see(cls, value):
+        if any(not name.strip() or len(name) > 100 for name in value):
+            raise ValueError("Name up to eight places, each under 100 characters")
+        return list(dict.fromkeys(name.strip() for name in value))
+
+    @property
+    def include_meals(self):
+        return bool(self.food_preferences and self.food_preferences != "skip meal stops")
+
     @field_validator("interests")
     @classmethod
     def unique_interests(cls, value):

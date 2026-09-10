@@ -38,7 +38,7 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
                 provider_id=f"place-{i}",
                 entity_type="activity",
                 name=f"Attraction {i}",
-                address=f"{i} Paris Street",
+                address=f"{i} Example Street, Paris, France",
                 categories=["tourist_attraction"],
                 website=f"https://example.com/place/{i}",
                 rating=4.8,
@@ -128,7 +128,13 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     assert "enjoy most" in third["text"]
     invalid = await send("I don't like museums")
     assert "enjoy most" in invalid["text"]  # A dislike must not become a positive preference.
-    result = await send("Nature & views", third["metadata"]["whatsapp_choices"][2]["id"])
+    food = await send("Nature & views", third["metadata"]["whatsapp_choices"][2]["id"])
+    assert "food" in food["text"]
+    transport = await send("Skip meal stops", food["metadata"]["whatsapp_choices"][2]["id"])
+    assert "Métro" in transport["text"]
+    must_see = await send("Walking", transport["metadata"]["whatsapp_choices"][0]["id"])
+    assert "Eiffel Tower" in must_see["text"]
+    result = await send("No must-sees", must_see["metadata"]["whatsapp_choices"][0]["id"])
     assert f"{expected_stops} of {expected_stops}" in result["text"]
     async with UnitOfWork(factory) as uow:
         row = await uow.session.get(Conversation, message.conversation_id)
@@ -212,6 +218,7 @@ async def test_editor_substitution_persists_and_rejects_stale_or_unfitting_choic
         options = [
             {
                 "title": f"Stop {i}",
+                "location": "Paris, France",
                 "source_url": f"https://example.com/{i}",
                 "kind": "activity",
                 "latitude": 48.85 + i * 0.001,

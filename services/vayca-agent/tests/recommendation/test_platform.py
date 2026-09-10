@@ -200,12 +200,37 @@ async def test_search_provider_adapter_normalizes_metadata():
     assert places[0].categories == ["cafe"]
 
 
+def locality_response(name, latitude, longitude):
+    return httpx.Response(
+        200,
+        json={
+            "places": [
+                {
+                    "displayName": {"text": name},
+                    "formattedAddress": name,
+                    "types": ["locality"],
+                    "location": {"latitude": latitude, "longitude": longitude},
+                    "viewport": {
+                        "low": {"latitude": latitude - 0.2, "longitude": longitude - 0.2},
+                        "high": {"latitude": latitude + 0.2, "longitude": longitude + 0.2},
+                    },
+                }
+            ]
+        },
+    )
+
+
 @pytest.mark.asyncio
 async def test_google_places_provider_uses_field_mask_and_normalizes_results():
     requests = []
 
     def handler(request):
         requests.append(request)
+        city = json.loads(request.content)["textQuery"]
+        if city == "Seattle":
+            return locality_response(city, 47.6, -122.3)
+        if city == "Paris":
+            return locality_response(city, 48.85, 2.3)
         return httpx.Response(
             200,
             json={
@@ -242,7 +267,10 @@ async def test_google_places_provider_uses_field_mask_and_normalizes_results():
     assert requests[0].url == "https://places.test/v1/places:searchText"
     assert requests[0].headers["X-Goog-Api-Key"] == "google-key"
     assert "places.googleMapsUri" in requests[0].headers["X-Goog-FieldMask"]
-    assert json.loads(requests[0].content) == {"textQuery": "coffee in Seattle", "pageSize": 3}
+    payload = json.loads(requests[1].content)
+    assert payload["textQuery"] == "coffee in Seattle"
+    assert payload["pageSize"] == 3
+    assert "locationRestriction" in payload
     assert places[0].provider == "google_places"
     assert places[0].price_level == 2
     assert places[0].website == "https://www.google.com/maps/place/Cafe"
@@ -259,6 +287,11 @@ async def test_google_places_broad_sightseeing_query_targets_landmarks():
 
     def handler(request):
         requests.append(request)
+        city = json.loads(request.content)["textQuery"]
+        if city == "Seattle":
+            return locality_response(city, 47.6, -122.3)
+        if city == "Paris":
+            return locality_response(city, 48.85, 2.3)
         return httpx.Response(200, json={"places": []})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
@@ -274,10 +307,10 @@ async def test_google_places_broad_sightseeing_query_targets_landmarks():
             limit=8,
         )
 
-    assert json.loads(requests[0].content) == {
-        "textQuery": "top famous must-see landmarks and cultural attractions in Paris",
-        "pageSize": 8,
-    }
+    payload = json.loads(requests[1].content)
+    assert payload["textQuery"] == "top famous must-see landmarks and cultural attractions in Paris"
+    assert payload["pageSize"] == 8
+    assert "locationRestriction" in payload
 
 
 @pytest.mark.asyncio

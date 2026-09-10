@@ -124,6 +124,36 @@ Verification for this change uses the full workspace/agent gate with the dedicat
 Phone-width browser QA uses synthetic data in the private editor; actual WhatsApp phone use and
 Expo-native rendering are not part of this editor verification.
 
+## Destination, food and transport preferences
+
+Planning asks for the famous/local mix, activity pace, interests, food preferences, transport,
+and must-see places before displaying a draft. Paris offers six familiar sights as checkboxes
+in the editor or a numbered list in WhatsApp; other destinations accept named must-sees. Custom
+food requests can include cuisines and dietary needs. Transit choices include walking, public
+transit, metro/subway, bus, and taxi/rideshare; Paris explicitly names its Métro/bus options.
+The Paris starting list and transport labels are grounded in the
+[official tourist office](https://parisjetaime.com/eng/).
+
+Google retrieval first resolves the destination's locality boundary, restricts searches to it,
+and checks returned coordinates against it. Unknown boundaries fail closed. Reopened legacy
+drafts require destination evidence in their stored addresses, so an unrelated London cluster
+cannot become a Paris day simply because its own places are near each other. Saved plans remain
+unchanged. The boundary lookup counts within the existing provider budget.
+
+Must-sees receive explicit searches and scheduling priority; unverified or unfit requests are
+listed. A nearby lunch can be inserted into the reserved midday window, with travel buffers on
+both sides. Verified dietary fields are required when a supported dietary restriction is named;
+unknown menus leave lunch open. Allergies still require confirmation with the venue. Cuisine
+preferences shape retrieval; they are not an allergen-safety guarantee.
+
+Cards display a short provider description (or its place category) above the source explanation.
+Planning requests Google's editorial summary and dietary fields, which use its applicable
+Places field pricing. No live provider calls were made for these development checks.
+Transport changes estimated leg durations. Short public-transit hops remain walking legs;
+longer legs use the chosen mode. These are geographic estimates with buffers, not live transit
+routes, traffic times, or ticket availability. Provider field and restriction behavior follows
+[Google's Text Search reference](https://developers.google.com/maps/documentation/places/web-service/reference/rest/v1/places/searchText).
+
 ## Verification
 
 - 58 service/channel/API/graph/schema tests and 7 isolated PostgreSQL tests passed.

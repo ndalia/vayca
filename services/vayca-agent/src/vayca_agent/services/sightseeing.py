@@ -5,6 +5,7 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from vayca_agent.recommendation.geography import in_destination, normalized
 from vayca_agent.recommendation.models import SightseeingPreferences
 
 QUESTIONS = (
@@ -27,20 +28,114 @@ QUESTIONS = (
         "options": ["Culture & history", "Food & local life", "Nature & views"],
         "values": [["culture"], ["food"], ["outdoors"]],
     },
+    {
+        "key": "food_preferences",
+        "text": "What food would you enjoy? Name cuisines and dietary needs "
+        "(up to 200 characters). "
+        "I'll include a nearby lunch stop, unless you skip meals. "
+        "Confirm allergies with each venue.",
+        "options": ["Local food", "Vegetarian", "Skip meal stops"],
+        "values": ["local food", "vegetarian", "skip meal stops"],
+        "free_text": True,
+    },
+    {
+        "key": "transport_mode",
+        "text": "How would you like to get around? Choose walking, public transit, "
+        "or taxi/rideshare. "
+        "You can also type metro/subway or bus. Times will be estimates, not live directions.",
+        "options": ["Walking", "Transit + walking", "Taxi/rideshare"],
+        "values": ["walking", "transit", "driving"],
+        "free_text": True,
+    },
+    {
+        "key": "must_see",
+        "text": "Any places you really want included? List up to eight names separated by commas, "
+        "or choose no must-sees. I'll prioritize them and flag anything I cannot fit or verify.",
+        "options": ["No must-sees"],
+        "values": [[]],
+        "free_text": True,
+    },
 )
 
+# Curated Paris starting choices, not a claim about live availability.
+# https://parisjetaime.com/eng/ (official tourist office, checked September 2026).
+PARIS_SIGHTS = [
+    "Eiffel Tower",
+    "Louvre Museum",
+    "Notre-Dame de Paris",
+    "Montmartre",
+    "Musée d’Orsay",
+    "Arc de Triomphe",
+]
 
-def question_for(answers):
-    return next((q for q in QUESTIONS if q["key"] not in answers), None)
+
+def planning_questions(destination=""):
+    questions = [dict(question) for question in QUESTIONS]
+    if normalized(destination) in {"paris", "paris france"}:
+        questions[-2]["text"] = (
+            "Paris has Métro and bus networks. Would you prefer walking, "
+            "Métro/bus + walking, or taxi/rideshare? You can type metro or bus. "
+            "Times are estimates."
+        )
+        questions[-2]["options"] = ["Walking", "Métro/bus + walking", "Taxi/rideshare"]
+        questions[-1]["suggestions"] = PARIS_SIGHTS
+        questions[-1]["choice_hint"] = (
+            " Common Paris choices: "
+            + "; ".join(f"{i}. {name}" for i, name in enumerate(PARIS_SIGHTS, 1))
+            + ". Reply with names or numbers, such as 1, 2, 5."
+        )
+    return questions
+
+
+def question_for(answers, destination=""):
+    return next((q for q in planning_questions(destination) if q["key"] not in answers), None)
 
 
 def parse_answer(question, text, choice=None):
     if choice is not None:
-        return question["values"][choice] if 0 <= choice < 3 else None
-    text = text.casefold().strip()
+        return question["values"][choice] if 0 <= choice < len(question["values"]) else None
+    original = text.strip()
+    text = original.casefold()
+    if text in {"cancel", "cancel planning", "never mind"}:
+        return None
     for label, value in zip(question["options"], question["values"], strict=True):
         if text == label.casefold():
             return value
+    if question["key"] == "food_preferences":
+        if text in {"no", "none", "skip", "no food", "no meals", "no meal stops"}:
+            return "skip meal stops"
+        return original if 1 <= len(original) <= 200 else None
+    if question["key"] == "transport_mode":
+        return {
+            "walk": "walking",
+            "walking": "walking",
+            "public transit": "transit",
+            "transit": "transit",
+            "subway": "metro",
+            "metro": "metro",
+            "métro": "metro",
+            "bus": "bus",
+            "uber": "driving",
+            "taxi": "driving",
+            "rideshare": "driving",
+            "car": "driving",
+        }.get(text)
+    if question["key"] == "must_see":
+        if text in {"none", "no", "skip", "no must-sees"}:
+            return []
+        names = [name.strip() for name in re.split(r"[,;\n]", original) if name.strip()]
+        suggestions = question.get("suggestions", [])
+        if names and all(name.isdecimal() for name in names):
+            return (
+                [suggestions[int(name) - 1] for name in names]
+                if all(1 <= int(name) <= len(suggestions) for name in names)
+                else None
+            )
+        return (
+            list(dict.fromkeys(names))
+            if 1 <= len(names) <= 8 and all(len(name) <= 100 for name in names)
+            else None
+        )
     if question["key"] == "interests":
         if text in {"mix", "a mix", "everything", "all", "all three", "a bit of everything"}:
             return ["culture", "food", "outdoors"]
@@ -160,7 +255,7 @@ def _visit_minutes(option):
     return 60
 
 
-def _busy_windows(existing, day, timezone):
+def _busy_windows(existing, day, timezone, include_meals=False):
     midnight = datetime.fromisoformat(day)
     fixed, busy, warnings = [], [], []
     for item in existing:
@@ -195,7 +290,9 @@ def _busy_windows(existing, day, timezone):
     if fixed:
         warnings.append("Travel to existing bookings is unknown; buffers are estimates.")
     if not any(i.get("kind") == "dining" for i in fixed):
-        busy.append((750, 810))  # Keep a lunch break unless a meal is already planned.
+        busy.append(
+            (720, 840) if include_meals else (750, 810)
+        )  # Keep a lunch break unless a meal is already planned.
     return fixed, sorted(busy), warnings
 
 
@@ -212,33 +309,120 @@ def _fit_stop(option, day, earliest, busy):
     return None
 
 
+def leg_mode(a, b, mode):
+    return "walking" if mode in {"transit", "metro", "bus"} and _distance(a, b) <= 0.8 else mode
+
+
+def travel_minutes(a, b, mode):
+    # ponytail: geographic estimates plus buffers; use dated route ETAs when available.
+    mode = leg_mode(a, b, mode)
+    speed, buffer = {
+        "walking": (4, 10),
+        "transit": (18, 15),
+        "metro": (20, 15),
+        "bus": (12, 15),
+        "driving": (20, 10),
+    }[mode]
+    return math.ceil(_distance(a, b) * 1.3 / speed * 60) + buffer
+
+
+def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
+    from vayca_agent.recommendation.intent import parse_recommendation_query
+
+    _, dietary = parse_recommendation_query(preferences.food_preferences)
+    _, busy, _ = _busy_windows(fixed, day, timezone)
+    # Remove the synthetic meal break; scheduled attractions and actual commitments stay blocked.
+    if not any(i.get("kind") == "dining" for i in fixed):
+        busy.remove((750, 810))
+
+    def minute(value):
+        return int(value[11:13]) * 60 + int(value[14:16])
+
+    choices = []
+    for index in meals:
+        option = options[index]
+        if not set(dietary.dietary_required).issubset(option.get("dietary_features", [])):
+            continue
+        distances = [_distance(option, options[stop["option_index"]]) for stop in schedule]
+        if not distances or min(distances) > 2:
+            continue
+        protected = list(busy)
+        for stop in schedule:
+            transfer = travel_minutes(
+                option, options[stop["option_index"]], preferences.transport_mode
+            )
+            protected.append(
+                (minute(stop["starts_local"]) - transfer, minute(stop["ends_local"]) + transfer)
+            )
+        fit = _fit_stop(option, day, 720, sorted(protected))
+        if fit and fit[0] + fit[1] <= 840:
+            choices.append((min(distances), index, fit))
+    if not choices:
+        return None
+    _, index, (start, duration, hours) = min(choices)
+    return {
+        "option_index": index,
+        "starts_local": f"{day}T{start // 60:02d}:{start % 60:02d}",
+        "ends_local": f"{day}T{(start + duration) // 60:02d}:{(start + duration) % 60:02d}",
+        "visit_minutes": duration,
+        "travel_minutes": None,
+        "travel_source": "unknown_transfer",
+        "travel_mode": preferences.transport_mode,
+        "hours_status": hours,
+        "meal": "lunch",
+    }
+
+
 def build_day_draft(options, view, preferences: SightseeingPreferences):
     """Group unique verified places; existing commitments consume daily capacity."""
     days = trip_days(view)
     existing = [i for i in view["items"] if i["status"] != "cancelled"]
     capacities = []
     for day in days:
-        fixed, busy, warnings = _busy_windows(existing, day, view["trip"].get("timezone"))
-        occupied = sum(i.get("kind") not in {"hotel", "transit"} for i in fixed)
+        fixed, busy, warnings = _busy_windows(
+            existing, day, view["trip"].get("timezone"), preferences.include_meals
+        )
+        occupied = sum(
+            i.get("kind")
+            not in (
+                {"hotel", "transit", "dining"}
+                if preferences.include_meals
+                else {"hotel", "transit"}
+            )
+            for i in fixed
+        )
         capacities.append(
             (day, fixed, max(0, preferences.stops_per_day - occupied), busy, warnings)
         )
     target = sum(capacity for _, _, capacity, _, _ in capacities)
     known_titles = {i["title"].casefold().strip() for i in existing}
-    candidates, seen = [], set()
+    candidates, meals, seen = [], [], set()
     for index, option in enumerate(options):
         identity = option.get("place_id") or option["source_url"]
         if identity in seen or option["title"].casefold().strip() in known_titles:
             continue
         if option.get("latitude") is None or option.get("longitude") is None:
             continue
+        if view["trip"].get("destination") and not in_destination(
+            option, view["trip"]["destination"]
+        ):
+            continue
         seen.add(identity)
-        candidates.append(index)
+        (meals if option.get("kind") == "dining" else candidates).append(index)
     famous = [i for i in candidates if options[i].get("discovery_lane") == "famous"]
     local = [i for i in candidates if i not in famous]
     famous_target = round(target * preferences.famous_share)
-    chosen = famous[:famous_target] + local[: target - famous_target]
-    chosen += [i for i in candidates if i not in chosen][: target - len(chosen)]
+    required = {
+        i
+        for i in candidates
+        if any(normalized(name) in normalized(options[i]["title"]) for name in preferences.must_see)
+    }
+    chosen = [i for i in candidates if i in required]
+    chosen += [
+        i for i in famous[:famous_target] + local[: target - famous_target] if i not in chosen
+    ]
+    chosen = chosen[: max(target, len(required))]
+    chosen += [i for i in candidates if i not in chosen][: max(0, target - len(chosen))]
     reserves = [i for i in candidates if i not in chosen]
     draft = []
     for day, fixed, capacity, busy, warnings in capacities:
@@ -251,9 +435,8 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                     option = options[index]
                     if stops and _distance(options[stops[0]], option) > 8:
                         continue
-                    # ponytail: buffered walking estimate, not a fetched route or transit ETA.
                     travel = (
-                        math.ceil(_distance(options[stops[-1]], option) * 1.3 / 4 * 60) + 10
+                        travel_minutes(options[stops[-1]], option, preferences.transport_mode)
                         if stops
                         else 0
                     )
@@ -263,15 +446,27 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                             _distance(option, options[j]) <= 8 for j in [*chosen, *reserves]
                         )
                         fits.append(
-                            (fit[0], not stops and neighbors < capacity, travel, index, fit)
+                            (
+                                index not in required,
+                                fit[0],
+                                not stops and neighbors < capacity,
+                                travel,
+                                index,
+                                fit,
+                            )
                         )
                 if fits:
                     break
             if not fits:
                 break
-            _, _, travel, index, (start, duration, hours) = min(fits)
+            _, _, _, travel, index, (start, duration, hours) = min(fits)
             transfer_unknown = not stops or (
                 bool(fixed) and any(cursor < upper and start >= lower for lower, upper in busy)
+            )
+            mode = (
+                leg_mode(options[stops[-1]], options[index], preferences.transport_mode)
+                if stops
+                else preferences.transport_mode
             )
             stops.append(index)
             (chosen if index in chosen else reserves).remove(index)
@@ -283,10 +478,45 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                     "ends_local": f"{day}T{cursor // 60:02d}:{cursor % 60:02d}",
                     "visit_minutes": duration,
                     "travel_minutes": None if transfer_unknown else travel,
-                    "travel_source": "unknown_transfer" if transfer_unknown else "estimated_walk",
+                    "travel_source": "unknown_transfer"
+                    if transfer_unknown
+                    else "estimated_" + mode,
+                    "travel_mode": mode,
                     "hours_status": hours,
                 }
             )
+        open_activities = capacity - len(stops)
+        meal_needed = preferences.include_meals and not any(
+            i.get("kind") == "dining" for i in fixed
+        )
+        if meal_needed:
+            meal = fit_lunch(
+                options, meals, schedule, day, fixed, view["trip"].get("timezone"), preferences
+            )
+            if meal:
+                schedule.append(meal)
+                meals.remove(meal["option_index"])
+                schedule.sort(key=lambda stop: stop["starts_local"])
+                stops = [stop["option_index"] for stop in schedule]
+                # fit_lunch checked these gaps; update the displayed legs.
+                for position, stop in enumerate(schedule):
+                    if position and (stop is meal or schedule[position - 1] is meal):
+                        stop["travel_minutes"] = travel_minutes(
+                            options[schedule[position - 1]["option_index"]],
+                            options[stop["option_index"]],
+                            preferences.transport_mode,
+                        )
+                        stop["travel_mode"] = leg_mode(
+                            options[schedule[position - 1]["option_index"]],
+                            options[stop["option_index"]],
+                            preferences.transport_mode,
+                        )
+                        stop["travel_source"] = "estimated_" + stop["travel_mode"]
+            else:
+                warnings.append(
+                    "Lunch left open: no nearby food option fits your preferences and time."
+                )
+            target += 1
         if any(s["hours_status"] == "unknown" for s in schedule):
             warnings.append("Opening hours are missing for some stops.")
         draft.append(
@@ -294,7 +524,8 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                 "date": day,
                 "option_indices": stops,
                 "existing_item_ids": [i["id"] for i in fixed],
-                "unfilled_stops": capacity - len(stops),
+                "unfilled_stops": open_activities
+                + int(meal_needed and not any(options[i].get("kind") == "dining" for i in stops)),
                 "schedule": schedule,
                 "warnings": warnings,
             }
@@ -311,11 +542,23 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
             }[interest]
             for interest in preferences.interests
         ),
+        "unfulfilled_must_see": [
+            name
+            for name in preferences.must_see
+            if not any(normalized(name) in normalized(options[i]["title"]) for i in selected)
+            and not any(normalized(name) in normalized(item["title"]) for item in existing)
+        ],
+        "food_summary": preferences.food_preferences
+        if preferences.include_meals
+        else "Meals left open",
+        "transport_mode": preferences.transport_mode,
         "target_count": target,
         "planned_count": len(selected),
         "famous_count": sum(options[i].get("discovery_lane") == "famous" for i in selected),
         "notice": "Provisional 9am–6pm plan in the trip's timezone, with a meal break. "
-        "Visit lengths and walking times are estimates; regular opening hours are checked when "
+        "Visit lengths and travel times for your selected transport are estimates; "
+        "no live traffic or transit timetable is checked. "
+        "Regular opening hours are checked when "
         "available. Confirm holiday hours, tickets and travel before booking. "
         "Existing plans are preserved.",
     }

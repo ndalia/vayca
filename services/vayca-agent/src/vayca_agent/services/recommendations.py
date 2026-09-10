@@ -47,6 +47,7 @@ class Option(BaseModel):
     kind: Literal["dining", "activity"]
     location: str = Field(max_length=200)
     reason: str = Field(max_length=400)
+    description: str = Field(default="", max_length=500)
     source_url: str = Field(max_length=1000)
     source_title: str = Field(max_length=150)
     reservation_url: str | None = Field(default=None, max_length=1000)
@@ -244,6 +245,7 @@ def _google_options(result):
                 kind="dining" if place.entity_type == "restaurant" else "activity",
                 location=place.address or "See Google Maps",
                 reason="; ".join(ranked.reasons[:2]) or "Matches your request.",
+                description=place.description[:500],
                 source_url=source_url,
                 source_title="Google Maps",
                 price_level=place.price_level,
@@ -263,6 +265,7 @@ def _google_options(result):
                 "discovery_lane": place.metadata.get("discovery_lane"),
                 "regular_opening_hours": place.metadata.get("regular_opening_hours"),
                 "search_interest": place.metadata.get("search_interest"),
+                "destination_scope": place.metadata.get("destination_scope"),
             }
         )
     return options
@@ -552,7 +555,10 @@ async def recommend(
     )
     requested_limit = 8 if is_broad_sightseeing_request(query) else 3
     if sightseeing:
-        requested_limit = min(180, len(trip_days(view)) * sightseeing.stops_per_day * 2)
+        requested_limit = min(
+            180,
+            len(trip_days(view)) * (sightseeing.stops_per_day + int(sightseeing.include_meals)) * 2,
+        )
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,
         user_id=user_id,

@@ -17,6 +17,7 @@ from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
 from .freshness import evidence_expires_at
+from .geography import inside_bounds, normalized
 from .intent import is_broad_sightseeing_request
 from .models import LocationIntent, Place, ProviderEvidence, RecommendationRequest
 from .route import PlaceRouteEstimate, RouteEstimate
@@ -341,6 +342,7 @@ class GooglePlacesProvider:
             "places.formattedAddress",
             "places.location",
             "places.primaryType",
+            "places.primaryTypeDisplayName",
             "places.types",
             "places.rating",
             "places.userRatingCount",
@@ -370,7 +372,15 @@ class GooglePlacesProvider:
         if request.sightseeing is not None:
             return await self._sightseeing_search(request)
         query = _provider_query(request)
-        places = await self._search_values(query, limit=limit)
+        if request.context.destination and request.provider_call_budget < 2:
+            raise ValueError("Destination-scoped search needs a budget of at least two calls")
+        bounds = (
+            await self._destination_bounds(request.context.destination)
+            if request.context.destination
+            else None
+        )
+        places = await self._search_values(query, limit=limit, bounds=bounds)
+        self.last_search_provider_calls = 2 if bounds else 1
         entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
         return [
             place
@@ -378,12 +388,14 @@ class GooglePlacesProvider:
                 self._normalize(item, entity_type, index) for index, item in enumerate(places, 1)
             )
             if place is not None
+            and (not bounds or inside_bounds(place.latitude, place.longitude, bounds))
         ]
 
     async def _sightseeing_search(self, request):
         destination = request.context.destination
         if not destination:
             raise ValueError("A destination is required to plan sightseeing")
+        bounds = await self._destination_bounds(destination)
         themes_by_interest = {
             "culture": (
                 "landmarks and monuments",
@@ -418,16 +430,32 @@ class GooglePlacesProvider:
         places, failures = [], 0
         # Interleave lanes so a smaller budget still searches both styles.
         searches = [
+            ("famous", "must_see", f"{name} in {destination}")
+            for name in request.sightseeing.must_see
+        ]
+        if request.sightseeing.include_meals:
+            searches += [
+                (
+                    "local",
+                    "dining",
+                    f"{request.sightseeing.food_preferences} {theme} in {destination}",
+                )
+                for theme in ("restaurants for lunch", "cafes for lunch")
+            ]
+        searches += [
             (lane, interest, f"{prefix} {theme} in {destination}")
             for interest, theme in themes
             for lane, prefix in lanes
-        ][: request.provider_call_budget]
+        ]
+        searches = searches[: max(0, request.provider_call_budget - 1)]
         semaphore = asyncio.Semaphore(2)
 
         async def search(query):
             async with semaphore:
                 try:
-                    return await self._search_values(query, limit=20, opening_hours=True)
+                    return await self._search_values(
+                        query, limit=20, opening_hours=True, bounds=bounds
+                    )
                 except (httpx.HTTPError, ValueError):
                     return None
 
@@ -437,12 +465,15 @@ class GooglePlacesProvider:
                 failures += 1
                 continue
             for value in values:
-                place = self._normalize(value, "activity", len(places) + 1)
-                if place:
+                place = self._normalize(
+                    value, "restaurant" if interest == "dining" else "activity", len(places) + 1
+                )
+                if place and inside_bounds(place.latitude, place.longitude, bounds):
+                    place.metadata["destination_scope"] = {"name": destination, "bounds": bounds}
                     place.metadata["discovery_lane"] = lane
                     place.metadata["search_interest"] = interest
                     places.append(place)
-        self.last_search_provider_calls = len(searches)
+        self.last_search_provider_calls = 1 + len(searches)
         self.last_search_provider_failures = failures
         if not places and failures:
             raise ValueError("Sightseeing searches failed")
@@ -461,8 +492,28 @@ class GooglePlacesProvider:
         ]
         return normalized[0] if normalized else place
 
+    async def _destination_bounds(self, destination):
+        values = await self._search_values(destination, limit=3, locality=True)
+        for value in values:
+            name = normalized((value.get("displayName") or {}).get("text", ""))
+            address = normalized(value.get("formattedAddress") or "")
+            wanted = normalized(destination)
+            if (
+                name
+                and (wanted == name or wanted.startswith(name + " "))
+                and set(wanted.split()).issubset(set((name + " " + address).split()))
+                and "locality" in (value.get("types") or [])
+            ):
+                bounds = value.get("viewport")
+                location = value.get("location") or {}
+                if inside_bounds(location.get("latitude"), location.get("longitude"), bounds):
+                    return bounds
+        raise ValueError(
+            "Could not verify the destination boundary. Please specify city and country."
+        )
+
     async def _search_values(
-        self, query: str, *, limit: int, opening_hours: bool = False
+        self, query: str, *, limit: int, opening_hours: bool = False, bounds=None, locality=False
     ) -> list[dict]:
         self.last_search_provider_calls = 1
         response = await self._client.post(
@@ -470,9 +521,19 @@ class GooglePlacesProvider:
             headers={
                 "X-Goog-Api-Key": self._api_key,
                 "X-Goog-FieldMask": self.field_mask
-                + (",places.regularOpeningHours" if opening_hours else ""),
+                + (
+                    ",places.regularOpeningHours,places.editorialSummary,places.servesVegetarianFood"
+                    if opening_hours
+                    else ""
+                )
+                + (",places.viewport" if locality else ""),
             },
-            json={"textQuery": query, "pageSize": min(max(limit, 1), 20)},
+            json={
+                "textQuery": query,
+                "pageSize": min(max(limit, 1), 20),
+                "languageCode": "en",
+                **({"locationRestriction": {"rectangle": bounds}} if bounds else {}),
+            },
         )
         response.raise_for_status()
         payload = response.json()
@@ -551,6 +612,15 @@ class GooglePlacesProvider:
         types = _texts(value.get("types"))
         primary_type = _text(value.get("primaryType"))
         categories = [primary_type, *types] if primary_type else types
+        is_dining = bool(
+            set(categories) & {"restaurant", "cafe", "bakery", "meal_takeaway", "food_court"}
+        )
+        if entity_type == "restaurant" and not is_dining:
+            return None
+        if is_dining:
+            entity_type = "restaurant"
+        summary = value.get("editorialSummary")
+        type_label = value.get("primaryTypeDisplayName")
         return Place(
             id=f"{self.name}:{value['id']}",
             entity_type=entity_type,
@@ -561,6 +631,15 @@ class GooglePlacesProvider:
             latitude=_number(location.get("latitude"), -90, 90),
             longitude=_number(location.get("longitude"), -180, 180),
             categories=list(dict.fromkeys(categories)),
+            description=(_text(summary.get("text")) if isinstance(summary, dict) else None)
+            or (_text(type_label.get("text")) if isinstance(type_label, dict) else None)
+            or (primary_type or "Place to visit").replace("_", " "),
+            dietary_features=(["vegetarian"] if value.get("servesVegetarianFood") is True else [])
+            + [
+                diet.replace("_", "-")
+                for diet in ("vegan", "vegetarian", "halal", "gluten_free")
+                if diet + "_restaurant" in types
+            ],
             price_level=_google_price_level(value.get("priceLevel")),
             rating=_number(value.get("rating"), 0, 5),
             review_count=_integer(value.get("userRatingCount"), 0, None),

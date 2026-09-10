@@ -115,8 +115,27 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
     def respond(request):
         import json
 
-        assert "places.regularOpeningHours" in request.headers["X-Goog-FieldMask"]
         query = json.loads(request.content)
+        if query["textQuery"] == "Paris":
+            return httpx.Response(
+                200,
+                json={
+                    "places": [
+                        {
+                            "displayName": {"text": "Paris"},
+                            "formattedAddress": "Paris, France",
+                            "types": ["locality"],
+                            "location": {"latitude": 48.85, "longitude": 2.3},
+                            "viewport": {
+                                "low": {"latitude": 48.7, "longitude": 2.1},
+                                "high": {"latitude": 49.0, "longitude": 2.5},
+                            },
+                        }
+                    ]
+                },
+            )
+        assert "places.regularOpeningHours" in request.headers["X-Goog-FieldMask"]
+        assert "locationRestriction" in query
         queries.append(query)
         return httpx.Response(
             200,
@@ -142,7 +161,7 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
                 entity_type="any",
                 limit=100,
                 context=TripContext(destination="Paris"),
-                provider_call_budget=8,
+                provider_call_budget=9,
                 sightseeing=SightseeingPreferences(
                     famous_share=0.5, stops_per_day=5, interests=interests
                 ),
@@ -150,7 +169,8 @@ async def test_google_planning_retrieves_multiple_categories_with_bounded_calls(
             default_pack_loader().load("general"),
         )
     places = [item.place for item in result.candidate_evaluations]
-    assert len(queries) == provider.last_search_provider_calls == 8
+    assert len(queries) == 8
+    assert provider.last_search_provider_calls == 9
     assert len(places) == result.retrieved_count == 160
     assert {p.metadata["discovery_lane"] for p in places} == {"famous", "local"}
     assert all(q["pageSize"] == 20 and q["textQuery"].endswith("in Paris") for q in queries)
@@ -289,3 +309,152 @@ def test_regular_hours_handle_week_wrap_and_missing_evidence(periods, day, windo
         windows,
         status,
     )
+
+
+def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with_transport():
+    from vayca_agent.recommendation.geography import in_destination
+    from vayca_agent.services.sightseeing import planning_questions, travel_minutes
+
+    assert not in_destination({"location": "1 Paris Street, London, UK"}, "Paris")
+    assert in_destination({"location": "10 Rue Example, 75007 Paris, France"}, "Paris")
+
+    assert len(planning_questions(None)) == 6
+    assert all(parse_answer(question, "cancel") is None for question in QUESTIONS)
+    questions = planning_questions("Paris")
+    assert parse_answer(questions[3], "vegetarian Indian food") == "vegetarian Indian food"
+    assert parse_answer(questions[3], "no meals") == "skip meal stops"
+    assert parse_answer(questions[4], "bus") == "bus"
+    assert parse_answer(questions[4], "Uber") == "driving"
+    assert parse_answer(questions[5], "1, 2") == ["Eiffel Tower", "Louvre Museum"]
+    assert parse_answer(questions[5], "99") is None
+    assert parse_answer(questions[5], "skip") == []
+    view = example_view()
+    view["trip"].update(destination="Paris", ends_on="2026-10-01", timezone="Europe/Paris")
+    options = example_options()[:5]
+    for option in options:
+        option.update(location="Paris, France", kind="activity")
+    options[4]["title"] = "Must-see garden"
+    options += [
+        {
+            **options[0],
+            "place_id": "london",
+            "title": "London museum",
+            "location": "London, UK",
+            "latitude": 51.5,
+            "longitude": -0.12,
+        },
+        {
+            **options[0],
+            "place_id": "food",
+            "title": "Vegetarian lunch",
+            "kind": "dining",
+            "source_url": "https://example.com/lunch",
+            "dietary_features": ["vegetarian"],
+        },
+        {**options[0], "place_id": "other-food", "title": "Unknown menu", "kind": "dining"},
+    ]
+    preferences = SightseeingPreferences(
+        famous_share=1,
+        stops_per_day=3,
+        food_preferences="vegetarian",
+        transport_mode="transit",
+        must_see=["Must-see garden", "Missing sight"],
+    )
+    draft = build_day_draft(options, view, preferences)
+    assert draft["planned_count"] == draft["target_count"] == 4
+    day = draft["days"][0]
+    assert (
+        4 in day["option_indices"]
+        and 5 not in day["option_indices"]
+        and 7 not in day["option_indices"]
+    )
+    meal = next(stop for stop in day["schedule"] if stop.get("meal"))
+    assert meal["option_index"] == 6
+    assert "T12:00" <= meal["starts_local"][10:] < meal["ends_local"][10:] <= "T14:00"
+    assert draft["unfulfilled_must_see"] == ["Missing sight"]
+    assert all(stop["travel_mode"] in {"transit", "walking"} for stop in day["schedule"])
+    assert all(
+        a["ends_local"] <= b["starts_local"] for a, b in zip(day["schedule"], day["schedule"][1:])
+    )
+    far = {**options[0], "latitude": 48.87}
+    assert travel_minutes(options[0], far, "walking") > travel_minutes(options[0], far, "driving")
+    options[6]["dietary_features"] = []
+    without_food = build_day_draft(options, view, preferences)
+    assert without_food["planned_count"] == 3
+    assert any("Lunch left open" in warning for warning in without_food["days"][0]["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_google_city_boundary_rejects_london_even_when_search_returns_it_for_paris():
+    import json
+
+    queries = []
+    bounds = {
+        "low": {"latitude": 48.7, "longitude": 2.1},
+        "high": {"latitude": 49.0, "longitude": 2.5},
+    }
+
+    def respond(request):
+        data = json.loads(request.content)
+        queries.append(data)
+        if data["textQuery"] == "Paris":
+            return httpx.Response(
+                200,
+                json={
+                    "places": [
+                        {
+                            "displayName": {"text": "Paris"},
+                            "types": ["locality"],
+                            "location": {"latitude": 48.85, "longitude": 2.3},
+                            "viewport": bounds,
+                        }
+                    ]
+                },
+            )
+        assert data["locationRestriction"] == {"rectangle": bounds}
+        place = {
+            "id": "paris",
+            "displayName": {"text": "Paris garden"},
+            "formattedAddress": "Paris, France",
+            "primaryType": "park",
+            "editorialSummary": {"text": "A riverside garden with shaded paths."},
+            "location": {"latitude": 48.85, "longitude": 2.3},
+        }
+        return httpx.Response(
+            200,
+            json={
+                "places": [
+                    place,
+                    {
+                        **place,
+                        "id": "london",
+                        "displayName": {"text": "London garden"},
+                        "location": {"latitude": 51.5, "longitude": -0.12},
+                    },
+                    {**place, "id": "missing", "location": {}},
+                ]
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GooglePlacesProvider("test-key", client=client)
+        request = RecommendationRequest(
+            query="Plan Paris",
+            entity_type="any",
+            context=TripContext(destination="Paris"),
+            provider_call_budget=8,
+            sightseeing=SightseeingPreferences(
+                famous_share=0.5,
+                stops_per_day=3,
+                food_preferences="vegetarian",
+                must_see=["Louvre Museum"],
+            ),
+        )
+        places = await provider.search(request, limit=20)
+        assert places and all(place.name == "Paris garden" for place in places)
+        assert all(place.metadata["destination_scope"]["bounds"] == bounds for place in places)
+        assert places[0].description == "A riverside garden with shaded paths."
+        assert any("vegetarian restaurants" in query["textQuery"] for query in queries)
+        assert any("Louvre Museum in Paris" == query["textQuery"] for query in queries)
+        assert len(queries) == provider.last_search_provider_calls == 8
+        assert provider.last_search_provider_failures == 0

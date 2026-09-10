@@ -337,6 +337,7 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
     duration_minutes: scheduled?.visit_minutes || null,
     timezone,
     note: (
+      (option.description ? option.description + '\n' : '') +
       (suggestedDate ? 'Suggested day: ' + suggestedDate + '\n' : '') +
       (scheduled ? 'Provisional timing; confirm hours and travel.\n' : '') +
       option.reason +
@@ -428,26 +429,108 @@ function renderRecommendations(result) {
       $('options').replaceChildren();
       const question = result.questions[index];
       $('options').append(element('p', question.text));
+      const next = async (value) => {
+        answers[question.key] = value;
+        if (index + 1 < result.questions.length) return ask(index + 1);
+        $('options').replaceChildren();
+        $('research-message').textContent = 'Building your days from nearby places…';
+        try {
+          renderRecommendations(
+            await api('/recommendations', {
+              method: 'POST',
+              body: JSON.stringify({ query: result.query, sightseeing: answers }),
+            }),
+          );
+        } catch (error) {
+          $('research-message').textContent = error.message;
+          ask(index);
+        }
+      };
       question.options.forEach((label, choice) => {
         const button = element('button', label, 'quiet');
-        button.addEventListener('click', async () => {
-          answers[question.key] = question.values[choice];
-          if (index + 1 < result.questions.length) return ask(index + 1);
-          $('options').replaceChildren();
-          $('research-message').textContent = 'Building your days from nearby places…';
-          try {
-            renderRecommendations(
-              await api('/recommendations', {
-                method: 'POST',
-                body: JSON.stringify({ query: result.query, sightseeing: answers }),
-              }),
-            );
-          } catch (error) {
-            $('research-message').textContent = error.message;
-          }
-        });
+        button.addEventListener('click', () => next(question.values[choice]));
         $('options').append(button);
       });
+      if (question.free_text) {
+        const custom = element('form', null, 'question-form');
+        const selected = [];
+        (question.suggestions || []).forEach((name) => {
+          const label = element('label', null, 'sight-choice');
+          const checkbox = element('input');
+          checkbox.type = 'checkbox';
+          checkbox.value = name;
+          checkbox.addEventListener('change', () => {
+            const index = selected.indexOf(name);
+            if (checkbox.checked) selected.push(name);
+            else selected.splice(index, 1);
+          });
+          label.append(checkbox, element('span', name));
+          custom.append(label);
+        });
+        const label = element(
+          'label',
+          question.key === 'must_see' ? 'Other must-sees (comma-separated)' : 'Your preference',
+        );
+        const input = element('input');
+        input.maxLength = question.key === 'food_preferences' ? 200 : 800;
+        input.required = question.key !== 'must_see';
+        if (answers[question.key])
+          input.value = Array.isArray(answers[question.key])
+            ? answers[question.key].join(', ')
+            : answers[question.key];
+        label.append(input);
+        const submit = element('button', 'Continue', 'primary');
+        custom.append(label, submit);
+        custom.addEventListener('submit', (event) => {
+          event.preventDefault();
+          let value = input.value.trim();
+          if (
+            question.key === 'food_preferences' &&
+            ['no', 'none', 'skip', 'no food', 'no meals', 'no meal stops'].includes(
+              value.toLowerCase(),
+            )
+          )
+            value = 'skip meal stops';
+          if (question.key === 'must_see')
+            value = [
+              ...new Set([
+                ...selected,
+                ...value
+                  .split(/[,;\n]/)
+                  .map((name) => name.trim())
+                  .filter(Boolean),
+              ]),
+            ];
+          if (question.key === 'transport_mode')
+            value = {
+              walking: 'walking',
+              walk: 'walking',
+              transit: 'transit',
+              'public transit': 'transit',
+              metro: 'metro',
+              subway: 'metro',
+              métro: 'metro',
+              bus: 'bus',
+              uber: 'driving',
+              taxi: 'driving',
+              rideshare: 'driving',
+              car: 'driving',
+            }[value.toLowerCase()];
+          if (
+            !value ||
+            (Array.isArray(value) && (value.length > 8 || value.some((name) => name.length > 100)))
+          ) {
+            input.setCustomValidity(
+              'Choose a listed transport option, or up to eight place names under 100 characters each.',
+            );
+            input.reportValidity();
+            return;
+          }
+          next(value);
+        });
+        input.addEventListener('input', () => input.setCustomValidity(''));
+        $('options').append(custom);
+      }
     };
     ask(0);
     return;
@@ -463,7 +546,7 @@ function renderRecommendations(result) {
       element(
         'span',
         scheduled
-          ? 'SUGGESTED · ' +
+          ? (scheduled.meal ? 'LUNCH · ' : 'SUGGESTED · ') +
               clockText(scheduled.starts_local) +
               '–' +
               clockText(scheduled.ends_local)
@@ -474,7 +557,17 @@ function renderRecommendations(result) {
       element('p', option.location, 'summary-meta'),
     );
     heading.append(element('span', position || '◇', 'item-icon'), copy);
-    row.append(heading);
+    row.append(
+      heading,
+      element(
+        'p',
+        option.description ||
+          (option.categories?.length
+            ? option.categories[0].replaceAll('_', ' ') + ' · ' + option.location
+            : 'A description is not available from this source yet.'),
+        'place-description',
+      ),
+    );
     if (scheduled)
       row.append(
         element(
@@ -485,7 +578,17 @@ function renderRecommendations(result) {
             (scheduled.travel_source === 'unknown_transfer'
               ? 'Check transfer to this stop'
               : scheduled.travel_minutes
-                ? '~' + scheduled.travel_minutes + ' min walk + buffer from previous stop'
+                ? '~' +
+                  scheduled.travel_minutes +
+                  ' min estimated ' +
+                  {
+                    walking: 'walk',
+                    transit: 'public transit',
+                    metro: 'metro',
+                    bus: 'bus',
+                    driving: 'taxi/rideshare',
+                  }[scheduled.travel_mode || 'walking'] +
+                  ' + buffer from previous stop'
                 : 'First stop'),
           'summary-meta',
         ),
@@ -552,6 +655,7 @@ function renderRecommendations(result) {
       const alternatives = result.options.filter(
         (candidate, index) =>
           !used.has(index) &&
+          candidate.kind === option.kind &&
           !view.items.some(
             (item) =>
               item.status !== 'cancelled' &&
@@ -609,6 +713,21 @@ function renderRecommendations(result) {
       (draft.interest_summary ? `Your focus: ${draft.interest_summary}. ` : '') +
       'Suggested times · ' +
       view.trip.timezone;
+    if (draft.unfulfilled_must_see?.length)
+      $('options').append(
+        element('p', 'Could not fit or verify: ' + draft.unfulfilled_must_see.join(', '), 'hint'),
+      );
+    if (draft.food_summary)
+      $('options').append(
+        element(
+          'p',
+          'Food: ' +
+            draft.food_summary +
+            ' · Getting around: ' +
+            (draft.transport_mode || 'walking'),
+          'hint',
+        ),
+      );
     const assumptions = element('details', null, 'draft-evidence');
     assumptions.append(
       element('summary', 'Timing & travel assumptions'),

@@ -27,17 +27,18 @@ from .user_memory import save_memory
 
 
 def sightseeing_prompt(state):
-    question = question_for(state["answers"])
-    return question["text"], [
+    question = question_for(state["answers"], state.get("destination", ""))
+    return question["text"] + question.get("choice_hint", ""), [
         {"id": f"vayca:sightseeing:{state['token']}:{index}", "title": label}
         for index, label in enumerate(question["options"])
     ]
 
 
-def planning_state(trip_id, query):
+def planning_state(trip_id, query, destination=""):
     return {
         "trip_id": str(trip_id),
         "query": query[:300],
+        "destination": destination,
         "answers": {},
         "token": str(uuid4()),
         "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
@@ -408,7 +409,9 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 trip_id=trip_id,
             )
         days = (trip.ends_on - trip.starts_on).days + 1
-        planning = planning_state(trip.id, "Plan my trip") if 1 <= days <= 30 else None
+        planning = (
+            planning_state(trip.id, "Plan my trip", trip.destination) if 1 <= days <= 30 else None
+        )
         conversation.metadata_json = {
             **conversation.metadata_json,
             "active_trip_id": str(trip.id),
@@ -534,7 +537,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 if clicked.startswith("vayca:sightseeing:"):
                     return "That planning question expired. Ask me to plan your trip again."
             else:
-                question = question_for(planning["answers"])
+                question = question_for(planning["answers"], planning.get("destination", ""))
                 choice = None
                 if clicked.startswith("vayca:sightseeing:"):
                     parts = clicked.split(":")
@@ -554,7 +557,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         "answers": {**planning["answers"], question["key"]: answer},
                         "token": str(uuid4()),
                     }
-                    if question_for(planning["answers"]):
+                    if question_for(planning["answers"], planning.get("destination", "")):
                         conversation.metadata_json = {**metadata, "itinerary_question": planning}
                         prompt, choices = sightseeing_prompt(planning)
                         return await queue_reply(
@@ -948,7 +951,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
 
         if is_broad_sightseeing_request(text) and planning_answers is None:
             days = len(trip_days(view))
-            state = planning_state(trip_id, text)
+            state = planning_state(trip_id, text, view["trip"]["destination"])
             async with coordinator._unit_of_work() as uow:
                 row = await uow.repository.find_conversation_by_thread(
                     envelope.tenant_id,
@@ -1161,6 +1164,10 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 )
                 if draft.get("interest_summary"):
                     lines.append(f"Your focus: {draft['interest_summary']}.")
+                if draft.get("unfulfilled_must_see"):
+                    lines.append(
+                        "Could not fit or verify: " + ", ".join(draft["unfulfilled_must_see"])
+                    )
                 for day in draft["days"][:3]:
                     names = [result["options"][i]["title"][:35] for i in day["option_indices"]]
                     lines.append(f"\n{day['date'][5:]} · " + (" → ".join(names) or "Open time"))
@@ -1180,7 +1187,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 title = option["title"][:80]
                 lines.append(
                     f"\n{prefix} {title if editor_available else f'*{title}*'}\n"
-                    f"{option['reason'][:100]}"
+                    f"{(option.get('description') or option['reason'])[:150]}"
                 )
             if choices:
                 reply = "\n".join(lines) + "\n\nTap a button below to review it. Nothing is booked."
