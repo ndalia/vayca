@@ -6,6 +6,8 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 
 from vayca_agent.api.dependencies import get_container
 from vayca_agent.db.models import Conversation
@@ -137,6 +139,77 @@ async def recommendations(data: RecommendationRequest, auth=Depends(access)):
         raise HTTPException(
             401, "This link expired. Request a new one in WhatsApp.", headers=HEADERS
         ) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
+
+
+class DraftSubstitution(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source_url: str = Field(min_length=1, max_length=2048)
+    replacement_url: str = Field(min_length=1, max_length=2048)
+
+
+@router.post("/api/substitute")
+async def substitute(data: DraftSubstitution, auth=Depends(access)):
+    coordinator, scope, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            await grant_scope(uow.repository, token)
+            conversation = await uow.repository.session.scalar(
+                select(Conversation)
+                .where(Conversation.id == UUID(token.split(".")[0]))
+                .with_for_update()
+            )
+            draft = conversation.metadata_json.get("itinerary_drafts", {}).get(str(scope[2]))
+            if not draft:
+                raise ValueError("This draft is no longer available. Refresh your itinerary.")
+            current = await agenda(uow.repository, *scope)
+            preferences = SightseeingPreferences(**draft["itinerary"]["preferences"])
+            itinerary = build_day_draft(draft["options"], current, preferences)
+            selected = {
+                draft["options"][index]["source_url"]: day["date"]
+                for day in itinerary["days"]
+                for index in day["option_indices"]
+            }
+            replacement = next(
+                (o for o in draft["options"] if o["source_url"] == data.replacement_url), None
+            )
+            if (
+                data.source_url not in selected
+                or data.replacement_url in selected
+                or not replacement
+            ):
+                raise ValueError("These choices have changed. Refresh and choose a new substitute.")
+            options = [
+                replacement if o["source_url"] == data.source_url else o
+                for o in draft["options"]
+                if o["source_url"] != data.replacement_url
+            ]
+            updated = build_day_draft(options, current, preferences)
+            if not any(
+                day["date"] == selected[data.source_url]
+                and any(
+                    options[i]["source_url"] == data.replacement_url for i in day["option_indices"]
+                )
+                for day in updated["days"]
+            ):
+                raise ValueError("That place does not fit this day. Try another substitute.")
+            result = {**draft, "options": options, "itinerary": updated}
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "itinerary_drafts": {
+                    **conversation.metadata_json.get("itinerary_drafts", {}),
+                    str(scope[2]): result,
+                },
+                "recommendation_options": {
+                    **result,
+                    "trip_id": str(scope[2]),
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+                },
+            }
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(401, "Open a fresh itinerary link.", headers=HEADERS) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc), headers=HEADERS) from exc
 

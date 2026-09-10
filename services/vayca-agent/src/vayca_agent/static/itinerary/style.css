@@ -499,14 +499,10 @@ dialog[open] {
   gap: 8px;
   padding-top: 10px;
 }
-.option {
-  border-bottom: 1px solid var(--sand);
-  padding: 20px 0;
-}
-.option a {
+.draft-card a {
   color: var(--cobalt);
 }
-.option button {
+.draft-card button {
   margin-top: 0;
 }
 .option-actions {
@@ -516,7 +512,7 @@ dialog[open] {
   gap: 10px;
   margin-top: 12px;
 }
-.option .reserve {
+.draft-card .reserve {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
@@ -526,7 +522,7 @@ dialog[open] {
   background: var(--cobalt);
   text-decoration: none;
 }
-.option .reserve:focus-visible {
+.draft-card .reserve:focus-visible {
   outline: 2px solid var(--navy);
   outline-offset: 3px;
 }
@@ -592,4 +588,80 @@ a {
     animation: none !important;
     transition: none !important;
   }
+}
+
+.draft-card {
+  padding: 18px;
+}
+.draft-heading {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.draft-heading .item-icon {
+  flex-shrink: 0;
+  font-size: 16px;
+}
+.draft-time {
+  display: block;
+  color: var(--cobalt);
+  font-size: 11px;
+  font-weight: 700;
+  margin-bottom: 7px;
+  font-variant-numeric: tabular-nums;
+}
+.draft-evidence {
+  font-size: 12px;
+  margin-top: 12px;
+}
+.draft-evidence summary {
+  cursor: pointer;
+  padding-block: 10px;
+}
+.draft-evidence a {
+  color: var(--cobalt);
+}
+.draft-card .option-actions {
+  gap: 4px;
+}
+.draft-card button {
+  font-size: 12px;
+  padding-inline: 12px;
+}
+.substitutions {
+  border-top: 1px solid var(--sand);
+  margin-top: 14px;
+  padding-top: 14px;
+}
+.substitutions button {
+  display: block;
+  text-align: left;
+  width: 100%;
+}
+.route-sketch {
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--sand);
+  border-radius: 18px;
+  background: #fffefa;
+}
+.route-sketch svg {
+  display: block;
+  width: 100%;
+  max-height: 160px;
+}
+.route-sketch polyline {
+  stroke: var(--cobalt);
+  stroke-width: 2;
+  stroke-dasharray: 4 5;
+  fill: none;
+}
+.route-sketch circle {
+  fill: var(--navy);
+}
+.route-sketch text {
+  fill: white;
+  text-anchor: middle;
+  font-size: 12px;
+  font-weight: 700;
 }

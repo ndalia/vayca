@@ -181,3 +181,107 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     next_request = await send("More recommendations for Paris")
     assert "balance" in next_request["text"]  # Stored tastes never bypass confirmation.
     assert len(classifier.calls) == (1 if scenario == "semantic_7" else 0)
+
+
+@pytest.mark.asyncio
+async def test_editor_substitution_persists_and_rejects_stale_or_unfitting_choices(engine):  # noqa: F811
+    import json
+
+    from fastapi import HTTPException
+
+    from vayca_agent.api.itinerary import DraftSubstitution, substitute
+    from vayca_agent.recommendation.models import SightseeingPreferences
+    from vayca_agent.services.sightseeing import build_day_draft
+
+    factory, tenant, _, owner, _ = await setup(engine)
+    runtime = runtime_for(factory, [])
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    message, _ = await runtime.coordinator.persist_message(
+        source, thread_id=source.external_thread_id
+    )
+    async with UnitOfWork(factory) as uow:
+        trip = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Paris",
+            destination="Paris",
+            starts_on=date(2026, 10, 1),
+            ends_on=date(2026, 10, 1),
+            timezone="Europe/Paris",
+        )
+        options = [
+            {
+                "title": f"Stop {i}",
+                "source_url": f"https://example.com/{i}",
+                "kind": "activity",
+                "latitude": 48.85 + i * 0.001,
+                "longitude": 2.3,
+                "discovery_lane": "local",
+            }
+            for i in range(4)
+        ]
+        options[3]["regular_opening_hours"] = {"periods": []}
+        draft = {
+            "options": options,
+            "itinerary": build_day_draft(
+                options,
+                {
+                    "trip": {
+                        "starts_on": "2026-10-01",
+                        "ends_on": "2026-10-01",
+                        "timezone": "Europe/Paris",
+                    },
+                    "items": [],
+                },
+                SightseeingPreferences(famous_share=0, stops_per_day=2),
+            ),
+        }
+        row = await uow.session.get(Conversation, message.conversation_id)
+        row.metadata_json = {
+            "itinerary_drafts": {str(trip.id): draft, "another-trip": {"keep": True}}
+        }
+        token = await issue_grant(uow.repo, source, trip.id)
+    auth = (runtime.coordinator, (tenant, owner, trip.id), token)
+    for replacement in (1, 3, 99):
+        with pytest.raises(HTTPException) as failure:
+            await substitute(
+                DraftSubstitution(
+                    source_url=options[0]["source_url"],
+                    replacement_url=f"https://example.com/{replacement}",
+                ),
+                auth,
+            )
+        assert failure.value.status_code == 422
+    response = await substitute(
+        DraftSubstitution(
+            source_url=options[0]["source_url"], replacement_url=options[2]["source_url"]
+        ),
+        auth,
+    )
+    result = json.loads(response.body)
+    assert result["itinerary"]["planned_count"] == 2
+    assert result["options"][0]["title"] == "Stop 2"
+    assert not any(option["title"] == "Stop 0" for option in result["options"])
+    with pytest.raises(HTTPException) as failure:
+        await substitute(
+            DraftSubstitution(
+                source_url=options[0]["source_url"], replacement_url=options[2]["source_url"]
+            ),
+            auth,
+        )
+    assert failure.value.status_code == 422
+    refreshed = json.loads((await get_agenda(auth)).body)["recommendations"]
+    assert refreshed["options"] == result["options"]
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        assert row.metadata_json["itinerary_drafts"]["another-trip"] == {"keep": True}
+        assert not list(await uow.session.scalars(select(TripItem)))
+        await issue_grant(uow.repo, source, trip.id)
+    with pytest.raises(HTTPException) as failure:
+        await substitute(
+            DraftSubstitution(
+                source_url=options[1]["source_url"], replacement_url=options[3]["source_url"]
+            ),
+            auth,
+        )
+    assert failure.value.status_code == 401

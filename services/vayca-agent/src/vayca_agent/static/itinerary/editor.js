@@ -327,6 +327,98 @@ function refreshOnReturn() {
 }
 addEventListener('focus', refreshOnReturn);
 document.addEventListener('visibilitychange', refreshOnReturn);
+function recommendationPlan(option, suggestedDate, scheduled, timezone) {
+  return {
+    title: option.title,
+    status: scheduled ? 'planned' : 'idea',
+    kind: option.kind,
+    location: option.location || '',
+    starts_local: scheduled?.starts_local || null,
+    duration_minutes: scheduled?.visit_minutes || null,
+    timezone,
+    note: (
+      (suggestedDate ? 'Suggested day: ' + suggestedDate + '\n' : '') +
+      (scheduled ? 'Provisional timing; confirm hours and travel.\n' : '') +
+      option.reason +
+      '\nSource: ' +
+      option.source_url
+    ).slice(0, 1000),
+  };
+}
+function distanceKm(a, b) {
+  const rad = (degrees) => (degrees * Math.PI) / 180;
+  const h =
+    Math.sin(rad(b.latitude - a.latitude) / 2) ** 2 +
+    Math.cos(rad(a.latitude)) *
+      Math.cos(rad(b.latitude)) *
+      Math.sin(rad(b.longitude - a.longitude) / 2) ** 2;
+  return 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+function routeSketch(options) {
+  if (
+    options.length < 2 ||
+    options.some(
+      (option) =>
+        !Number.isFinite(option.latitude) ||
+        !Number.isFinite(option.longitude) ||
+        Math.abs(option.latitude) > 90 ||
+        Math.abs(option.longitude) > 180,
+    )
+  )
+    return null;
+  const figure = element('figure', null, 'route-sketch');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 320 140');
+  svg.setAttribute('role', 'img');
+  svg.setAttribute(
+    'aria-label',
+    'Approximate relative positions of numbered stops; straight lines, not street routes.',
+  );
+  // ponytail: local geographic sketch; use map tiles only when street-level context is needed.
+  const points = options.map((option) => ({
+    x:
+      (((option.longitude - options[0].longitude + 540) % 360) - 180) *
+      Math.cos((options[0].latitude * Math.PI) / 180),
+    y: -option.latitude,
+  }));
+  const minX = Math.min(...points.map((p) => p.x)),
+    maxX = Math.max(...points.map((p) => p.x));
+  const minY = Math.min(...points.map((p) => p.y)),
+    maxY = Math.max(...points.map((p) => p.y));
+  const scale = Math.min(260 / (maxX - minX || 0.000001), 80 / (maxY - minY || 0.000001));
+  const plotted = points.map((p) => ({
+    x: 160 + (p.x - (minX + maxX) / 2) * scale,
+    y: 70 + (p.y - (minY + maxY) / 2) * scale,
+  }));
+  const path = document.createElementNS(svg.namespaceURI, 'polyline');
+  path.setAttribute('points', plotted.map((p) => p.x + ',' + p.y).join(' '));
+  svg.append(path);
+  plotted.forEach((point, index) => {
+    const circle = document.createElementNS(svg.namespaceURI, 'circle');
+    circle.setAttribute('cx', point.x);
+    circle.setAttribute('cy', point.y);
+    circle.setAttribute('r', '13');
+    const number = document.createElementNS(svg.namespaceURI, 'text');
+    number.setAttribute('x', point.x);
+    number.setAttribute('y', point.y + 4);
+    number.textContent = index + 1;
+    svg.append(circle, number);
+  });
+  figure.append(svg, element('figcaption', 'Approximate layout · straight-line distances', 'hint'));
+  const distances = element(
+    'p',
+    options
+      .slice(1)
+      .map(
+        (option, index) =>
+          `${index + 1} → ${index + 2}: ${distanceKm(options[index], option).toFixed(1)} km`,
+      )
+      .join(' · '),
+    'summary-meta',
+  );
+  figure.append(distances);
+  return figure;
+}
 function renderRecommendations(result) {
   $('options').replaceChildren();
   $('research-message').textContent = result?.notice || '';
@@ -362,39 +454,143 @@ function renderRecommendations(result) {
   }
   if (!result?.options?.length) return;
   document.querySelector('.research').open = true;
-  const renderOption = (option, container, suggestedDate, scheduled) => {
-    const row = element('article', null, 'option');
-    row.append(element('h3', option.title), element('p', option.reason));
-    if (scheduled) {
-      const clock = (value) =>
-        new Date(value).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+  const used = new Set(result.itinerary?.days.flatMap((day) => day.option_indices) || []);
+  const renderOption = (option, container, suggestedDate, scheduled, position) => {
+    const row = element('article', null, 'plan outing draft-card');
+    const heading = element('div', null, 'draft-heading');
+    const copy = element('div', null, 'summary-copy');
+    copy.append(
+      element(
+        'span',
+        scheduled
+          ? 'SUGGESTED · ' +
+              clockText(scheduled.starts_local) +
+              '–' +
+              clockText(scheduled.ends_local)
+          : 'UNSCHEDULED IDEA',
+        'draft-time',
+      ),
+      element('h3', option.title),
+      element('p', option.location, 'summary-meta'),
+    );
+    heading.append(element('span', position || '◇', 'item-icon'), copy);
+    row.append(heading);
+    if (scheduled)
       row.append(
         element(
           'p',
-          `${clock(scheduled.starts_local)}–${clock(scheduled.ends_local)} · ~${scheduled.visit_minutes} min visit`,
+          '~' +
+            durationText(scheduled.visit_minutes) +
+            ' visit · ' +
+            (scheduled.travel_source === 'unknown_transfer'
+              ? 'Check transfer to this stop'
+              : scheduled.travel_minutes
+                ? '~' + scheduled.travel_minutes + ' min walk + buffer from previous stop'
+                : 'First stop'),
+          'summary-meta',
         ),
       );
-      row.append(
+    const detail = element('details', null, 'draft-evidence');
+    detail.append(element('summary', 'Why this place & sources'), element('p', option.reason));
+    if (scheduled)
+      detail.append(
         element(
           'p',
-          (scheduled.travel_source === 'unknown_transfer'
-            ? 'Transfer to this stop needs checking · '
-            : scheduled.travel_minutes
-              ? `~${scheduled.travel_minutes} min estimated walk/buffer from previous stop · `
-              : '') +
-            (scheduled.hours_status === 'regular_hours'
-              ? 'Fits regular hours; confirm for your date.'
-              : 'Opening hours need checking.'),
+          scheduled.hours_status === 'regular_hours'
+            ? 'Fits regular hours; confirm for your date.'
+            : 'Opening hours need checking.',
           'optional',
         ),
       );
-    }
     const source = element('a', 'Source: ' + option.source_title);
     source.href = option.source_url;
     source.target = '_blank';
     source.rel = 'noopener noreferrer';
-    row.append(source);
+    detail.append(source);
+    row.append(detail);
     const actions = element('div', null, 'option-actions');
+    const plan = recommendationPlan(option, suggestedDate, scheduled, view.trip.timezone);
+    const saveId = crypto.randomUUID();
+    const accept = element('button', scheduled ? 'OK, add to plan' : 'Add as an idea', 'primary');
+    const feedback = element('p', '', 'hint');
+    feedback.setAttribute('role', 'status');
+    accept.addEventListener('click', async () => {
+      if (!scheduled) return openEditor(plan);
+      accept.disabled = true;
+      feedback.textContent = 'Saving…';
+      try {
+        await api('/items', {
+          method: 'POST',
+          body: JSON.stringify({ ...plan, request_id: saveId }),
+        });
+        await load();
+        $('message').textContent = option.title + ' added to your plan.';
+      } catch (error) {
+        feedback.textContent = error.message;
+        accept.disabled = false;
+      }
+    });
+    const edit = element('button', 'Change details', 'quiet');
+    edit.addEventListener('click', () => openEditor(plan));
+    actions.append(accept, edit);
+    if (suggestedDate) {
+      const change = element('button', 'Substitute', 'quiet');
+      const choices = element('div', null, 'substitutions');
+      choices.hidden = true;
+      change.setAttribute('aria-expanded', 'false');
+      change.addEventListener('click', () => {
+        choices.hidden = !choices.hidden;
+        change.setAttribute('aria-expanded', String(!choices.hidden));
+      });
+      choices.append(
+        element(
+          'p',
+          'What would you like instead? Choose a sourced alternative. Times may shift; review the updated days.',
+          'hint',
+        ),
+      );
+      const alternatives = result.options.filter(
+        (candidate, index) =>
+          !used.has(index) &&
+          !view.items.some(
+            (item) =>
+              item.status !== 'cancelled' &&
+              item.title.trim().toLowerCase() === candidate.title.trim().toLowerCase(),
+          ),
+      );
+      alternatives.slice(0, 6).forEach((candidate) => {
+        const choose = element('button', candidate.title, 'quiet');
+        choose.addEventListener('click', async () => {
+          choices.querySelectorAll('button').forEach((button) => (button.disabled = true));
+          feedback.textContent = 'Checking how this fits…';
+          try {
+            renderRecommendations(
+              await api('/substitute', {
+                method: 'POST',
+                body: JSON.stringify({
+                  source_url: option.source_url,
+                  replacement_url: candidate.source_url,
+                }),
+              }),
+            );
+          } catch (error) {
+            feedback.textContent = error.message;
+            choices.querySelectorAll('button').forEach((button) => (button.disabled = false));
+          }
+        });
+        choices.append(choose);
+      });
+      if (!alternatives.length)
+        choices.append(
+          element(
+            'p',
+            'No unused sourced alternatives remain. Use “Change this plan” below to find a different direction.',
+            'hint',
+          ),
+        );
+      actions.append(change);
+      row.append(actions, choices);
+    } else row.append(actions);
     if (option.kind === 'dining' && option.reservation_url) {
       const reserve = element('a', 'Reserve ↗', 'reserve');
       reserve.href = option.reservation_url;
@@ -402,28 +598,8 @@ function renderRecommendations(result) {
       reserve.rel = 'noopener noreferrer';
       reserve.setAttribute('aria-label', 'Reserve at ' + option.title + ' (external booking page)');
       actions.append(reserve);
-    } else if (option.kind === 'dining') {
-      row.append(element('p', 'No booking link verified. Check the venue website.', 'optional'));
     }
-    const button = element('button', 'Add as an idea', 'quiet');
-    button.addEventListener('click', () =>
-      openEditor({
-        title: option.title,
-        status: 'idea',
-        kind: option.kind,
-        location: option.location,
-        note:
-          (suggestedDate ? 'Suggested day: ' + suggestedDate + '\n' : '') +
-          (scheduled
-            ? `Provisional time: ${scheduled.starts_local.slice(11)}–${scheduled.ends_local.slice(11)}; confirm hours and travel.\n`
-            : '') +
-          option.reason +
-          '\nSource: ' +
-          option.source_url,
-      }),
-    );
-    actions.append(button);
-    row.append(actions);
+    row.append(feedback);
     container.append(row);
   };
   if (result.itinerary) {
@@ -431,38 +607,64 @@ function renderRecommendations(result) {
     $('research-message').textContent =
       `${draft.planned_count} of ${draft.target_count} new stops. ` +
       (draft.interest_summary ? `Your focus: ${draft.interest_summary}. ` : '') +
-      draft.notice;
+      'Suggested times · ' +
+      view.trip.timezone;
+    const assumptions = element('details', null, 'draft-evidence');
+    assumptions.append(
+      element('summary', 'Timing & travel assumptions'),
+      element('p', draft.notice),
+    );
+    $('options').append(assumptions);
     draft.days.forEach((day) => {
-      const group = element('details');
+      const group = element('section', null, 'day-section draft-day');
       group.append(
-        element('summary', dayText(day.date) + ' · ' + day.option_indices.length + ' ideas'),
+        element(
+          'h2',
+          dayText(day.date) + ' · ' + day.option_indices.length + ' suggestions',
+          'day-heading',
+        ),
       );
       if (day.existing_item_ids.length)
         group.append(
-          element('p', day.existing_item_ids.length + ' existing plans kept; see your timeline.'),
+          element(
+            'p',
+            day.existing_item_ids.length + ' existing plans kept in your timeline.',
+            'hint',
+          ),
         );
+      const sketch = routeSketch(day.option_indices.map((index) => result.options[index]));
+      if (sketch) group.append(sketch);
+      day.option_indices.forEach((index, position) =>
+        renderOption(
+          result.options[index],
+          group,
+          day.date,
+          day.schedule?.find((stop) => stop.option_index === index),
+          position + 1,
+        ),
+      );
       if (day.unfilled_stops)
         group.append(
           element(
             'p',
             day.unfilled_stops +
               ' open slots — no more nearby places fit the checked time windows.',
+            'hint',
           ),
         );
       (day.warnings || []).forEach((warning) => group.append(element('p', warning, 'optional')));
-      day.option_indices.forEach((index) =>
-        renderOption(
-          result.options[index],
-          group,
-          day.date,
-          day.schedule?.find((stop) => stop.option_index === index),
-        ),
-      );
       $('options').append(group);
     });
-  } else {
-    result.options.forEach((option) => renderOption(option, $('options')));
-  }
+    const changePlan = element('button', 'Change this plan', 'quiet');
+    changePlan.addEventListener('click', () => {
+      $('research-query').value = 'Plan my trip: ';
+      $('research-query').placeholder =
+        'What would you like instead? More outdoors, fewer museums…';
+      $('research-query').focus();
+      $('research-form').scrollIntoView({ block: 'center' });
+    });
+    $('options').append(changePlan);
+  } else result.options.forEach((option) => renderOption(option, $('options')));
 }
 $('research-form').addEventListener('submit', async (event) => {
   event.preventDefault();

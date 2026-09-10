@@ -151,3 +151,66 @@ test('free map links encode only locations and safely limit consecutive-stop dir
   assert.equal(links({ ...item, starts_local: null }).length, 2);
   assert.equal(links({ ...item, location: '東'.repeat(300) }).length, 0);
 });
+
+test('accepting a suggestion preserves local schedule, duration, provenance and idea fallback', () => {
+  const b = browser();
+  b.context.suggestion = {
+    title: 'Museum',
+    kind: 'activity',
+    location: 'Paris',
+    reason: 'Art',
+    source_url: 'https://example.com/museum',
+  };
+  b.context.schedule = {
+    starts_local: '2026-10-01T09:00',
+    ends_local: '2026-10-01T11:00',
+    visit_minutes: 120,
+  };
+  const plan = vm.runInContext(
+    "recommendationPlan(suggestion, '2026-10-01', schedule, 'Europe/Paris')",
+    b.context,
+  );
+  assert.equal(plan.status, 'planned');
+  assert.equal(plan.starts_local, '2026-10-01T09:00');
+  assert.equal(plan.duration_minutes, 120);
+  assert.equal(plan.timezone, 'Europe/Paris');
+  assert.match(plan.note, /confirm hours and travel/);
+  assert.match(plan.note, /https:\/\/example.com\/museum/);
+  const idea = vm.runInContext(
+    "recommendationPlan(suggestion, null, null, 'Europe/Paris')",
+    b.context,
+  );
+  assert.equal(idea.status, 'idea');
+  assert.equal(idea.starts_local, null);
+  assert.equal(idea.duration_minutes, null);
+});
+
+test('route sketch distances are geographic and missing coordinates do not become zero', () => {
+  const b = browser();
+  const distance = vm.runInContext(
+    'distanceKm({latitude: 0, longitude: 0}, {latitude: 0, longitude: 1})',
+    b.context,
+  );
+  assert.ok(distance > 111 && distance < 112);
+  assert.equal(
+    vm.runInContext(
+      'distanceKm({latitude: 48.85, longitude: 2.3}, {latitude: 48.85, longitude: 2.3})',
+      b.context,
+    ),
+    0,
+  );
+  assert.equal(
+    vm.runInContext(
+      'routeSketch([{latitude: null, longitude: 2}, {latitude: 48, longitude: 2}])',
+      b.context,
+    ),
+    null,
+  );
+  assert.equal(
+    vm.runInContext(
+      'routeSketch([{latitude: 91, longitude: 2}, {latitude: 48, longitude: 2}])',
+      b.context,
+    ),
+    null,
+  );
+});

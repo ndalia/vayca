@@ -101,6 +101,29 @@ conversation and remain available through refreshed private links. Each day expa
 sources and editable ideas; saving an idea preserves the suggested day in its notes. Existing
 bookings are never overwritten. Full route-time and opening-hour scheduling remain future work.
 
+## Reviewing suggested days
+
+The private editor now shows each suggested stop as a timed card, using the same sand treatment
+as saved plans. **OK, add to plan** saves the displayed local date/time and visit duration as a
+planned item. **Change details** opens those fields for editing before saving. Unscheduled
+recommendations remain ideas. Existing saved plans stay authoritative.
+
+Each day includes a numbered geographic sketch when every stop has coordinates. Distances are
+straight-line kilometres; the sketch is not a street map. Walking times remain the existing
+buffered estimates. Detailed timing assumptions and source explanations are expandable.
+
+**Substitute** offers up to six unused sourced candidates. The protected editor API rechecks the
+current owned draft, rejects stale or unfit choices, and persists the replacement only if it fits
+the same day. The draft is recalculated, so other suggested times can shift; saved plans are
+preserved. No provider call is needed for these substitutions. **Change this plan** returns to the
+recommendation form with a trip-planning prompt for a different direction and new preference
+answers. New searches use the existing provider budget.
+
+Verification for this change uses the full workspace/agent gate with the dedicated local
+`vayca_test` database, including persistence, stale-choice, closed-venue and revoked-link cases.
+Phone-width browser QA uses synthetic data in the private editor; actual WhatsApp phone use and
+Expo-native rendering are not part of this editor verification.
+
 ## Verification
 
 - 58 service/channel/API/graph/schema tests and 7 isolated PostgreSQL tests passed.
