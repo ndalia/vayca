@@ -897,27 +897,49 @@ a {
 .day-map {
   margin: 0 0 12px;
   border: 1px solid var(--sand);
-  border-radius: 5px;
+  border-top: 3px solid var(--accent);
+  border-radius: 0;
   overflow: hidden;
+  background: var(--paper);
 }
 .day-map iframe {
   display: block;
   width: 100%;
   height: 250px;
   border: 0;
-  background: #eae2d1;
+  background: var(--paper);
+}
+.day-map iframe:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: -3px;
 }
 .day-map figcaption {
+  display: grid;
+  gap: 8px;
   padding: 10px 12px;
   font-size: 12px;
+  color: var(--muted);
+  border-top: 1px solid var(--sand);
+  background: var(--paper);
 }
 .day-map figcaption p {
   margin: 0;
+}
+.day-map figcaption ul,
+.day-map figcaption ol {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--navy);
+}
+.day-map figcaption li + li {
+  margin-top: 2px;
 }
 .day-map figcaption a {
   display: inline-flex;
   align-items: center;
   min-height: 44px;
+  color: var(--accent);
+  text-underline-offset: 3px;
 }
 .research:has(.draft-settings) > summary {
   font-size: 19px;

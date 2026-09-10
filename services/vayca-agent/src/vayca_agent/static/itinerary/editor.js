@@ -367,12 +367,18 @@ function refreshOnReturn() {
 }
 addEventListener('focus', refreshOnReturn);
 document.addEventListener('visibilitychange', refreshOnReturn);
+function recommendationLocation(option) {
+  const location = typeof option.location === 'string' ? option.location.trim() : '';
+  return location && location.toLowerCase() !== 'see google maps'
+    ? location
+    : coordinateLocation(option) || location;
+}
 function recommendationPlan(option, suggestedDate, scheduled, timezone) {
   return {
     title: option.title,
     status: scheduled ? 'planned' : 'idea',
     kind: option.kind,
-    location: option.location || '',
+    location: recommendationLocation(option),
     starts_local: scheduled?.starts_local || null,
     duration_minutes: scheduled?.visit_minutes || null,
     timezone,
@@ -412,16 +418,48 @@ function connectEvents(section) {
   events.forEach((row) => sequence.append(row));
   section.append(sequence);
 }
+function googlePlaceId(stop) {
+  const explicit = [stop.google_place_id, stop.googlePlaceId]
+    .map((value) => (typeof value === 'string' ? value.trim() : ''))
+    .find(Boolean);
+  if (explicit) {
+    const id = explicit.replace(/^places\//, '').trim();
+    if (id) return id;
+  }
+  const placeId =
+    typeof stop.place_id === 'string' ? stop.place_id.trim().replace(/^places\//, '') : '';
+  return /^ChIJ[A-Za-z0-9_-]+$/.test(placeId) ? placeId : null;
+}
+function coordinateLocation(stop) {
+  const hasValue = (value) =>
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    (typeof value === 'string' && value.trim() !== '');
+  if (!hasValue(stop.latitude) || !hasValue(stop.longitude)) return null;
+  const latitude = Number(stop.latitude);
+  const longitude = Number(stop.longitude);
+  return Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    latitude >= -90 &&
+    latitude <= 90 &&
+    longitude >= -180 &&
+    longitude <= 180
+    ? `${latitude},${longitude}`
+    : null;
+}
+function stopLocation(stop, destination) {
+  const placeId = googlePlaceId(stop);
+  if (placeId) return 'place_id:' + placeId;
+  const coordinates = coordinateLocation(stop);
+  if (coordinates) return coordinates;
+  const address = typeof stop.location === 'string' ? stop.location.trim() : '';
+  return address ? [address, destination].filter(Boolean).join(', ') : null;
+}
 function mapLocations(stops, destination) {
   return [
     ...new Set(
       stops
         .filter((stop) => stop.kind !== 'flight' && stop.status !== 'cancelled')
-        .map((stop) => {
-          if (stop.place_id) return 'place_id:' + stop.place_id;
-          const address = (stop.location || '').trim();
-          return address ? [address, destination].filter(Boolean).join(', ') : null;
-        })
+        .map((stop) => stopLocation(stop, destination))
         .filter(Boolean),
     ),
   ];
@@ -473,15 +511,23 @@ function dayMap(stops, transport = 'walking') {
       'hint',
     ),
   );
+  const stopList = element('ol', null, 'map-stops');
+  stops
+    .filter((stop) => stop.kind !== 'flight' && stop.status !== 'cancelled')
+    .map((stop) => {
+      const address = typeof stop.location === 'string' ? stop.location.trim() : '';
+      return (
+        (address && address.toLowerCase() !== 'see google maps' ? address : '') ||
+        coordinateLocation(stop) ||
+        (googlePlaceId(stop) ? 'Google place' : null)
+      );
+    })
+    .filter(Boolean)
+    .forEach((location) => stopList.append(element('li', location)));
+  if (stopList.children.length) caption.append(stopList);
   const params = new URLSearchParams({
     api: '1',
-    query: [
-      stops.find((stop) => stop.location && stop.kind !== 'flight' && stop.status !== 'cancelled')
-        ?.location,
-      view.trip.destination,
-    ]
-      .filter(Boolean)
-      .join(', '),
+    query: locations[0] || view.trip.destination,
   });
   const link = element('a', 'Open Google Maps ↗');
   link.href = 'https://www.google.com/maps/search/?' + params;

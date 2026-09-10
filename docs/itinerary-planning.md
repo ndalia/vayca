@@ -217,10 +217,14 @@ destination-scoped addresses enter map URLs; private trip IDs,
 notes, companions and editor tokens do not. Saved locations work after approval too.
 
 Map iframes load lazily, use the existing day's travel preference, and show ordered directions
-for walking/driving. Single stops use a place map. Multi-stop transit days and routes over the
-Embed waypoint limit use an explicitly labelled area map; individual saved stops retain
-Google Maps direction links. Missing configuration shows a usable Google Maps link instead
-of a broken frame. Google map routing does not overwrite the itinerary's estimated timings.
+for walking/driving. Single stops use a place map. Each day lists every resolvable stop below the
+frame so no location disappears when multi-stop transit days or routes over the Embed waypoint
+limit use an explicitly labelled area map. Google Place IDs are used only when they are explicit
+Google IDs; coordinates and then destination-scoped addresses keep provider/canonical IDs
+from producing an unresolvable map. Individual saved stops retain Google Maps direction links.
+Missing configuration shows a usable Google Maps link instead of a broken frame. Google map
+tiles stay provider-rendered; the frame, caption and stop metadata use the paper/navy/olive
+review palette. Google map routing does not overwrite the itinerary's estimated timings.
 
 Google documents the Embed API as unlimited at no charge:
 https://developers.google.com/maps/documentation/embed/usage-and-billing.

@@ -205,6 +205,11 @@ test('accepting a suggestion preserves local schedule, duration, provenance and 
   assert.equal(idea.status, 'idea');
   assert.equal(idea.starts_local, null);
   assert.equal(idea.duration_minutes, null);
+  const coordinateFallback = vm.runInContext(
+    "recommendationPlan({ ...suggestion, location: 'See Google Maps', latitude: 48.8584, longitude: 2.2945 }, null, null, 'Europe/Paris')",
+    b.context,
+  );
+  assert.equal(coordinateFallback.location, '48.8584,2.2945');
 });
 
 test('Google embeds use scoped locations, preserve route order and exclude private fields', () => {
@@ -212,7 +217,8 @@ test('Google embeds use scoped locations, preserve route order and exclude priva
   b.context.stops = [
     {
       kind: 'activity',
-      place_id: 'museum-id',
+      google_place_id: 'places/ChIJmuseum123',
+      place_id: 'provider-museum-id',
       location: 'Museum, Paris',
       title: 'Private companion',
       note: 'Secret note',
@@ -229,7 +235,7 @@ test('Google embeds use scoped locations, preserve route order and exclude priva
   const url = new URL(result);
   assert.equal(url.origin, 'https://www.google.com');
   assert.equal(url.pathname, '/maps/embed/v1/directions');
-  assert.equal(url.searchParams.get('origin'), 'place_id:museum-id');
+  assert.equal(url.searchParams.get('origin'), 'place_id:ChIJmuseum123');
   assert.equal(url.searchParams.get('waypoints'), 'Cafe & Bar, Paris, Paris');
   assert.equal(url.searchParams.get('destination'), 'Garden, Paris, Paris');
   assert.equal(url.searchParams.get('mode'), 'walking');
@@ -251,6 +257,73 @@ test('Google embeds use scoped locations, preserve route order and exclude priva
   );
   assert.equal(vm.runInContext("dayText('2026-10-01', {weekday:'long'})", b.context), 'Thursday');
   assert.equal(vm.runInContext("dayText('2026-10-03', {weekday:'long'})", b.context), 'Saturday');
+});
+
+test('Google embeds fall back from provider IDs to coordinates and then addresses', () => {
+  const b = browser();
+  b.context.coordinateStops = [
+    { kind: 'activity', place_id: 'fsq-cafe', latitude: '48.8584', longitude: '2.2945' },
+    { kind: 'dining', place_id: 'internal-cafe', location: 'Cafe, Paris' },
+    {
+      kind: 'activity',
+      place_id: 'bad-place-id',
+      latitude: 91,
+      longitude: 181,
+      location: 'Louvre, Paris',
+    },
+    {
+      kind: 'activity',
+      place_id: 'empty-coordinates',
+      latitude: '',
+      longitude: null,
+      location: 'Opera, Paris',
+    },
+  ];
+  assert.deepEqual(
+    Array.from(vm.runInContext("mapLocations(coordinateStops, 'Paris')", b.context)),
+    ['48.8584,2.2945', 'Cafe, Paris, Paris', 'Louvre, Paris, Paris', 'Opera, Paris, Paris'],
+  );
+});
+
+test('day maps list every mapped stop without exposing private notes or titles', () => {
+  const b = browser();
+  const node = (tag) => ({
+    tag,
+    children: [],
+    textContent: '',
+    append(...children) {
+      this.children.push(...children);
+    },
+    setAttribute() {},
+  });
+  b.context.document.createElement = node;
+  vm.runInContext("view = { trip: { destination: 'Paris' }, maps_embed_key: null }", b.context);
+  b.context.listStops = [
+    {
+      kind: 'dining',
+      location: 'See Google Maps',
+      latitude: 48.8584,
+      longitude: 2.2945,
+      title: 'Private dinner',
+    },
+    {
+      kind: 'activity',
+      location: 'Museum, Paris',
+      title: 'Private companion',
+      note: 'Secret note',
+    },
+    { kind: 'flight', location: 'SEA → CDG', title: 'Flight' },
+  ];
+  const figure = vm.runInContext('dayMap(listStops)', b.context);
+  const caption = figure.children[0];
+  const stopList = caption.children.find((child) => child.tag === 'ol');
+  assert.deepEqual(
+    stopList.children.map((child) => child.textContent),
+    ['48.8584,2.2945', 'Museum, Paris'],
+  );
+  const link = caption.children.find((child) => child.tag === 'a');
+  assert.equal(new URL(link.href).searchParams.get('query'), '48.8584,2.2945');
+  assert.doesNotMatch(JSON.stringify(figure), /Private|Secret|SEA/);
 });
 
 test('day approval stops on failure and retries with the same idempotency IDs', async () => {
