@@ -42,6 +42,8 @@ def test_application_metadata_contains_required_tables_and_no_checkpoints() -> N
         "place_external_identities",
         "place_evidence",
         "place_scores",
+        "vision_boards",
+        "vision_board_items",
     }
     assert required <= set(Base.metadata.tables)
     assert not any(name.startswith("checkpoint") for name in Base.metadata.tables)
@@ -177,6 +179,33 @@ def test_recommendation_candidates_link_to_canonical_places() -> None:
     )
     assert places.c.normalized_name.nullable is False
     assert scores.c.policy_version.nullable is False
+
+
+def test_vision_boards_are_owner_scoped_and_undated() -> None:
+    boards = Base.metadata.tables["vision_boards"]
+    items = Base.metadata.tables["vision_board_items"]
+    assert {"tenant_id", "owner_user_id", "normalized_name"} <= {
+        column.name
+        for constraint in boards.constraints
+        if constraint.name == "uq_vision_boards_owner_name"
+        for column in constraint.columns
+    }
+    assert any(
+        constraint.name == "fk_vision_boards_owner_tenant"
+        for constraint in boards.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_vision_board_items_board_tenant"
+        for constraint in items.foreign_key_constraints
+    )
+    assert {"tenant_id", "board_id", "source_url"} <= {
+        column.name
+        for constraint in items.constraints
+        if constraint.name == "uq_vision_board_items_source"
+        for column in constraint.columns
+    }
+    columns = {column.name for column in boards.columns} | {column.name for column in items.columns}
+    assert not {"starts_on", "ends_on", "starts_at", "ends_at"} & columns
 
 
 def test_database_url_normalization_accepts_standard_urls() -> None:

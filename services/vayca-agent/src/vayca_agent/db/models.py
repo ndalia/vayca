@@ -331,6 +331,81 @@ class Trip(UUIDMixin, TenantMixin, Base):
     )
 
 
+class VisionBoard(UUIDMixin, TenantMixin, Base):
+    """An undated, private collection of travel inspiration."""
+
+    __tablename__ = "vision_boards"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_vision_boards_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id",
+            "owner_user_id",
+            "normalized_name",
+            name="uq_vision_boards_owner_name",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_vision_boards_owner_tenant",
+        ),
+        CheckConstraint(
+            "status IN ('active','archived')",
+            name="ck_vision_boards_status",
+        ),
+        Index("ix_vision_boards_owner_updated", "tenant_id", "owner_user_id", "updated_at"),
+    )
+
+    owner_user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    name: Mapped[str] = mapped_column(String(200), nullable=False)
+    normalized_name: Mapped[str] = mapped_column(String(200), nullable=False)
+    destination: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    description: Mapped[str] = mapped_column(String(1000), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="active", nullable=False)
+
+
+class VisionBoardItem(UUIDMixin, TenantMixin, Base):
+    """One undated idea saved to a private vision board."""
+
+    __tablename__ = "vision_board_items"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_vision_board_items_tenant_id_id"),
+        UniqueConstraint(
+            "tenant_id",
+            "board_id",
+            "source_url",
+            name="uq_vision_board_items_source",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "board_id"],
+            ["vision_boards.tenant_id", "vision_boards.id"],
+            ondelete="CASCADE",
+            name="fk_vision_board_items_board_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "canonical_place_id"],
+            ["places.tenant_id", "places.id"],
+            ondelete="SET NULL",
+            name="fk_vision_board_items_place_tenant",
+        ),
+        CheckConstraint("position >= 0", name="ck_vision_board_items_position"),
+        Index("ix_vision_board_items_board_position", "tenant_id", "board_id", "position"),
+    )
+
+    board_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    title: Mapped[str] = mapped_column(String(300), nullable=False)
+    source_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    source_type: Mapped[str] = mapped_column(String(32), default="manual", nullable=False)
+    location: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    note: Mapped[str] = mapped_column(String(2000), default="", nullable=False)
+    preview_image_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    canonical_place_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    position: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    metadata_json: Mapped[dict[str, Any]] = mapped_column(
+        "metadata", JSON_TYPE, default=dict, nullable=False
+    )
+
+
 class TripMember(UUIDMixin, TenantMixin, Base):
     __tablename__ = "trip_members"
     __table_args__ = (
@@ -2139,5 +2214,7 @@ __all__ = [
     "TripTraveler",
     "UserPersonLink",
     "User",
+    "VisionBoard",
+    "VisionBoardItem",
     "WebhookEvent",
 ]

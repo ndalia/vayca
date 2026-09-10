@@ -55,6 +55,8 @@ from .models import (
     TripMember,
     TripTraveler,
     User,
+    VisionBoard,
+    VisionBoardItem,
     WebhookEvent,
 )
 from .session import UnitOfWork
@@ -513,6 +515,139 @@ class Repository:
             statement = statement.limit(limit)
         result = await self.session.execute(statement)
         return list(result.scalars())
+
+    async def create_vision_board(
+        self,
+        tenant_id: UUID,
+        *,
+        owner_user_id: UUID,
+        name: str,
+        normalized_name: str,
+        destination: str | None = None,
+        description: str = "",
+        board_id: UUID | None = None,
+    ) -> VisionBoard:
+        row = VisionBoard(
+            id=board_id or uuid4(),
+            tenant_id=tenant_id,
+            owner_user_id=owner_user_id,
+            name=name,
+            normalized_name=normalized_name,
+            destination=destination,
+            description=description,
+        )
+        self.session.add(row)
+        await self.session.flush()
+        return row
+
+    async def get_vision_board(self, tenant_id: UUID, board_id: UUID) -> VisionBoard | None:
+        return await self._get(VisionBoard, tenant_id, board_id)
+
+    async def get_vision_board_by_name(
+        self, tenant_id: UUID, owner_user_id: UUID, normalized_name: str
+    ) -> VisionBoard | None:
+        return await self.session.scalar(
+            select(VisionBoard).where(
+                VisionBoard.tenant_id == tenant_id,
+                VisionBoard.owner_user_id == owner_user_id,
+                VisionBoard.normalized_name == normalized_name,
+            )
+        )
+
+    async def list_vision_boards(
+        self, tenant_id: UUID, *, owner_user_id: UUID, limit: int = 100
+    ) -> list[tuple[VisionBoard, int]]:
+        result = await self.session.execute(
+            select(VisionBoard, func.count(VisionBoardItem.id))
+            .outerjoin(
+                VisionBoardItem,
+                (VisionBoardItem.tenant_id == VisionBoard.tenant_id)
+                & (VisionBoardItem.board_id == VisionBoard.id),
+            )
+            .where(
+                VisionBoard.tenant_id == tenant_id,
+                VisionBoard.owner_user_id == owner_user_id,
+            )
+            .group_by(VisionBoard.id)
+            .order_by(VisionBoard.updated_at.desc(), VisionBoard.created_at.desc())
+            .limit(limit)
+        )
+        return [(board, int(count)) for board, count in result.all()]
+
+    async def list_vision_board_items(
+        self, tenant_id: UUID, board_id: UUID, *, limit: int = 500
+    ) -> list[VisionBoardItem]:
+        result = await self.session.execute(
+            select(VisionBoardItem)
+            .where(
+                VisionBoardItem.tenant_id == tenant_id,
+                VisionBoardItem.board_id == board_id,
+            )
+            .order_by(VisionBoardItem.position, VisionBoardItem.created_at)
+            .limit(limit)
+        )
+        return list(result.scalars())
+
+    async def get_vision_board_item(
+        self, tenant_id: UUID, board_id: UUID, item_id: UUID
+    ) -> VisionBoardItem | None:
+        return await self.session.scalar(
+            select(VisionBoardItem).where(
+                VisionBoardItem.tenant_id == tenant_id,
+                VisionBoardItem.board_id == board_id,
+                VisionBoardItem.id == item_id,
+            )
+        )
+
+    async def create_vision_board_item(
+        self,
+        tenant_id: UUID,
+        *,
+        board_id: UUID,
+        title: str,
+        source_url: str | None = None,
+        source_type: str = "manual",
+        location: str | None = None,
+        note: str = "",
+        preview_image_url: str | None = None,
+        canonical_place_id: UUID | None = None,
+        metadata: Mapping[str, Any] | None = None,
+        item_id: UUID | None = None,
+    ) -> tuple[VisionBoardItem, bool]:
+        position = await self.session.scalar(
+            select(func.coalesce(func.max(VisionBoardItem.position), -1) + 1).where(
+                VisionBoardItem.tenant_id == tenant_id,
+                VisionBoardItem.board_id == board_id,
+            )
+        )
+        values = {
+            "id": item_id or uuid4(),
+            "tenant_id": tenant_id,
+            "board_id": board_id,
+            "title": title,
+            "source_url": source_url,
+            "source_type": source_type,
+            "location": location,
+            "note": note,
+            "preview_image_url": preview_image_url,
+            "canonical_place_id": canonical_place_id,
+            "position": int(position or 0),
+            "metadata_json": dict(metadata or {}),
+        }
+        if source_url is not None:
+            return await self._insert_idempotent(
+                VisionBoardItem,
+                values,
+                ("tenant_id", "board_id", "source_url"),
+            )
+        row = VisionBoardItem(**values)
+        self.session.add(row)
+        await self.session.flush()
+        return row, True
+
+    async def delete_vision_board_item(self, row: VisionBoardItem) -> None:
+        await self.session.delete(row)
+        await self.session.flush()
 
     async def find_trips_by_clues(self, tenant_id, user_id, clues):
         statement = select(Trip).where(Trip.tenant_id == tenant_id, Trip.owner_user_id == user_id)

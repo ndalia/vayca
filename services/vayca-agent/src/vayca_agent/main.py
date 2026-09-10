@@ -1445,9 +1445,11 @@ def create_app(
 
     from vayca_agent.api.itinerary import router as itinerary_router
     from vayca_agent.api.places import router as places_router
+    from vayca_agent.api.vision_boards import router as vision_boards_router
 
     app.include_router(itinerary_router)
     app.include_router(places_router)
+    app.include_router(vision_boards_router)
     return app
 
 

@@ -38,6 +38,8 @@ from .models import (
     TripSave,
     User,
     UserPersonLink,
+    VisionBoard,
+    VisionBoardItem,
     WebhookEvent,
 )
 from .repositories import (
@@ -101,6 +103,8 @@ __all__ = [
     "UnitOfWork",
     "User",
     "UserPersonLink",
+    "VisionBoard",
+    "VisionBoardItem",
     "WebhookEvent",
     "create_engine",
     "create_session_factory",
