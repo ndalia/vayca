@@ -30,7 +30,8 @@ They expire after two hours. Issuing another link for the conversation revokes t
 Anyone holding the link can edit that single trip, so do not forward it. The raw token lives in
 the URL fragment until the app removes it and keeps it in tab session storage; the server stores
 only its hash. APIs accept this bearer token, not client-supplied tenant/user IDs. Responses are
-no-store, have no referrer, reject framing, and load no third-party scripts or media.
+no-store, have no referrer and reject framing. Google Maps iframes are the only third-party
+content allowed; their referrers contain only the website origin.
 
 Links include a non-secret `?trip=<id>` to give each trip a distinct browser URL. The fragment
 remains the credential; the trip ID alone grants no access. Tab storage is keyed by trip, and
@@ -110,9 +111,9 @@ as saved plans. **OK, add to plan** saves the displayed local date/time and visi
 planned item. **Change details** opens those fields for editing before saving. Unscheduled
 recommendations remain ideas. Existing saved plans stay authoritative.
 
-Each day includes a numbered geographic sketch when every stop has coordinates. Distances are
-straight-line kilometres; the sketch is not a street map. Walking times remain the existing
-buffered estimates. Detailed timing assumptions and source explanations are expandable.
+Each day includes a Google map when the Embed key is configured. Walking times in the itinerary
+remain the existing buffered estimates. Detailed timing assumptions and source explanations
+are expandable.
 
 **Substitute** offers up to six unused sourced candidates. The protected editor API rechecks the
 current owned draft, rejects stale or unfit choices, and persists the replacement only if it fits
@@ -182,12 +183,37 @@ The user-approved review palette uses warm sand `#F4EBDD`, ink navy `#233044`, o
 the earlier cobalt rule for the private itinerary editor. The native app and marketing site
 are unchanged. System fonts and Georgia supply the editorial type without external font requests.
 
-Review uses underlined day navigation, flat timeline rows, a compact coordinate sketch, and
+Review uses underlined day navigation, flat timeline rows, Google map embeds, and
 **Keep** / **Change** controls. Change reveals editing, rejection and sourced substitutions.
-The sketch remains a geographic diagram, not a street map. Preferences stay in WhatsApp.
+Preferences stay in WhatsApp.
 **Approve this day** saves the displayed stops through the existing owned, idempotent item API.
 Requests run sequentially, stop on failure and reuse the same request IDs when retried; saved
 stops are preserved. Controls are disabled during this action to avoid overlapping approvals.
 
 Verification includes a regression for interrupted day approval, the full workspace/agent gate,
 and synthetic browser checks of the phone layout, day filtering, changes and approval.
+
+## Calendar days and Google map embeds
+
+Each date has a calendar tile with month, date and weekday. Saved and proposed events share
+one chronological timeline per day; filled dots mark saved events and outlined dots mark
+proposals. Estimated transfers appear before the destination stop. All-days view orders the
+same dated sections from the start of the trip to the end.
+
+Set `GOOGLE_MAPS_EMBED_API_KEY` to a dedicated browser key restricted to **Maps Embed API**
+(`maps-embed-backend.googleapis.com`) and exact itinerary website origins. Never reuse the
+server Places key. The authenticated agenda exposes only this separate browser key. The
+page permits frames only from `https://www.google.com`, and each iframe sends only the origin
+as its referrer. Place IDs or destination-scoped addresses enter map URLs; private trip IDs,
+notes, companions and editor tokens do not. Saved locations work after approval too.
+
+Map iframes load lazily, use the existing day's travel preference, and show ordered directions
+for walking/driving. Single stops use a place map. Multi-stop transit days and routes over the
+Embed waypoint limit use an explicitly labelled area map; individual saved stops retain
+Google Maps direction links. Missing configuration shows a usable Google Maps link instead
+of a broken frame. Google map routing does not overwrite the itinerary's estimated timings.
+
+Google documents the Embed API as unlimited at no charge:
+https://developers.google.com/maps/documentation/embed/usage-and-billing.
+Embed parameters and minimum sizes:
+https://developers.google.com/maps/documentation/embed/embedding-map.

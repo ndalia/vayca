@@ -30,6 +30,7 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     classifier = IntentProvider()
     runtime.coordinator.model_router = ModelRouter({ModelTier.FAST: classifier})
     runtime.coordinator.itinerary_base_url = "https://example.com"
+    runtime.coordinator.google_maps_embed_api_key = "embed-only-test-key"
     runtime.coordinator.recommendation_backend = "google_places"
     runtime.coordinator.place_provider = StaticPlaceProvider(
         [
@@ -188,6 +189,8 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     assert (
         json.loads(response.body)["recommendations"]["itinerary"]["planned_count"] == expected_stops
     )
+    assert json.loads(response.body)["maps_embed_key"] == "embed-only-test-key"
+    assert "frame-src https://www.google.com" in response.headers["content-security-policy"]
     for day in json.loads(response.body)["recommendations"]["itinerary"]["days"]:
         assert len(day["schedule"]) == 5
         assert [stop["option_index"] for stop in day["schedule"]] == day["option_indices"]

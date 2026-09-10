@@ -33,7 +33,8 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": "default-src 'none'; script-src 'self'; style-src 'self'; "
-    "connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "connect-src 'self'; frame-src https://www.google.com; base-uri 'none'; "
+    "form-action 'none'; frame-ancestors 'none'",
 }
 
 
@@ -70,6 +71,8 @@ async def get_agenda(auth=Depends(access)):
     async with coordinator._unit_of_work() as uow:
         await grant_scope(uow.repository, token)
         result = await agenda(uow.repository, *scope)
+        # This dedicated key is intentionally browser-visible; never use the Places server key.
+        result["maps_embed_key"] = getattr(coordinator, "google_maps_embed_api_key", None)
         conversation = await uow.repository.session.get(Conversation, UUID(token.split(".")[0]))
         recent = conversation.metadata_json.get("recommendation_options")
         result["recommendations"] = (

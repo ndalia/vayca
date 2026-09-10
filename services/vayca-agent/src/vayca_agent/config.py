@@ -78,6 +78,8 @@ class Settings(BaseSettings):
             "GOOGLE_PLACES_API_KEY", "GOOGLE_MAPS_API_KEY", "GOOGLE_API_KEY"
         ),
     )
+    # Public browser credential: restrict to Maps Embed API and the itinerary website.
+    google_maps_embed_api_key: str | None = Field(default=None, repr=False)
     google_routes_enabled: bool = Field(
         default=False,
         validation_alias=AliasChoices("GOOGLE_ROUTES_ENABLED", "VAYCA_GOOGLE_ROUTES_ENABLED"),

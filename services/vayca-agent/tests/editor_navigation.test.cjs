@@ -185,34 +185,50 @@ test('accepting a suggestion preserves local schedule, duration, provenance and 
   assert.equal(idea.duration_minutes, null);
 });
 
-test('route sketch distances are geographic and missing coordinates do not become zero', () => {
+test('Google embeds use scoped locations, preserve route order and exclude private fields', () => {
   const b = browser();
-  const distance = vm.runInContext(
-    'distanceKm({latitude: 0, longitude: 0}, {latitude: 0, longitude: 1})',
+  b.context.stops = [
+    {
+      kind: 'activity',
+      place_id: 'museum-id',
+      location: 'Museum, Paris',
+      title: 'Private companion',
+      note: 'Secret note',
+    },
+    { kind: 'dining', location: 'Cafe & Bar, Paris' },
+    { kind: 'activity', location: 'Garden, Paris' },
+    { kind: 'flight', location: 'SEA → CDG' },
+    { kind: 'activity', status: 'cancelled', location: 'Cancelled place' },
+  ];
+  const result = vm.runInContext(
+    "embedUrl(stops, 'Paris', 'embed-only-key', 'walking')",
     b.context,
   );
-  assert.ok(distance > 111 && distance < 112);
+  const url = new URL(result);
+  assert.equal(url.origin, 'https://www.google.com');
+  assert.equal(url.pathname, '/maps/embed/v1/directions');
+  assert.equal(url.searchParams.get('origin'), 'place_id:museum-id');
+  assert.equal(url.searchParams.get('waypoints'), 'Cafe & Bar, Paris, Paris');
+  assert.equal(url.searchParams.get('destination'), 'Garden, Paris, Paris');
+  assert.equal(url.searchParams.get('mode'), 'walking');
+  assert.ok(!result.includes('Private') && !result.includes('Secret') && !result.includes('SEA'));
+  assert.equal(vm.runInContext("embedUrl(stops, 'Paris', null)", b.context), null);
   assert.equal(
-    vm.runInContext(
-      'distanceKm({latitude: 48.85, longitude: 2.3}, {latitude: 48.85, longitude: 2.3})',
-      b.context,
-    ),
-    0,
+    new URL(vm.runInContext("embedUrl(stops, 'Paris', 'key', 'transit')", b.context)).pathname,
+    '/maps/embed/v1/place',
   );
   assert.equal(
-    vm.runInContext(
-      'routeSketch([{latitude: null, longitude: 2}, {latitude: 48, longitude: 2}])',
-      b.context,
-    ),
-    null,
+    new URL(
+      vm.runInContext("embedUrl(stops.slice(0, 2), 'Paris', 'key', 'transit')", b.context),
+    ).searchParams.get('mode'),
+    'transit',
   );
   assert.equal(
-    vm.runInContext(
-      'routeSketch([{latitude: 91, longitude: 2}, {latitude: 48, longitude: 2}])',
-      b.context,
-    ),
-    null,
+    new URL(vm.runInContext("embedUrl(stops.slice(0, 1), 'Paris', 'key')", b.context)).pathname,
+    '/maps/embed/v1/place',
   );
+  assert.equal(vm.runInContext("dayText('2026-10-01', {weekday:'long'})", b.context), 'Thursday');
+  assert.equal(vm.runInContext("dayText('2026-10-03', {weekday:'long'})", b.context), 'Saturday');
 });
 
 test('day approval stops on failure and retries with the same idempotency IDs', async () => {

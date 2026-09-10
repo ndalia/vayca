@@ -114,6 +114,7 @@ class ApplicationCoordinator:
     learning_model: Any | None = None
     planning_model: Any | None = None
     itinerary_base_url: str | None = None
+    google_maps_embed_api_key: str | None = field(default=None, repr=False)
     recommendation_client: Any | None = None
     recommendation_model: str = "gpt-4.1-mini"
     recommendation_backend: str = "web"

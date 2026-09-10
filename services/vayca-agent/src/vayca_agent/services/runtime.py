@@ -953,6 +953,7 @@ def create_runtime(
         preference_flow_id=getattr(settings, "whatsapp_preference_flow_id", None),
         recommendation_flow_id=getattr(settings, "whatsapp_recommendation_flow_id", None),
         itinerary_base_url=getattr(settings, "itinerary_base_url", None),
+        google_maps_embed_api_key=getattr(settings, "google_maps_embed_api_key", None),
         recommendation_backend=getattr(settings, "recommendation_provider", "web"),
         recommendation_policy=getattr(settings, "recommendation_policy", "PROVEN_ONLY"),
         recommendation_provider_call_budget=getattr(

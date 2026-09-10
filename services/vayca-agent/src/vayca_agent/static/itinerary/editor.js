@@ -157,7 +157,6 @@ async function load() {
     if ([...$('day').options].some((o) => o.value === current)) $('day').value = current;
     renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
-    render();
     renderRecommendations(view.recommendations);
   } catch (error) {
     $('message').textContent = error.message;
@@ -181,9 +180,13 @@ function render() {
   });
   for (const [day, items] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
     const section = element('section', null, 'day-section');
-    section.append(
-      element('h2', day === 'unscheduled' ? 'Someday, maybe' : dayText(day), 'day-heading'),
-    );
+    section.dataset.day = day;
+    section.append(dayHeader(day, items.length + ' saved stops'));
+    items.sort((a, b) => (a.starts_local || '').localeCompare(b.starts_local || ''));
+    if (day !== 'unscheduled') {
+      const map = dayMap(items, view.recommendations?.itinerary?.transport_mode || 'walking');
+      if (map) section.append(map);
+    }
     items.forEach((item, index) => {
       const flight = item.kind === 'flight';
       const row = element(
@@ -192,6 +195,8 @@ function render() {
         `plan ${flight ? 'flight' : 'outing'} ${item.status === 'cancelled' ? 'cancelled' : ''}`,
       );
       row.dataset.itemId = item.id;
+      row.dataset.startsLocal = item.starts_local || '';
+      row.dataset.eventStatus = 'saved';
       row.open = expanded.has(item.id);
       const summary = element('summary');
       const icon = element(
@@ -275,6 +280,7 @@ function render() {
       row.append(summary, detail);
       section.append(row);
     });
+    connectEvents(section);
     timeline.append(section);
   }
   if (!groups.size && !view.recommendations?.itinerary)
@@ -345,7 +351,6 @@ function renderDayTabs() {
     button.addEventListener('click', () => {
       $('day').value = option.value;
       renderDayTabs();
-      render();
       renderRecommendations(view.recommendations);
     });
     $('day-tabs').append(button);
@@ -353,7 +358,6 @@ function renderDayTabs() {
 }
 $('day').addEventListener('change', () => {
   renderDayTabs();
-  render();
   renderRecommendations(view.recommendations);
 });
 $('add').addEventListener('click', () => openEditor());
@@ -382,78 +386,117 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
     ).slice(0, 1000),
   };
 }
-function distanceKm(a, b) {
-  const rad = (degrees) => (degrees * Math.PI) / 180;
-  const h =
-    Math.sin(rad(b.latitude - a.latitude) / 2) ** 2 +
-    Math.cos(rad(a.latitude)) *
-      Math.cos(rad(b.latitude)) *
-      Math.sin(rad(b.longitude - a.longitude) / 2) ** 2;
-  return 12742 * Math.asin(Math.min(1, Math.sqrt(h)));
-}
-function routeSketch(options) {
-  if (
-    options.length < 2 ||
-    options.some(
-      (option) =>
-        !Number.isFinite(option.latitude) ||
-        !Number.isFinite(option.longitude) ||
-        Math.abs(option.latitude) > 90 ||
-        Math.abs(option.longitude) > 180,
-    )
-  )
-    return null;
-  const figure = element('figure', null, 'route-sketch');
-  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  svg.setAttribute('viewBox', '0 0 320 140');
-  svg.setAttribute('role', 'img');
-  svg.setAttribute(
+function dayHeader(day, summary) {
+  if (day === 'unscheduled') return element('h2', 'Ideas without a date', 'day-heading');
+  const header = element('header', null, 'calendar-heading');
+  const calendar = element('time', null, 'calendar-date');
+  calendar.dateTime = day;
+  calendar.setAttribute(
     'aria-label',
-    'Approximate relative positions of numbered stops; straight lines, not street routes.',
+    dayText(day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
   );
-  // ponytail: local geographic sketch; use map tiles only when street-level context is needed.
-  const points = options.map((option) => ({
-    x:
-      (((option.longitude - options[0].longitude + 540) % 360) - 180) *
-      Math.cos((options[0].latitude * Math.PI) / 180),
-    y: -option.latitude,
-  }));
-  const minX = Math.min(...points.map((p) => p.x)),
-    maxX = Math.max(...points.map((p) => p.x));
-  const minY = Math.min(...points.map((p) => p.y)),
-    maxY = Math.max(...points.map((p) => p.y));
-  const scale = Math.min(260 / (maxX - minX || 0.000001), 80 / (maxY - minY || 0.000001));
-  const plotted = points.map((p) => ({
-    x: 160 + (p.x - (minX + maxX) / 2) * scale,
-    y: 70 + (p.y - (minY + maxY) / 2) * scale,
-  }));
-  const path = document.createElementNS(svg.namespaceURI, 'polyline');
-  path.setAttribute('points', plotted.map((p) => p.x + ',' + p.y).join(' '));
-  svg.append(path);
-  plotted.forEach((point, index) => {
-    const circle = document.createElementNS(svg.namespaceURI, 'circle');
-    circle.setAttribute('cx', point.x);
-    circle.setAttribute('cy', point.y);
-    circle.setAttribute('r', '13');
-    const number = document.createElementNS(svg.namespaceURI, 'text');
-    number.setAttribute('x', point.x);
-    number.setAttribute('y', point.y + 4);
-    number.textContent = index + 1;
-    svg.append(circle, number);
+  calendar.append(
+    element('span', dayText(day, { month: 'short' }), 'calendar-month'),
+    element('strong', Number(day.slice(8, 10))),
+    element('span', dayText(day, { weekday: 'short' }), 'calendar-weekday'),
+  );
+  const copy = element('div');
+  copy.append(
+    element('h2', dayText(day, { weekday: 'long' }), 'day-heading'),
+    element(
+      'p',
+      dayText(day, { month: 'long', day: 'numeric', year: 'numeric' }) + ' · ' + summary,
+      'summary-meta',
+    ),
+  );
+  header.append(calendar, copy);
+  return header;
+}
+function connectEvents(section) {
+  const events = [...section.querySelectorAll('.plan')].sort((a, b) =>
+    a.dataset.startsLocal.localeCompare(b.dataset.startsLocal),
+  );
+  const sequence = element('div', null, 'day-events');
+  events.forEach((row) => sequence.append(row));
+  section.append(sequence);
+}
+function mapLocations(stops, destination) {
+  return [
+    ...new Set(
+      stops
+        .filter((stop) => stop.kind !== 'flight' && stop.status !== 'cancelled')
+        .map((stop) => {
+          if (stop.place_id) return 'place_id:' + stop.place_id;
+          const address = (stop.location || '').trim();
+          return address ? [address, destination].filter(Boolean).join(', ') : null;
+        })
+        .filter(Boolean),
+    ),
+  ];
+}
+function embedUrl(stops, destination, key, mode = 'walking') {
+  const locations = mapLocations(stops, destination);
+  if (!key || !locations.length) return null;
+  // Transit embeds use a single leg; Google transit does not support intermediate waypoints.
+  const route =
+    locations.length > 1 && locations.length <= 22 && !(mode === 'transit' && locations.length > 2);
+  const params = new URLSearchParams({ key });
+  if (route) {
+    params.set('origin', locations[0]);
+    params.set('destination', locations[locations.length - 1]);
+    if (locations.length > 2) params.set('waypoints', locations.slice(1, -1).join('|'));
+    params.set('mode', mode);
+    params.set('units', 'metric');
+  } else params.set('q', locations.length === 1 ? locations[0] : destination);
+  return 'https://www.google.com/maps/embed/v1/' + (route ? 'directions' : 'place') + '?' + params;
+}
+function dayMap(stops, transport = 'walking') {
+  const locations = mapLocations(stops, view.trip.destination);
+  if (!locations.length) return null;
+  const mode = ['transit', 'metro', 'bus'].includes(transport)
+    ? 'transit'
+    : transport === 'driving'
+      ? 'driving'
+      : 'walking';
+  const figure = element('figure', null, 'day-map');
+  const url = embedUrl(stops, view.trip.destination, view.maps_embed_key, mode);
+  if (url) {
+    const frame = element('iframe');
+    frame.src = url;
+    frame.title = 'Google map of this day';
+    frame.loading = 'lazy';
+    frame.referrerPolicy = 'strict-origin-when-cross-origin';
+    frame.allowFullscreen = true;
+    figure.append(frame);
+  }
+  const caption = element('figcaption');
+  caption.append(
+    element(
+      'p',
+      url
+        ? (mode === 'transit' && locations.length > 2) || locations.length > 22
+          ? 'Area map · open individual stops for directions.'
+          : 'Google route preview · itinerary times remain estimates.'
+        : 'Map preview is not available yet. View these places in Google Maps.',
+      'hint',
+    ),
+  );
+  const params = new URLSearchParams({
+    api: '1',
+    query: [
+      stops.find((stop) => stop.location && stop.kind !== 'flight' && stop.status !== 'cancelled')
+        ?.location,
+      view.trip.destination,
+    ]
+      .filter(Boolean)
+      .join(', '),
   });
-  figure.append(svg, element('figcaption', 'Approximate layout · straight-line distances', 'hint'));
-  const distances = element(
-    'p',
-    options
-      .slice(1)
-      .map(
-        (option, index) =>
-          `${index + 1} → ${index + 2}: ${distanceKm(options[index], option).toFixed(1)} km`,
-      )
-      .join(' · '),
-    'summary-meta',
-  );
-  figure.append(distances);
+  const link = element('a', 'Open Google Maps ↗');
+  link.href = 'https://www.google.com/maps/search/?' + params;
+  link.target = '_blank';
+  link.rel = 'noopener noreferrer';
+  caption.append(link);
+  figure.append(caption);
   return figure;
 }
 async function saveDay(plans) {
@@ -461,6 +504,7 @@ async function saveDay(plans) {
 }
 function renderRecommendations(result) {
   view.recommendations = result;
+  render();
   $('options').replaceChildren();
   $('research-message').textContent = result?.notice || '';
   document.querySelector('.research').hidden = result?.itinerary?.target_count === 0;
@@ -469,13 +513,19 @@ function renderRecommendations(result) {
   const used = new Set(result.itinerary?.days.flatMap((day) => day.option_indices) || []);
   const renderOption = (option, container, suggestedDate, scheduled, position) => {
     const row = element('article', null, 'plan outing draft-card');
+    row.dataset.startsLocal = scheduled?.starts_local || '';
+    row.dataset.eventStatus = 'proposed';
     const heading = element('div', null, 'draft-heading');
     const copy = element('div', null, 'summary-copy');
     const clock = element('div', null, 'draft-clock');
     clock.append(element('strong', scheduled ? scheduled.starts_local.slice(11, 16) : 'Anytime'));
     if (scheduled) clock.append(element('small', 'to ' + scheduled.ends_local.slice(11, 16)));
     copy.append(
-      element('span', scheduled?.meal ? 'LUNCH' : 'STOP ' + (position || '·'), 'draft-time'),
+      element(
+        'span',
+        (scheduled?.meal ? 'LUNCH' : 'STOP ' + (position || '·')) + ' · PROPOSED',
+        'draft-time',
+      ),
       element('h3', option.title),
     );
     heading.append(clock, copy);
@@ -491,10 +541,10 @@ function renderRecommendations(result) {
       ),
     );
     if (scheduled?.travel_minutes)
-      row.append(
+      row.prepend(
         element(
           'p',
-          'Est. ' +
+          '↓ Est. ' +
             scheduled.travel_minutes +
             ' min ' +
             {
@@ -682,24 +732,34 @@ function renderRecommendations(result) {
     draft.days
       .filter((day) => $('day').value === 'all' || $('day').value === day.date)
       .forEach((day) => {
-        const group = element('section', null, 'day-section draft-day');
-        group.append(
-          element(
-            'h2',
-            dayText(day.date) + ' · ' + day.option_indices.length + ' suggestions',
-            'day-heading',
+        const savedGroup = [...$('timeline').children].find(
+          (section) => section.dataset.day === day.date,
+        );
+        const savedRows = savedGroup ? [...savedGroup.querySelectorAll('.plan')] : [];
+        const group = savedGroup || element('section');
+        group.className = 'day-section draft-day';
+        group.dataset.day = day.date;
+        group.replaceChildren(
+          dayHeader(
+            day.date,
+            savedRows.length + ' saved · ' + day.option_indices.length + ' proposed',
           ),
         );
-        if (day.existing_item_ids.length)
-          group.append(
-            element(
-              'p',
-              day.existing_item_ids.length + ' existing plans kept in your timeline.',
-              'hint',
-            ),
-          );
-        const sketch = routeSketch(day.option_indices.map((index) => result.options[index]));
-        if (sketch) group.append(sketch);
+        const savedItems = view.items.filter(
+          (item) => item.starts_local?.slice(0, 10) === day.date,
+        );
+        const proposedItems = day.option_indices.map((index) => ({
+          ...result.options[index],
+          starts_local: day.schedule?.find((stop) => stop.option_index === index)?.starts_local,
+        }));
+        const map = dayMap(
+          [...savedItems, ...proposedItems].sort((a, b) =>
+            (a.starts_local || '').localeCompare(b.starts_local || ''),
+          ),
+          draft.transport_mode,
+        );
+        if (map) group.append(map);
+        group.append(...savedRows);
         day.option_indices.forEach((index, position) =>
           renderOption(
             result.options[index],
@@ -709,6 +769,7 @@ function renderRecommendations(result) {
             position + 1,
           ),
         );
+        connectEvents(group);
         if (day.unfilled_stops)
           group.append(
             element(
@@ -756,8 +817,11 @@ function renderRecommendations(result) {
           group.append(approval);
         }
         (day.warnings || []).forEach((warning) => group.append(element('p', warning, 'optional')));
-        $('options').append(group);
+        $('timeline').append(group);
       });
+    [...$('timeline').children]
+      .sort((a, b) => (a.dataset.day || '').localeCompare(b.dataset.day || ''))
+      .forEach((section) => $('timeline').append(section));
     $('options').append(
       element(
         'p',
