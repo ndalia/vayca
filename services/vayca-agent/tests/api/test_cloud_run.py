@@ -128,12 +128,20 @@ async def test_admin_surface_is_basic_auth_protected_inside_public_boundary():
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         assert (await client.get("/admin")).status_code == 401
-        assert (
-            await client.get("/admin", headers={"Authorization": "Basic " + credentials})
-        ).status_code == 200
+        admin_page = await client.get("/admin", headers={"Authorization": "Basic " + credentials})
+        assert admin_page.status_code == 200
+        assert "Users" in admin_page.text
+        assert "RUN TRACE" in admin_page.text
         assert (
             await client.get("/v1/admin/costs", headers={"Authorization": "Basic " + credentials})
         ).status_code == 503
+        assert (
+            await client.get(
+                f"/v1/admin/runs/{uuid4()}",
+                headers={"Authorization": "Basic " + credentials},
+            )
+        ).status_code == 503
+        assert (await client.get(f"/v1/admin/runs/{uuid4()}")).status_code == 401
         assert (
             await client.get("/admin", headers={"Authorization": "Basic wrong"})
         ).status_code == 401

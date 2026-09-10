@@ -66,7 +66,7 @@ from vayca_agent.domain.events import ExternalEvent
 from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.logging import configure_logging, get_logger, log_request
 from vayca_agent.providers.errors import ProviderError
-from vayca_agent.services.admin_costs import build_cost_report
+from vayca_agent.services.admin_costs import build_cost_report, build_run_trace
 
 
 class RuntimeUnavailable(RuntimeError):
@@ -660,13 +660,38 @@ def create_app(
     async def admin_costs(
         request: Request,
         days: int = Query(default=30, ge=1, le=365),
+        user_id: UUID | None = Query(default=None),
+        provider: str | None = Query(default=None, max_length=100),
+        task: str | None = Query(default=None, max_length=100),
+        run_status: str | None = Query(default=None, alias="status", max_length=32),
         active: AppContainer = Depends(get_container),
     ) -> JSONResponse:
         _require_admin(request, settings)
         if active.session_factory is None:
             raise HTTPException(status_code=503, detail="admin cost reporting requires a database")
-        report = await build_cost_report(active.session_factory, days=days)
+        report = await build_cost_report(
+            active.session_factory,
+            days=days,
+            user_id=user_id,
+            provider=provider,
+            task=task,
+            status=run_status,
+        )
         return JSONResponse(content=report, headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/admin/runs/{run_id}", include_in_schema=False)
+    async def admin_run_trace(
+        request: Request,
+        run_id: UUID,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        _require_admin(request, settings)
+        if active.session_factory is None:
+            raise HTTPException(status_code=503, detail="admin trace reporting requires a database")
+        trace = await build_run_trace(active.session_factory, run_id)
+        if trace is None:
+            raise HTTPException(status_code=404, detail="run not found")
+        return JSONResponse(content=trace, headers={"Cache-Control": "no-store"})
 
     @app.get("/ready", tags=["system"])
     async def ready(active: AppContainer = Depends(get_container)) -> JSONResponse:

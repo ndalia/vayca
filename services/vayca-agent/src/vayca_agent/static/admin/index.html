@@ -19,14 +19,21 @@
     <main class="shell">
       <section class="intro">
         <div>
-          <p class="eyebrow">SPEND CONTROL</p>
+          <p class="eyebrow">SPEND CONTROL / TRACEABILITY</p>
           <h1>What each run costs.</h1>
           <p class="intro-copy">
-            Read the application’s measured model and recommendation usage before it becomes a
-            surprise on a provider invoice.
+            Follow spend from provider to task to user, then open a metadata-only trace when a run
+            needs explaining.
           </p>
         </div>
-        <label class="window-control">
+      </section>
+
+      <section class="filters" aria-label="Report filters">
+        <label class="filter-control search-control">
+          <span>Search</span>
+          <input id="search" type="search" placeholder="Name, contact, run, or task" />
+        </label>
+        <label class="filter-control">
           <span>Time window</span>
           <select id="window" aria-label="Time window">
             <option value="7">Last 7 days</option>
@@ -35,11 +42,41 @@
             <option value="365">Last year</option>
           </select>
         </label>
+        <label class="filter-control">
+          <span>User</span>
+          <select id="user-filter" aria-label="Filter by user">
+            <option value="">All users</option>
+          </select>
+        </label>
+        <label class="filter-control">
+          <span>Provider</span>
+          <select id="provider-filter" aria-label="Filter by provider">
+            <option value="">All providers</option>
+          </select>
+        </label>
+        <label class="filter-control">
+          <span>Task</span>
+          <select id="task-filter" aria-label="Filter by task">
+            <option value="">All tasks</option>
+          </select>
+        </label>
+        <label class="filter-control">
+          <span>Status</span>
+          <select id="status-filter" aria-label="Filter by status">
+            <option value="">All statuses</option>
+            <option value="completed">Completed</option>
+            <option value="failed">Failed</option>
+            <option value="running">Running</option>
+          </select>
+        </label>
+        <button class="button button-quiet clear-button" id="clear-filters" type="button">
+          Clear filters
+        </button>
       </section>
 
       <p class="status" id="status" role="status" aria-live="polite">Loading cost data…</p>
 
-      <section class="metric-grid" id="metrics" aria-label="Cost summary">
+      <section class="metric-grid" id="metrics" aria-label="Cost and observability summary">
         <div class="metric loading-block"></div>
         <div class="metric loading-block"></div>
         <div class="metric loading-block"></div>
@@ -52,30 +89,30 @@
         <article class="panel">
           <div class="panel-heading">
             <div>
-              <h2>Cost by provider</h2>
-              <p>Known application estimates, not invoices.</p>
+              <h2>Daily spend</h2>
+              <p>Measured application usage across the selected window.</p>
             </div>
           </div>
-          <div id="providers" class="bars"></div>
+          <div id="daily" class="bars"></div>
         </article>
 
         <article class="panel">
           <div class="panel-heading">
             <div>
-              <h2>Coverage</h2>
-              <p>What this view can and cannot see.</p>
+              <h2>Cost by provider</h2>
+              <p>Known estimates, not invoices. Select a provider to drill in.</p>
             </div>
           </div>
-          <div id="coverage-list" class="coverage-list"></div>
+          <div id="providers" class="bars"></div>
         </article>
       </section>
 
       <section class="panel-grid">
-        <article class="panel table-panel">
+        <article class="panel">
           <div class="panel-heading">
             <div>
               <h2>By task / iteration</h2>
-              <p>Where the model work accumulates.</p>
+              <p>Where the model and external API work accumulates.</p>
             </div>
           </div>
           <div class="table-wrap">
@@ -93,7 +130,7 @@
           </div>
         </article>
 
-        <article class="panel table-panel">
+        <article class="panel">
           <div class="panel-heading">
             <div>
               <h2>By tool</h2>
@@ -119,18 +156,20 @@
       <section class="panel table-panel">
         <div class="panel-heading">
           <div>
-            <h2>By user</h2>
-            <p>Application usage grouped by authenticated user ID.</p>
+            <h2>Users</h2>
+            <p>Actual application identities grouped with spend, reliability, and latency.</p>
           </div>
+          <span class="panel-note">Contact details appear only inside this authenticated view.</span>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>User</th>
-                <th>Events</th>
-                <th>Calls</th>
-                <th>Tokens</th>
+                <th>Runs</th>
+                <th>Success</th>
+                <th>Latency</th>
+                <th>Retries</th>
                 <th>Cost</th>
               </tr>
             </thead>
@@ -142,20 +181,22 @@
       <section class="panel table-panel">
         <div class="panel-heading">
           <div>
-            <h2>Highest-cost runs</h2>
-            <p>Trace a run without exposing prompts or model output.</p>
+            <h2>Runs</h2>
+            <p>Open a trace for timing, tools, provider request IDs, retries, and redaction state.</p>
           </div>
-          <span class="panel-note">IDs are intentionally shown for operator tracing.</span>
+          <span class="panel-note">Prompts, outputs, and hidden reasoning stay withheld.</span>
         </div>
         <div class="table-wrap">
           <table>
             <thead>
               <tr>
                 <th>Run</th>
-                <th>Task</th>
-                <th>Events</th>
-                <th>Tokens</th>
+                <th>User</th>
+                <th>Task / status</th>
+                <th>Steps</th>
+                <th>Latency</th>
                 <th>Cost</th>
+                <th><span class="sr-only">Trace</span></th>
               </tr>
             </thead>
             <tbody id="runs"></tbody>
@@ -175,8 +216,8 @@
             <thead>
               <tr>
                 <th>When</th>
-                <th>Provider</th>
-                <th>Product</th>
+                <th>User</th>
+                <th>Provider / product</th>
                 <th>Task</th>
                 <th>Cost</th>
                 <th>Status</th>
@@ -188,9 +229,28 @@
       </section>
 
       <footer>
-        Estimates are derived from durable application telemetry. Reconcile them with OpenAI, Google
+        Estimates come from durable application telemetry. Reconcile them with OpenAI, Google
         Cloud Billing, and hosting invoices before using them for accounting or margins.
       </footer>
     </main>
+
+    <dialog id="trace-dialog" aria-labelledby="trace-title">
+      <div class="dialog-heading">
+        <div>
+          <p class="eyebrow">RUN TRACE</p>
+          <h2 id="trace-title">Loading trace…</h2>
+        </div>
+        <button class="button button-quiet" id="close-trace" type="button">Close</button>
+      </div>
+      <div id="trace-summary" class="trace-summary"></div>
+      <div class="trace-heading">
+        <div>
+          <h3>Timeline</h3>
+          <p>Operational metadata only; raw inputs and outputs are withheld.</p>
+        </div>
+      </div>
+      <div id="trace-timeline" class="trace-timeline"></div>
+      <p id="trace-privacy" class="notice"></p>
+    </dialog>
   </body>
 </html>

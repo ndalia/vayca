@@ -8,6 +8,10 @@ def allowed(method: str, path: str) -> bool:
         return method in {"GET", "POST"}
     if method == "GET" and re.fullmatch(r"/v1/shares/[A-Za-z0-9_-]+", path):
         return True
+    if method == "GET" and re.fullmatch(
+        r"/v1/admin/runs/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path
+    ):
+        return True
     if method == "GET":
         return path in {
             "/",

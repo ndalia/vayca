@@ -69,3 +69,62 @@ def test_cost_report_keeps_provider_estimates_separate_and_surfaces_unknown_pric
     assert report["by_task"][0]["label"] == "recommendation"
     assert report["runs"][0]["label"] == "run-1"
     assert report["runs"][0]["task"] == "recommendation"
+    assert report["daily"][0] == {
+        "date": "2026-09-09",
+        "cost_usd": "0.04320000",
+        "events": 3,
+        "calls": 4,
+        "input_tokens": 1000,
+        "output_tokens": 200,
+    }
+    assert report["observability"] == {
+        "events": 3,
+        "successful_events": 3,
+        "failed_events": 0,
+        "pending_events": 0,
+        "success_rate_pct": 100.0,
+        "avg_latency_ms": None,
+        "total_latency_ms": 0,
+        "retries": 0,
+        "escalations": 0,
+    }
+
+
+def test_observability_counts_failures_latency_retries_and_escalations():
+    report = aggregate_cost_events(
+        [
+            {
+                "source": "model_call",
+                "amount_usd": "0.01",
+                "calls": 1,
+                "status": "success",
+                "latency_ms": 40,
+                "retry_count": 1,
+                "escalations": 1,
+                "occurred_at": "2026-09-09T12:00:00+00:00",
+            },
+            {
+                "source": "model_call",
+                "amount_usd": "0.02",
+                "calls": 1,
+                "status": "failed",
+                "latency_ms": 80,
+                "retry_count": 2,
+                "escalations": 0,
+                "occurred_at": "2026-09-09T12:01:00+00:00",
+            },
+        ],
+        days=1,
+    )
+
+    assert report["observability"] == {
+        "events": 2,
+        "successful_events": 1,
+        "failed_events": 1,
+        "pending_events": 0,
+        "success_rate_pct": 50.0,
+        "avg_latency_ms": 60,
+        "total_latency_ms": 120,
+        "retries": 3,
+        "escalations": 1,
+    }
