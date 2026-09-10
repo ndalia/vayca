@@ -90,6 +90,18 @@ def test_existing_maps_provider_can_supply_incremental_route_facts():
     assert estimate.place_id == "cafe"
 
 
+def test_maps_adapter_preserves_mode_and_marks_fixture_time_unverified():
+    import asyncio
+
+    async def run():
+        return await MapsRoutingAdapter(FixtureMaps()).route("start", "end", travel_mode="driving")
+
+    estimate = asyncio.run(run())
+    assert estimate.travel_mode == "driving"
+    assert estimate.source == "fixture-maps"
+    assert estimate.verified is False
+
+
 def test_engine_uses_route_provider_metadata_for_ranked_candidate():
     import asyncio
 

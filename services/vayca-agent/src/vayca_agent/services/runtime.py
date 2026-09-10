@@ -1010,6 +1010,16 @@ def create_runtime(
         )
         if getattr(settings, "google_routes_enabled", False):
             coordinator.routing_provider = GoogleRoutesProvider(places_key.get_secret_value())
+    if (
+        getattr(settings, "google_routes_enabled", False)
+        and getattr(coordinator.routing_provider, "verified", False) is not True
+    ):
+        places_key = getattr(settings, "google_places_api_key", None)
+        if not places_key:
+            raise ValueError("GOOGLE_PLACES_API_KEY is required for Google Routes")
+        from vayca_agent.recommendation import GoogleRoutesProvider
+
+        coordinator.routing_provider = GoogleRoutesProvider(places_key.get_secret_value())
     model = None
     if getattr(settings, "openai_api_key", None):
         from openai import AsyncOpenAI

@@ -33,6 +33,113 @@ class CorpusSchemaError(CorpusError, ValueError):
     """Raised when a release does not expose the fields needed for a query."""
 
 
+class CorpusManifestError(CorpusError, ValueError):
+    """Raised when a configured release manifest is incomplete or invalid."""
+
+
+@dataclass(frozen=True, slots=True)
+class CorpusLicense:
+    """Operator attestation that a cold release may be used by VAYCA."""
+
+    name: str
+    url: str
+    attribution: str
+    metadata: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, Any] | None) -> CorpusLicense:
+        if not isinstance(value, Mapping):
+            raise CorpusManifestError("corpus manifest requires license metadata")
+        name = _required_text(value, ("name", "id", "license_id"), "license name")
+        url = _required_text(
+            value, ("url", "license_url", "terms_url", "source_url"), "license URL"
+        )
+        if not re.match(r"^https?://[^\s]+$", url):
+            raise CorpusManifestError("corpus license URL must use HTTP or HTTPS")
+        attribution = _required_text(
+            value, ("attribution", "required_attribution"), "license attribution"
+        )
+        return cls(name=name, url=url, attribution=attribution, metadata=dict(value))
+
+
+@dataclass(frozen=True, slots=True)
+class CorpusManifest:
+    """Validated, server-controlled configuration for one cold release."""
+
+    release_path: str | tuple[str, ...]
+    release_id: str
+    provider: str
+    delta_paths: tuple[str, ...]
+    license: CorpusLicense
+
+    @classmethod
+    def from_mapping(cls, value: Mapping[str, Any]) -> CorpusManifest:
+        if not isinstance(value, Mapping):
+            raise CorpusManifestError("corpus manifest must be a JSON object")
+        release_path_value = value.get("release_path")
+        release_path: str | tuple[str, ...]
+        if isinstance(release_path_value, (str, Path)):
+            release_path = str(release_path_value).strip()
+            if not release_path:
+                raise CorpusManifestError("corpus manifest release_path is required")
+        elif isinstance(release_path_value, Sequence) and not isinstance(
+            release_path_value, (bytes, bytearray)
+        ):
+            paths = tuple(str(item).strip() for item in release_path_value if str(item).strip())
+            if not paths:
+                raise CorpusManifestError("corpus manifest release_path is required")
+            release_path = paths
+        else:
+            raise CorpusManifestError("corpus manifest release_path is required")
+        release_id = _required_text(value, ("release_id", "version"), "release_id")
+        provider = str(value.get("provider") or "foursquare").strip()
+        if not provider:
+            raise CorpusManifestError("corpus manifest provider is required")
+        delta_paths_value = value.get("delta_paths", ())
+        delta_paths: tuple[str, ...]
+        if isinstance(delta_paths_value, (str, Path)):
+            delta_paths = (str(delta_paths_value),)
+        elif isinstance(delta_paths_value, Sequence):
+            delta_paths = tuple(
+                str(item).strip() for item in delta_paths_value if str(item).strip()
+            )
+        else:
+            raise CorpusManifestError("corpus manifest delta_paths must be a list")
+        license_value = value.get("license") or value.get("license_metadata")
+        return cls(
+            release_path=release_path,
+            release_id=release_id,
+            provider=provider,
+            delta_paths=delta_paths,
+            license=CorpusLicense.from_mapping(license_value),
+        )
+
+    def corpus(self) -> FSQParquetCorpus:
+        return FSQParquetCorpus(
+            self.release_path,
+            release_id=self.release_id,
+            provider=self.provider,
+            delta_paths=self.delta_paths,
+            license_metadata=self.license.metadata,
+        )
+
+
+def load_manifest(path: str | Path) -> CorpusManifest:
+    """Read and validate a server-controlled JSON release manifest."""
+
+    try:
+        value = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise CorpusManifestError("could not read corpus manifest") from exc
+    return CorpusManifest.from_mapping(value)
+
+
+def load_corpus_manifest(path: str | Path) -> FSQParquetCorpus:
+    """Read a validated manifest and construct its licensed cold corpus."""
+
+    return load_manifest(path).corpus()
+
+
 @dataclass(frozen=True, slots=True)
 class CorpusPlace:
     """Provider row normalized to the small identity materialization contract."""
@@ -55,6 +162,7 @@ class CorpusPlace:
     active: bool = True
     external_id: str | None = None
     provider: str = "foursquare"
+    license_metadata: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
     raw: Mapping[str, Any] = field(default_factory=dict, repr=False, compare=False)
 
     def __post_init__(self) -> None:
@@ -122,14 +230,19 @@ def ingest_release(
     release_id: str | None = None,
     provider: str = "foursquare",
     delta_paths: Sequence[str | Path] = (),
+    license_metadata: Mapping[str, Any] | None = None,
 ) -> FSQParquetCorpus:
-    """Create a cold corpus reader and optionally apply delta files."""
+    """Create a licensed cold corpus reader and optionally apply delta files."""
+
+    if license_metadata is None:
+        raise CorpusManifestError("corpus ingestion requires license metadata")
 
     return FSQParquetCorpus(
         release_path,
         release_id=release_id,
         provider=provider,
         delta_paths=delta_paths,
+        license_metadata=license_metadata,
     )
 
 
@@ -149,9 +262,15 @@ class FSQParquetCorpus:
         release_id: str | None = None,
         provider: str = "foursquare",
         delta_paths: Sequence[str | Path] = (),
+        license_metadata: Mapping[str, Any] | None = None,
     ) -> None:
         self.release_id = release_id
         self.provider = provider.strip() or "foursquare"
+        self._license_metadata = (
+            dict(CorpusLicense.from_mapping(license_metadata).metadata)
+            if license_metadata is not None
+            else {}
+        )
         self._release_paths = _paths(release_path)
         if not self._release_paths:
             raise ValueError("at least one FSQ Parquet release path is required")
@@ -165,11 +284,22 @@ class FSQParquetCorpus:
     def release_paths(self) -> tuple[str, ...]:
         return self._release_paths
 
+    @property
+    def license_metadata(self) -> Mapping[str, Any]:
+        """Return the validated operator license attestation."""
+
+        return dict(self._license_metadata)
+
+    @property
+    def license_verified(self) -> bool:
+        return bool(self._license_metadata)
+
     def ingest_release(
         self,
         release_path: str | Path | Sequence[str | Path],
         *,
         release_id: str | None = None,
+        license_metadata: Mapping[str, Any] | None = None,
     ) -> FSQParquetCorpus:
         """Switch the current release, preserving deltas as history."""
 
@@ -184,6 +314,8 @@ class FSQParquetCorpus:
         self._latest_delta.clear()
         if release_id is not None:
             self.release_id = release_id
+        if license_metadata is not None:
+            self._license_metadata = dict(CorpusLicense.from_mapping(license_metadata).metadata)
         return self
 
     def apply_delta(
@@ -199,7 +331,9 @@ class FSQParquetCorpus:
         else:
             records = list(changes)
         for record in records:
-            delta = _parse_delta(record, release_id=self.release_id)
+            delta = _parse_delta(
+                record, release_id=self.release_id, license_metadata=self._license_metadata
+            )
             self._delta_sequence.append(delta)
             self._history_sequence.append(delta)
             self._latest_delta[_delta_key(delta.provider, delta.fsq_place_id)] = delta
@@ -245,7 +379,10 @@ class FSQParquetCorpus:
         for path in self._release_paths:
             for row in self._read_rows(path, fsq_id=identifier):
                 place = _place_from_mapping(
-                    row, release_id=self.release_id, provider=expected_provider
+                    row,
+                    release_id=self.release_id,
+                    provider=expected_provider,
+                    license_metadata=self._license_metadata,
                 )
                 rows[_place_key(place)] = place
         self._apply_deltas(rows)
@@ -275,7 +412,12 @@ class FSQParquetCorpus:
         bbox = (min_latitude, min_longitude, max_latitude, max_longitude)
         for path in self._release_paths:
             for row in self._read_rows(path, bbox=bbox):
-                place = _place_from_mapping(row, release_id=self.release_id, provider=self.provider)
+                place = _place_from_mapping(
+                    row,
+                    release_id=self.release_id,
+                    provider=self.provider,
+                    license_metadata=self._license_metadata,
+                )
                 rows[_place_key(place)] = place
         self._apply_deltas(rows)
         result = [
@@ -482,6 +624,7 @@ def _place_from_mapping(
     release_id: str | None = None,
     provider: str = "foursquare",
     allow_missing_id: bool = False,
+    license_metadata: Mapping[str, Any] | None = None,
 ) -> CorpusPlace:
     identifier = _string(_pick(row, _ID_COLUMNS))
     if not identifier and not allow_missing_id:
@@ -512,6 +655,7 @@ def _place_from_mapping(
         active=active,
         external_id=identifier,
         provider=row_provider,
+        license_metadata=dict(license_metadata or {}),
         raw=dict(row),
     )
 
@@ -524,7 +668,12 @@ def _pick(row: Mapping[str, Any], choices: Sequence[str]) -> Any:
     return None
 
 
-def _parse_delta(row: Mapping[str, Any], *, release_id: str | None) -> CorpusDelta:
+def _parse_delta(
+    row: Mapping[str, Any],
+    *,
+    release_id: str | None,
+    license_metadata: Mapping[str, Any] | None = None,
+) -> CorpusDelta:
     action = (_string(row.get("action") or row.get("operation") or "update") or "update").casefold()
     nested = row.get("place")
     payload: Mapping[str, Any]
@@ -558,6 +707,7 @@ def _parse_delta(row: Mapping[str, Any], *, release_id: str | None) -> CorpusDel
             release_id=release_id,
             provider=_string(row.get("provider") or row.get("source")) or "foursquare",
             allow_missing_id=True,
+            license_metadata=license_metadata,
         )
     observed = row.get("observed_at") or row.get("timestamp") or row.get("updated_at")
     return CorpusDelta(
@@ -611,6 +761,7 @@ def _merge_places(current: CorpusPlace | None, patch: CorpusPlace) -> CorpusPlac
         raw,
         release_id=patch.release_id or current.release_id,
         provider=patch.provider or current.provider,
+        license_metadata=patch.license_metadata or current.license_metadata,
         allow_missing_id=True,
     )
 
@@ -732,6 +883,14 @@ def _string(value: Any) -> str | None:
     return text_value or None
 
 
+def _required_text(value: Mapping[str, Any], keys: Sequence[str], label: str) -> str:
+    for key in keys:
+        item = value.get(key)
+        if item is not None and str(item).strip():
+            return str(item).strip()
+    raise CorpusManifestError(f"corpus manifest {label} is required")
+
+
 def _float(value: Any) -> float | None:
     if value is None:
         return None
@@ -752,12 +911,17 @@ def _datetime(value: Any) -> datetime:
 
 
 __all__ = [
+    "CorpusLicense",
+    "CorpusManifest",
     "CorpusDelta",
     "CorpusError",
+    "CorpusManifestError",
     "CorpusPlace",
     "CorpusSchemaError",
     "FSQCorpus",
     "FSQParquetCorpus",
     "PlaceCorpus",
     "ingest_release",
+    "load_corpus_manifest",
+    "load_manifest",
 ]

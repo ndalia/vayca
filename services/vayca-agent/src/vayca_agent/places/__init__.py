@@ -2,12 +2,17 @@
 
 from .corpus import (
     CorpusDelta,
+    CorpusLicense,
+    CorpusManifest,
+    CorpusManifestError,
     CorpusPlace,
     CorpusSchemaError,
     FSQCorpus,
     FSQParquetCorpus,
     PlaceCorpus,
     ingest_release,
+    load_corpus_manifest,
+    load_manifest,
 )
 from .store import (
     AmbiguousPlaceMatch,
@@ -15,10 +20,14 @@ from .store import (
     PlaceStore,
     PlaceStoreError,
     PostGISRequiredError,
+    ProviderBudgetExceeded,
 )
 
 __all__ = [
     "AmbiguousPlaceMatch",
+    "CorpusLicense",
+    "CorpusManifest",
+    "CorpusManifestError",
     "CorpusDelta",
     "CorpusPlace",
     "CorpusSchemaError",
@@ -29,5 +38,8 @@ __all__ = [
     "PlaceStore",
     "PlaceStoreError",
     "PostGISRequiredError",
+    "ProviderBudgetExceeded",
     "ingest_release",
+    "load_corpus_manifest",
+    "load_manifest",
 ]

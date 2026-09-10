@@ -382,6 +382,8 @@ async def test_google_routes_provider_normalizes_duration_and_distance():
     assert json.loads(requests[0].content)["travelMode"] == "DRIVE"
     assert route.duration_minutes == 1.5
     assert route.distance_km == 1.5
+    assert route.source == "google_routes"
+    assert route.verified is True
 
 
 @pytest.mark.asyncio

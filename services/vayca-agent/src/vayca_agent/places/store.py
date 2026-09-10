@@ -7,17 +7,20 @@ import re
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select, text
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from vayca_agent.db.models import (
     PlaceExternalIdentity,
     PlaceFactRecord,
+    PlaceProviderBudgetRecord,
     PlaceRecord,
     User,
 )
@@ -47,6 +50,28 @@ class PlaceStoreError(RuntimeError):
 
 class PostGISRequiredError(PlaceStoreError):
     """Raised when a hot spatial query cannot use PostGIS."""
+
+
+class ProviderBudgetExceeded(PlaceStoreError):
+    """Raised when a provider reservation would exceed its daily user quota."""
+
+    def __init__(
+        self,
+        provider: str,
+        usage_date: date,
+        *,
+        requested_calls: int,
+        requested_cost: Decimal,
+        max_calls: int,
+        max_cost: Decimal,
+    ) -> None:
+        self.provider = provider
+        self.usage_date = usage_date
+        self.requested_calls = requested_calls
+        self.requested_cost = requested_cost
+        self.max_calls = max_calls
+        self.max_cost = max_cost
+        super().__init__(f"daily provider budget exhausted for {provider}")
 
 
 class AmbiguousPlaceMatch(PlaceStoreError):
@@ -164,6 +189,82 @@ class PlaceStore:
                     )
                 )
             return None
+
+    async def reserve_provider_budget(
+        self,
+        tenant_id: UUID,
+        user_id: UUID,
+        *,
+        provider: str,
+        usage_date: date,
+        calls: int,
+        cost_usd: Decimal | float,
+        max_calls: int,
+        max_cost_usd: Decimal | float,
+    ) -> PlaceProviderBudgetRecord | None:
+        """Atomically reserve a user's provider calls and cost for one date."""
+
+        provider = provider.strip().casefold()
+        if not provider:
+            raise ValueError("provider is required")
+        if calls < 0 or max_calls < 0:
+            raise ValueError("provider call budgets must be non-negative")
+        cost = Decimal(str(cost_usd))
+        max_cost = Decimal(str(max_cost_usd))
+        if not cost.is_finite() or not max_cost.is_finite() or cost < 0 or max_cost < 0:
+            raise ValueError("provider cost budgets must be non-negative")
+        if calls == 0 and cost != 0:
+            raise ValueError("provider cost cannot be reserved without provider calls")
+        if calls == 0 and cost == 0:
+            return None
+        if calls > max_calls or cost > max_cost:
+            raise ProviderBudgetExceeded(
+                provider,
+                usage_date,
+                requested_calls=calls,
+                requested_cost=cost,
+                max_calls=max_calls,
+                max_cost=max_cost,
+            )
+        async with self._scope() as uow:
+            user = await uow.session.scalar(
+                select(User.id).where(User.tenant_id == tenant_id, User.id == user_id)
+            )
+            if user is None:
+                raise PlaceStoreError("user is outside tenant scope")
+            table = PlaceProviderBudgetRecord
+            dialect = uow.session.get_bind().dialect.name
+            insert: Any = postgres_insert if dialect == "postgresql" else sqlite_insert
+            statement = insert(table).values(
+                tenant_id=tenant_id,
+                user_id=user_id,
+                usage_date=usage_date,
+                provider=provider,
+                reserved_calls=calls,
+                reserved_cost_usd=cost,
+            )
+            statement = statement.on_conflict_do_update(
+                index_elements=["tenant_id", "user_id", "usage_date", "provider"],
+                set_={
+                    "reserved_calls": table.reserved_calls + calls,
+                    "reserved_cost_usd": table.reserved_cost_usd + cost,
+                },
+                where=(
+                    (table.reserved_calls + calls <= max_calls)
+                    & (table.reserved_cost_usd + cost <= max_cost)
+                ),
+            ).returning(table)
+            row = (await uow.session.execute(statement)).scalar_one_or_none()
+            if row is None:
+                raise ProviderBudgetExceeded(
+                    provider,
+                    usage_date,
+                    requested_calls=calls,
+                    requested_cost=cost,
+                    max_calls=max_calls,
+                    max_cost=max_cost,
+                )
+            return row
 
     async def apply_corpus_delta(
         self,
@@ -370,8 +471,11 @@ class PlaceStore:
                     method="provider_id",
                 )
                 _refresh_canonical(canonical, place)
+                metadata = dict(identity.metadata_json or {})
+                if place.license_metadata:
+                    metadata["license"] = dict(place.license_metadata)
+                    identity.metadata_json = metadata
                 if place.active:
-                    metadata = dict(identity.metadata_json or {})
                     if str(metadata.get("status") or "").casefold() in {"removed", "deleted"}:
                         metadata.pop("status", None)
                         identity.metadata_json = metadata
@@ -403,6 +507,7 @@ class PlaceStore:
                     metadata_json={
                         "source": source,
                         "release_id": effective_release,
+                        "license": dict(place.license_metadata),
                         "matching_method": match.method,
                         "ambiguous": match.ambiguous,
                         "candidate_ids": [str(item) for item in match.candidate_ids],
@@ -429,6 +534,7 @@ class PlaceStore:
                     provenance_json={
                         "source": source,
                         "release_id": effective_release,
+                        "license": dict(place.license_metadata),
                         "matching_method": match.method,
                     },
                     provider_policy_json={"retain_identifier": True, "retain_raw_value": False},

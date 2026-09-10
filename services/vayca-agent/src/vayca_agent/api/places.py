@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
-from typing import Protocol, cast
+import math
+from collections.abc import Mapping
+from typing import Any, Protocol, cast
+from urllib.parse import urlencode
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
+from sqlalchemy import select
 
 from vayca_agent.api.dependencies import AppContainer, ApplicationCoordinator, get_container
 from vayca_agent.api.itinerary import HEADERS, access
+from vayca_agent.db.models import DomainEvent
 from vayca_agent.db.repositories import Repository, TenantScopeError
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.places.request import DayRequest, ReplanRequest
@@ -38,6 +43,77 @@ type PlacesAuth = tuple[_PlacesCoordinator, PlacesScope, str]
 async def _authorized_scope(repository: Repository, token: str) -> PlacesScope:
     tenant_id, user_id, trip_id = cast(PlacesScope, await grant_scope(repository, token))
     return tenant_id, user_id, trip_id
+
+
+def _map_coordinate(metadata: Mapping[str, Any]) -> str | None:
+    latitude = metadata.get("latitude")
+    longitude = metadata.get("longitude")
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        return None
+    try:
+        latitude = float(latitude)
+        longitude = float(longitude)
+    except (TypeError, ValueError):
+        return None
+    if (
+        not math.isfinite(latitude)
+        or not math.isfinite(longitude)
+        or not -90 <= latitude <= 90
+        or not -180 <= longitude <= 180
+    ):
+        return None
+    return f"{latitude:.6f},{longitude:.6f}"
+
+
+def _with_map_links(result: Mapping[str, Any]) -> dict[str, Any]:
+    """Add provider-neutral Google Maps links without exposing a provider key."""
+
+    itinerary = result.get("itinerary")
+    if not isinstance(itinerary, Mapping):
+        return dict(result)
+    visits = itinerary.get("visits")
+    if not isinstance(visits, list):
+        return dict(result)
+    mapped: list[Any] = []
+    previous: str | None = None
+    for visit in visits:
+        if not isinstance(visit, Mapping):
+            mapped.append(visit)
+            continue
+        item = dict(visit)
+        metadata = item.get("metadata")
+        coordinate = _map_coordinate(metadata) if isinstance(metadata, Mapping) else None
+        if coordinate:
+            item["map_url"] = "https://www.google.com/maps/search/?" + urlencode(
+                {"api": "1", "query": coordinate}
+            )
+            if previous:
+                item["directions_url"] = "https://www.google.com/maps/dir/?" + urlencode(
+                    {
+                        "api": "1",
+                        "origin": previous,
+                        "destination": coordinate,
+                    }
+                )
+            previous = coordinate
+        mapped.append(item)
+    return {**result, "itinerary": {**itinerary, "visits": mapped}}
+
+
+def _saved_plan_view(row: DomainEvent) -> dict[str, Any]:
+    payload = row.payload if isinstance(row.payload, Mapping) else {}
+    result = payload.get("result")
+    if isinstance(result, Mapping):
+        return _with_map_links(result)
+    # Generated plan snapshots intentionally omit provider-restricted hours.  Keep
+    # retrieval useful while returning only the durable draft fields.
+    return _with_map_links(
+        {
+            "plan_id": str(row.id),
+            "itinerary": {"visits": list(payload.get("visits") or [])},
+            "telemetry": dict(payload.get("telemetry") or {}),
+        }
+    )
 
 
 @router.post("/interactions")
@@ -106,10 +182,7 @@ async def day(
     auth: PlacesAuth = Depends(access),
     active: AppContainer = Depends(get_container),
 ) -> JSONResponse:
-    import json
-    from pathlib import Path
-
-    from vayca_agent.places.corpus import FSQParquetCorpus
+    from vayca_agent.places.corpus import load_corpus_manifest
     from vayca_agent.places.engine import generate_day
     from vayca_agent.places.enrichment import GoogleFieldProvider
     from vayca_agent.places.store import PlaceStoreError
@@ -122,8 +195,7 @@ async def day(
     try:
         if settings.places_corpus_manifest:
             try:
-                manifest = json.loads(Path(settings.places_corpus_manifest).read_text())
-                corpus = FSQParquetCorpus(**manifest)
+                corpus = load_corpus_manifest(settings.places_corpus_manifest)
             except (OSError, RuntimeError, TypeError, ValueError):
                 # The release is an optional cold source.  Preserve the hot
                 # canonical path and expose a stable warning without leaking
@@ -147,6 +219,9 @@ async def day(
                 finalist_limit=settings.places_finalist_limit,
                 max_external_calls=settings.places_max_external_calls,
                 max_external_cost=settings.places_max_external_cost,
+                daily_provider_calls=settings.places_daily_provider_calls,
+                daily_provider_cost=settings.places_daily_provider_cost,
+                routing_provider=getattr(coordinator, "routing_provider", None),
             )
             if corpus_warning:
                 telemetry = dict(result.get("telemetry") or {})
@@ -155,7 +230,7 @@ async def day(
                     warnings.append(corpus_warning)
                 telemetry["warnings"] = warnings
                 result = {**result, "telemetry": telemetry}
-            return JSONResponse(result, headers=HEADERS)
+            return JSONResponse(_with_map_links(result), headers=HEADERS)
     except TenantScopeError as exc:
         raise HTTPException(404, "Trip unavailable", headers=HEADERS) from exc
     except PlaceStoreError as exc:
@@ -175,9 +250,41 @@ async def replan_places(data: ReplanRequest, auth: PlacesAuth = Depends(access))
     try:
         async with coordinator._unit_of_work() as uow:
             tenant_id, user_id, trip_id = await _authorized_scope(uow.repository, token)
-            result = await replan_day(uow.repository, tenant_id, user_id, trip_id, data)
-            return JSONResponse(result, headers=HEADERS)
+            result = await replan_day(
+                uow.repository,
+                tenant_id,
+                user_id,
+                trip_id,
+                data,
+                routing_provider=getattr(coordinator, "routing_provider", None),
+            )
+            return JSONResponse(_with_map_links(result), headers=HEADERS)
     except TenantScopeError as exc:
         raise HTTPException(404, "Plan unavailable", headers=HEADERS) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc), headers=HEADERS) from exc
+
+
+@router.get("/plans/{plan_id}")
+async def get_places_plan(plan_id: UUID, auth: PlacesAuth = Depends(access)) -> JSONResponse:
+    """Read one generated or replanned draft under the grant's owner and trip."""
+
+    coordinator, _, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            tenant_id, user_id, trip_id = await _authorized_scope(uow.repository, token)
+            saved = await uow.repository.session.scalar(
+                select(DomainEvent).where(
+                    DomainEvent.id == plan_id,
+                    DomainEvent.tenant_id == tenant_id,
+                    DomainEvent.actor_user_id == user_id,
+                    DomainEvent.aggregate_type == "trip",
+                    DomainEvent.aggregate_id == trip_id,
+                    DomainEvent.event_type.in_(["places.plan_generated", "places.plan_replanned"]),
+                )
+            )
+            if saved is None:
+                raise TenantScopeError("plan unavailable")
+            return JSONResponse(_saved_plan_view(saved), headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Plan unavailable", headers=HEADERS) from exc

@@ -2,7 +2,8 @@
 
 Read [the audit and implementation plan](implementation.md) first. This is a backend
 foundation in the existing Python travel agent. It adds no new mobile/web interface
-and does not automatically approve itinerary edits.
+and does not automatically approve itinerary edits. The existing WhatsApp conversation
+remains the user-facing entry point for this authority.
 
 ## Data ownership and storage
 
@@ -107,12 +108,17 @@ The service settings accept:
 | `PLACES_GOOGLE_ENRICHMENT_ENABLED` | false   | Explicitly opt into finalist Google calls      |
 | `PLACES_MAX_EXTERNAL_CALLS`        | 2       | Maximum calls for one operation                |
 | `PLACES_MAX_EXTERNAL_COST`         | 0.05    | Maximum estimated provider spend per operation |
+| `PLACES_DAILY_PROVIDER_CALLS`      | 20      | Maximum reserved calls per user/day/provider   |
+| `PLACES_DAILY_PROVIDER_COST`       | 1.0     | Maximum reserved USD per user/day/provider     |
 | `PLACES_CANDIDATE_LIMIT`           | 100     | Bounded local retrieval                        |
 | `PLACES_FINALIST_LIMIT`            | 8       | Maximum candidates reaching enrichment         |
+| `GOOGLE_ROUTES_ENABLED`            | false   | Opt into verified Google road/transit times    |
 
-Per-operation spend limits are not account billing caps. A production rollout with
-paid enrichment should add persistent per-user/day reservation of provider budgets,
-contract-specific cost calibration, rate limiting and monitoring before wider traffic.
+The service atomically reserves the estimated finalist calls and cost in
+`place_provider_budgets` before contacting a provider. Reservations are scoped by
+tenant, authenticated user, local calendar date and provider; exhausted quotas fall
+back to local evidence and never make a paid call. These limits are reservations, not
+provider invoices, so calibrate them against the applicable contract and monitor use.
 
 ## API ownership
 
@@ -147,9 +153,13 @@ tests must not require live Google or a full global dataset.
 The corpus manifest is server-controlled JSON, for example
 [`places-corpus.example.json`](../../services/vayca-agent/places-corpus.example.json).
 Point `release_path` at a licensed Parquet file/glob or supported object-storage path,
-set its release identifier, and list delta files in chronological order. The HTTP
+set its release identifier, list delta files in chronological order, and include a
+`license` object with non-empty `name`, HTTP(S) `url`, and `attribution`. Manifests without
+that attestation are rejected and the request stays on hot canonical places. The HTTP
 caller cannot choose a filesystem path or provider URL. Keep the manifest and source
-files outside the repository when they contain local or licensed data.
+files outside the repository when they contain local or licensed data. The corpus
+inspection CLI accepts the same manifest or requires explicit license flags for a
+direct release path.
 
 ## Day planning and replan operations
 
@@ -161,7 +171,8 @@ files outside the repository when they contain local or licensed data.
 - `POST /itinerary/api/places/day`: generate a validated draft from local knowledge.
   Required inputs are `day`, timezone-aware `start_at`/`end_at`, IANA `timezone`,
   `latitude`, `longitude`, and `budget` (currency plus hard/soft limit). Optional inputs
-  include radius, category labels, maximum stops/travel, safety buffer and dietary needs.
+  include `travel_mode` (`walking`, `driving` or `transit`), radius, category labels,
+  maximum stops/travel, safety buffer and dietary needs.
 - `POST /itinerary/api/places/replan`: supply the returned `plan_id`, `now`,
   `unexpected_spend`, `tired` and an `idempotency_key`. The service reloads the owned
   plan and current permissible facts. Spending deltas accumulate across successive
@@ -178,10 +189,13 @@ They are an initial inspectable policy, not a learned model. Adjust through revi
 configuration changes and evaluate against the preserved outcomes. Provider cost
 reservation is a configurable estimate, not a quoted Google price.
 
-Travel time is a PostGIS-distance-based walking estimate with a conservative multiplier.
-It does not establish road connectivity, transit timetables, traffic or accessibility.
-Use a route/time provider before treating it as verified navigation. The planner is
-restricted to a local bounded candidate set and surfaces constraint violations.
+The planner uses a configured route provider for road/transit times only when that
+provider marks its result verified. With Google Routes disabled or unavailable, it uses
+the deterministic PostGIS-distance fallback and records `travel_time_source` as
+`postgis_distance` and `travel_time_verified` as `false` in the plan telemetry and visit
+metadata. The fallback does not establish road connectivity, transit timetables, traffic
+or accessibility. Google Routes remains disabled by default; enabling it requires the
+existing Places key and current Google contract/attribution review.
 
 Similar-taste signals are currently read from explicit `SIMILAR_TASTE` graph edges,
 and only friend-authorized shared outcomes are consumed. The system does not infer
@@ -205,14 +219,15 @@ UV_PROJECT_ENVIRONMENT=.venv-ci uv run --frozen pytest tests/places -q
 
 # Inspect a configured local/open FSQ release without materializing the world:
 UV_PROJECT_ENVIRONMENT=.venv-ci uv run --frozen python scripts/places_corpus.py \
-  --release '/data/fsq/places/*.parquet' --release-id YOUR_RELEASE \
+  --manifest /etc/vayca/places/manifest.json \
   radius --latitude 37.77 --longitude -122.42 --radius-meters 3000 --limit 20
 ```
 
 Apply schema changes with the repository's existing Alembic migration workflow after
 reviewing the target environment. `0019_places_corpus` creates `place_facts`, enables
-PostGIS and creates geometry/geography indexes. Downgrade refuses to discard facts.
-The existing canonical-place, external-identity and recommendation tables are reused.
+PostGIS and creates geometry/geography indexes. `0020_places_provider_budgets` adds
+durable provider reservations and refuses to discard them during downgrade. The
+existing canonical-place, external-identity and recommendation tables are reused.
 
 ## Observability and next rollout gates
 
@@ -224,10 +239,10 @@ visited, liked/disliked and replan removals, with actor/trip/sequence context. T
 records support later contextual funnel metrics without replacing the source events.
 
 Next rollout steps: import a licensed destination slice, calibrate local monetary and
-hours priors, verify real route times, connect the mobile/WhatsApp caller, review Google
-contract/attribution if enabled, and add persistent per-user/day provider spend limits.
-No production deployment, full global import, paid API verification or mobile UI change
-is implied by the local test results.
+hours priors, verify real route times, and review Google contract/attribution if enabled.
+The grant-protected routes are available to the existing WhatsApp authority; native
+mobile calling is intentionally deferred. No production deployment, full global import,
+or paid API verification is implied by the local test results.
 
 ## Extending the foundation
 

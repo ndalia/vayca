@@ -35,3 +35,13 @@ def test_google_api_key_alias_configures_places():
     settings = Settings(GOOGLE_API_KEY="google-key")
 
     assert settings.google_places_api_key.get_secret_value() == "google-key"
+
+
+def test_places_daily_provider_budget_aliases_configure_limits():
+    settings = Settings(
+        PLACES_DAILY_PROVIDER_CALLS=7,
+        PLACES_DAILY_PROVIDER_COST="0.35",
+    )
+
+    assert settings.places_daily_provider_calls == 7
+    assert settings.places_daily_provider_cost == 0.35

@@ -12,6 +12,11 @@ def allowed(method: str, path: str) -> bool:
         r"/v1/admin/runs/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path
     ):
         return True
+    if method == "GET" and re.fullmatch(
+        r"/itinerary/api/places/plans/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+        path,
+    ):
+        return True
     if method == "GET":
         return path in {
             "/",
@@ -28,7 +33,12 @@ def allowed(method: str, path: str) -> bool:
             "/v1/admin/costs",
         } or path.startswith("/assets/")
     if method == "POST":
-        return path in {"/itinerary/api/items", "/itinerary/api/recommendations"}
+        return path in {
+            "/itinerary/api/items",
+            "/itinerary/api/recommendations",
+            "/itinerary/api/places/day",
+            "/itinerary/api/places/replan",
+        }
     return method == "PUT" and bool(
         re.fullmatch(
             r"/itinerary/api/items/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path

@@ -52,6 +52,8 @@ class SearchProvider(Protocol):
 
 
 class MapsProvider(Protocol):
+    verified: bool
+
     async def route(
         self,
         origin: str,

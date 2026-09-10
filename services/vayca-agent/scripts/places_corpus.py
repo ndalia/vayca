@@ -13,14 +13,19 @@ SERVICE_ROOT = Path(__file__).resolve().parents[1]
 if str(SERVICE_ROOT / "src") not in sys.path:
     sys.path.insert(0, str(SERVICE_ROOT / "src"))
 
-from vayca_agent.places.corpus import FSQParquetCorpus  # noqa: E402
+from vayca_agent.places.corpus import FSQParquetCorpus, load_corpus_manifest  # noqa: E402
 
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--release", required=True, help="Parquet release path or glob")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--manifest", help="validated JSON release manifest")
+    source.add_argument("--release", help="Parquet release path or glob")
     parser.add_argument("--release-id", default=None)
     parser.add_argument("--provider", default="foursquare")
+    parser.add_argument("--license-name")
+    parser.add_argument("--license-url")
+    parser.add_argument("--license-attribution")
     subparsers = parser.add_subparsers(dest="command", required=True)
 
     inspect_parser = subparsers.add_parser("inspect", help="read all release rows in a bbox")
@@ -70,12 +75,26 @@ def _json_default(value: Any) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = _parser().parse_args(argv)
-    corpus = FSQParquetCorpus(
-        args.release,
-        release_id=args.release_id,
-        provider=args.provider,
-    )
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.manifest:
+        corpus = load_corpus_manifest(args.manifest)
+    else:
+        license_values = (args.license_name, args.license_url, args.license_attribution)
+        if not all(license_values):
+            parser.error(
+                "--release requires --license-name, --license-url, and --license-attribution"
+            )
+        corpus = FSQParquetCorpus(
+            args.release,
+            release_id=args.release_id,
+            provider=args.provider,
+            license_metadata={
+                "name": args.license_name,
+                "url": args.license_url,
+                "attribution": args.license_attribution,
+            },
+        )
     if args.command in {"inspect", "bbox"}:
         min_latitude, min_longitude, max_latitude, max_longitude = args.bbox
         places = corpus.query_bbox(

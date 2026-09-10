@@ -19,6 +19,8 @@ class RouteEstimate(DomainModel):
     travel_mode: str = "walking"
     duration_minutes: float = Field(ge=0)
     distance_km: float = Field(ge=0)
+    source: str = Field(default="unknown", min_length=1, max_length=120)
+    verified: bool = False
     geometry: list[tuple[float, float]] = Field(default_factory=list, max_length=5_000)
 
 
@@ -29,10 +31,13 @@ class PlaceRouteEstimate(DomainModel):
     detour_minutes: float | None = Field(default=None, ge=0)
     detour_distance_km: float | None = Field(default=None, ge=0)
     route_fit_score: float = Field(default=0.5, ge=0, le=1)
+    source: str = Field(default="unknown", min_length=1, max_length=120)
+    verified: bool = False
 
 
 class RoutingProvider(Protocol):
     name: str
+    verified: bool
 
     async def route(self, origin: str, destination: str, *, travel_mode: str) -> RouteEstimate:
         """Return a route estimate from a live or cached routing service."""
@@ -54,11 +59,17 @@ class MapsRoutingAdapter:
     def __init__(self, provider) -> None:
         self.provider = provider
         self.name = getattr(provider, "name", "maps")
+        # Provider identity alone is not proof of road/transit coverage.
+        self.verified = bool(getattr(provider, "verified", False))
 
     async def route(self, origin: str, destination: str, *, travel_mode: str) -> RouteEstimate:
-        del travel_mode
         route = await self.provider.route(origin, destination)
-        return _normalize_route(route)
+        return _normalize_route(
+            route,
+            travel_mode=travel_mode,
+            source=self.name,
+            verified=self.verified and getattr(route, "verified", True),
+        )
 
     async def route_via(
         self,
@@ -75,15 +86,26 @@ class MapsRoutingAdapter:
             place_id=place.id,
             with_place_minutes=first.duration_minutes + second.duration_minutes,
             detour_distance_km=first.distance_km + second.distance_km,
+            source=self.name,
+            verified=self.verified and first.verified and second.verified,
         )
 
 
-def _normalize_route(route: ProviderRouteEstimate) -> RouteEstimate:
+def _normalize_route(
+    route: ProviderRouteEstimate,
+    *,
+    travel_mode: str = "walking",
+    source: str | None = None,
+    verified: bool = False,
+) -> RouteEstimate:
     return RouteEstimate(
         origin=route.origin,
         destination=route.destination,
+        travel_mode=travel_mode,
         duration_minutes=route.duration_minutes,
         distance_km=route.distance_km or 0,
+        source=source or route.source,
+        verified=verified,
     )
 
 

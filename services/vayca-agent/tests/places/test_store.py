@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from decimal import Decimal
 from uuid import uuid4
 
@@ -9,11 +10,16 @@ import pytest
 from sqlalchemy import func, select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import PlaceExternalIdentity, PlaceFactRecord, PlaceRecord
+from vayca_agent.db.models import (
+    PlaceExternalIdentity,
+    PlaceFactRecord,
+    PlaceProviderBudgetRecord,
+    PlaceRecord,
+)
 from vayca_agent.db.repositories import Repository
 from vayca_agent.db.session import UnitOfWork, create_session_factory
 from vayca_agent.places.corpus import CorpusDelta, CorpusPlace
-from vayca_agent.places.store import PlaceStore, PostGISRequiredError
+from vayca_agent.places.store import PlaceStore, PostGISRequiredError, ProviderBudgetExceeded
 
 
 def _store(factory) -> PlaceStore:
@@ -204,3 +210,54 @@ async def test_spatial_queries_are_postgis_only(engine):  # noqa: F811
     assert [
         row.id for row in await store.query_bbox(tenant.id, 47.59, -122.34, 47.61, -122.32)
     ] == [near]
+
+
+@pytest.mark.asyncio
+async def test_provider_budget_is_tenant_user_date_and_provider_scoped(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    tenant, user = await _owner(factory)
+    other_tenant, other_user = await _owner(factory)
+    store = _store(factory)
+    usage_date = date(2026, 9, 10)
+
+    first = await store.reserve_provider_budget(
+        tenant.id,
+        user.id,
+        provider="google_places",
+        usage_date=usage_date,
+        calls=2,
+        cost_usd=Decimal("0.04"),
+        max_calls=3,
+        max_cost_usd=Decimal("0.05"),
+    )
+    assert first.reserved_calls == 2
+    assert first.reserved_cost_usd == Decimal("0.040000")
+    with pytest.raises(ProviderBudgetExceeded):
+        await store.reserve_provider_budget(
+            tenant.id,
+            user.id,
+            provider="google_places",
+            usage_date=usage_date,
+            calls=2,
+            cost_usd=Decimal("0.04"),
+            max_calls=3,
+            max_cost_usd=Decimal("0.05"),
+        )
+    other = await store.reserve_provider_budget(
+        other_tenant.id,
+        other_user.id,
+        provider="google_places",
+        usage_date=usage_date,
+        calls=2,
+        cost_usd=Decimal("0.04"),
+        max_calls=3,
+        max_cost_usd=Decimal("0.05"),
+    )
+    assert other.tenant_id == other_tenant.id
+    async with factory() as session:
+        rows = (
+            await session.scalars(
+                select(PlaceProviderBudgetRecord).order_by(PlaceProviderBudgetRecord.created_at)
+            )
+        ).all()
+        assert len(rows) == 2

@@ -2,7 +2,7 @@
 
 from datetime import date, timedelta
 from decimal import Decimal
-from typing import Self
+from typing import Literal, Self
 from uuid import UUID
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -20,6 +20,7 @@ class DayRequest(DomainModel):
     timezone: str = Field(min_length=1, max_length=80)
     latitude: float = Field(ge=-90, le=90, allow_inf_nan=False)
     longitude: float = Field(ge=-180, le=180, allow_inf_nan=False)
+    travel_mode: Literal["walking", "driving", "transit"] = "walking"
     radius_m: float = Field(default=3000, gt=0, le=50_000, allow_inf_nan=False)
     categories: list[str] = Field(default_factory=list, max_length=20)
     budget: BudgetPlan

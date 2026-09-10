@@ -783,10 +783,26 @@ class GooglePlacesProvider:
         )
 
 
+def _route_location(value: str) -> dict[str, object]:
+    """Use a coordinate location when the planner supplies ``lat,lon``."""
+
+    parts = value.split(",", 1)
+    if len(parts) == 2:
+        try:
+            latitude, longitude = (float(part.strip()) for part in parts)
+        except ValueError:
+            pass
+        else:
+            if -90 <= latitude <= 90 and -180 <= longitude <= 180:
+                return {"location": {"latLng": {"latitude": latitude, "longitude": longitude}}}
+    return {"address": value}
+
+
 class GoogleRoutesProvider:
     """Bounded Google Routes adapter for actual detour estimates."""
 
     name = "google_routes"
+    verified = True
     field_mask = "routes.duration,routes.distanceMeters"
 
     def __init__(
@@ -811,8 +827,8 @@ class GoogleRoutesProvider:
             "transit": "TRANSIT",
         }.get(travel_mode.casefold(), "WALK")
         payload = {
-            "origin": {"address": origin},
-            "destination": {"address": destination},
+            "origin": _route_location(origin),
+            "destination": _route_location(destination),
             "travelMode": mode,
         }
         if mode == "DRIVE":
@@ -841,6 +857,8 @@ class GoogleRoutesProvider:
             travel_mode=travel_mode,
             duration_minutes=duration / 60,
             distance_km=float(distance) / 1000,
+            source=self.name,
+            verified=self.verified,
         )
 
     async def route_via(
@@ -858,6 +876,8 @@ class GoogleRoutesProvider:
             place_id=place.id,
             with_place_minutes=first.duration_minutes + second.duration_minutes,
             detour_distance_km=first.distance_km + second.distance_km,
+            source=self.name,
+            verified=self.verified and first.verified and second.verified,
         )
 
     async def aclose(self) -> None:

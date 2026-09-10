@@ -60,9 +60,10 @@ Reviewed against official documentation during implementation:
 - [Google Places storage and attribution policy](https://developers.google.com/maps/documentation/places/web-service/policies)
 - [PostGIS ST_DWithin](https://postgis.net/docs/ST_DWithin.html)
 
-FSQ release paths must be supplied by configuration, with license and release
-provenance retained. Validate the actual release's rights and schema before importing
-it. Google permits retaining place IDs but does not grant blanket permission to cache
+FSQ release paths must be supplied by configuration, with an explicit manifest license
+attestation (`name`, HTTP(S) `url`, and `attribution`) and release provenance retained.
+The service rejects a manifest without that metadata before reading Parquet. Validate
+the actual release's rights and schema before importing it. Google permits retaining place IDs but does not grant blanket permission to cache
 all other fields. Deployment owners must review their applicable contract, EEA terms,
 public terms/privacy policy and attribution presentation before enabling Google for a
 user-facing surface. Provider estimates are configuration, not billing guarantees.

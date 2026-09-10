@@ -80,6 +80,7 @@ class FakeMapsProvider:
     """Return configured routes or a stable local estimate."""
 
     name = "fake"
+    verified = False
 
     def __init__(
         self,

@@ -2,7 +2,8 @@
 
 import asyncio
 import json
-from collections.abc import Sequence
+import math
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -26,6 +27,7 @@ from vayca_agent.db.models import (
 )
 from vayca_agent.db.repositories import Repository, TenantScopeError
 from vayca_agent.recommendation.models import FeatureValue
+from vayca_agent.recommendation.route import RouteEstimate
 from vayca_agent.services.plans import owned_trip
 
 from .constraints import CostEstimate, OpeningHours, Visit, build_day, normalize_hours, replan
@@ -41,10 +43,11 @@ from .enrichment import (
 from .facts import FactObservation, resolve_facts
 from .features import FriendSignal, SimilarTasteSignal, TasteSignal, build_features, score_features
 from .request import DayRequest, ReplanRequest
-from .store import PlaceStore
+from .store import PlaceStore, ProviderBudgetExceeded
 from .user_input import authorized_place
 
 POLICY = json.loads(Path(__file__).with_name("policy.json").read_text())
+_MAX_ROUTE_PROVIDER_CALLS = 100
 
 
 async def _social_users(
@@ -301,8 +304,14 @@ async def _rank(
 
 
 async def _travel(
-    repo: Repository, tenant_id: UUID, ids: list[str], request: DayRequest
-) -> dict[tuple[str, str], int]:
+    repo: Repository,
+    tenant_id: UUID,
+    ids: list[str],
+    request: DayRequest,
+    *,
+    routing_provider=None,
+    telemetry: dict[str, Any] | None = None,
+) -> dict[tuple[str, str], RouteEstimate]:
     # ponytail: O(n²) finalist matrix; use sparse route edges if finalist limits grow.
     point = "ST_SetSRID(ST_MakePoint({a}.longitude::float8,{a}.latitude::float8),4326)::geography"
     origin = "ST_SetSRID(ST_MakePoint(:lon,:lat),4326)::geography"
@@ -315,32 +324,150 @@ async def _travel(
         "lat": request.latitude,
         "lon": request.longitude,
     }
-    matrix = {
-        (str(a), str(b)): int(
-            float(meters)
-            * POLICY["walking_distance_multiplier"]
-            / POLICY["walking_meters_per_minute"]
-            + 0.999
+    matrix = {}
+    for a, b, meters in (await repo.session.execute(text(sql), parameters)).all():
+        matrix[(str(a), str(b))] = _distance_route(
+            str(a),
+            str(b),
+            float(meters),
+            travel_mode=request.travel_mode,
         )
-        for a, b, meters in (await repo.session.execute(text(sql), parameters)).all()
-    }
     starts = (
         await repo.session.execute(
             text(
-                f"SELECT a.id, ST_Distance({point.format(a='a')},{origin}) "
+                f"SELECT a.id, a.latitude, a.longitude, "
+                f"ST_Distance({point.format(a='a')},{origin}) "
                 "FROM places a WHERE a.tenant_id=:tenant AND a.id=ANY(:ids)"
             ),
             parameters,
         )
     ).all()
-    for place, meters in starts:
-        matrix[("origin", str(place))] = int(
-            float(meters)
-            * POLICY["walking_distance_multiplier"]
-            / POLICY["walking_meters_per_minute"]
-            + 0.999
+    locations = {"origin": _coordinate_label(request.latitude, request.longitude)}
+    for place, latitude, longitude, meters in starts:
+        place_id = str(place)
+        locations[place_id] = _coordinate_label(float(latitude), float(longitude))
+        matrix[("origin", place_id)] = _distance_route(
+            "origin",
+            place_id,
+            float(meters),
+            travel_mode=request.travel_mode,
+        )
+
+    provider_calls = 0
+    provider_failures = 0
+    if getattr(routing_provider, "verified", False) is True:
+        for key in tuple(matrix):
+            if key[0] == key[1]:
+                continue
+            if provider_calls >= _MAX_ROUTE_PROVIDER_CALLS:
+                break
+            provider_calls += 1
+            try:
+                route = await routing_provider.route(
+                    locations[key[0]],
+                    locations[key[1]],
+                    travel_mode=request.travel_mode,
+                )
+                if getattr(route, "verified", False) is not True:
+                    raise ValueError("route provider returned unverified travel time")
+                matrix[key] = RouteEstimate(
+                    origin=locations[key[0]],
+                    destination=locations[key[1]],
+                    travel_mode=request.travel_mode,
+                    duration_minutes=route.duration_minutes,
+                    distance_km=route.distance_km,
+                    source=getattr(route, "source", None) or routing_provider.name,
+                    verified=True,
+                )
+            except Exception:
+                # The deterministic distance result remains available and is explicitly unverified.
+                provider_failures += 1
+                continue
+    if telemetry is not None:
+        route_estimates = _travel_estimates(matrix)
+        telemetry.update(
+            {
+                "travel_time_provider_calls": provider_calls,
+                "travel_time_provider_failures": provider_failures,
+                "travel_time_fallback_legs": sum(
+                    not estimate.verified for estimate in route_estimates
+                ),
+                "travel_time_provider_budget_exhausted": provider_calls
+                >= _MAX_ROUTE_PROVIDER_CALLS,
+            }
         )
     return matrix
+
+
+def _coordinate_label(latitude: float, longitude: float) -> str:
+    return f"{latitude:.6f},{longitude:.6f}"
+
+
+def _distance_route(
+    origin: str, destination: str, meters: float, *, travel_mode: str
+) -> RouteEstimate:
+    return RouteEstimate(
+        origin=origin,
+        destination=destination,
+        travel_mode=travel_mode,
+        duration_minutes=math.ceil(
+            meters * POLICY["walking_distance_multiplier"] / POLICY["walking_meters_per_minute"]
+        ),
+        distance_km=meters / 1_000,
+        source="postgis_distance",
+        verified=False,
+    )
+
+
+def _route_minutes(
+    matrix: dict[tuple[str, str], RouteEstimate],
+    previous: Visit | DayRequest | Mapping[str, Any],
+    candidate: Mapping[str, Any],
+) -> int:
+    if isinstance(previous, DayRequest):
+        previous_id = "origin"
+    elif isinstance(previous, Visit):
+        previous_id = previous.place_id
+    else:
+        previous_id = str(previous["place_id"])
+    estimate = matrix[(previous_id, str(candidate["place_id"]))]
+    if isinstance(candidate, dict):
+        candidate.setdefault("metadata", {}).update(
+            {
+                "travel_time_source": estimate.source,
+                "travel_time_verified": estimate.verified,
+                "travel_mode": estimate.travel_mode,
+                "travel_distance_km": estimate.distance_km,
+            }
+        )
+    return math.ceil(estimate.duration_minutes)
+
+
+def _travel_estimates(
+    matrix: dict[tuple[str, str], RouteEstimate],
+) -> tuple[RouteEstimate, ...]:
+    return tuple(
+        estimate
+        for (origin_id, destination_id), estimate in matrix.items()
+        if origin_id != destination_id
+    )
+
+
+def _travel_time_verified(matrix: dict[tuple[str, str], RouteEstimate]) -> bool:
+    estimates = _travel_estimates(matrix)
+    return bool(estimates) and all(estimate.verified for estimate in estimates)
+
+
+def _travel_time_source(matrix: dict[tuple[str, str], RouteEstimate], routing_provider) -> str:
+    estimates = _travel_estimates(matrix)
+    if (
+        estimates
+        and all(estimate.verified for estimate in estimates)
+        and getattr(routing_provider, "verified", False) is True
+    ):
+        return routing_provider.name
+    sources = {estimate.source for estimate in estimates}
+    return "mixed" if len(sources) > 1 else next(iter(sources), "postgis_distance")
 
 
 def _event(
@@ -389,6 +516,9 @@ async def generate_day(
     finalist_limit: int = 8,
     max_external_calls: int = 2,
     max_external_cost: float = 0.05,
+    daily_provider_calls: int = 20,
+    daily_provider_cost: float = 1.0,
+    routing_provider=None,
 ) -> dict[str, Any]:
     trip = await owned_trip(repo, tenant_id, user_id, trip_id)
     if not trip.starts_on <= request.day <= trip.ends_on:
@@ -405,6 +535,7 @@ async def generate_day(
         "external_enrichment_calls": 0,
         "provider_cost": 0.0,
         "provider_calls": [],
+        "provider_budget_exhausted": False,
         "warnings": [],
     }
     if corpus is not None and len(rows) < candidate_limit:
@@ -455,31 +586,61 @@ async def generate_day(
             finalist_limit=finalist_limit,
         )
         plan = plan_enrichment(finalists, ["opening_hours"], policy)
-        for call in plan.requests:
-            telemetry["external_enrichment_calls"] += 1
-            telemetry["provider_cost"] += policy.cost_per_call
-            call_log = {
-                "provider": call.provider,
-                "stage": "FINALIST",
-                "fields_requested": call.fields,
-                "place_id": call.place_id,
-                "cache_hit": False,
-                "reason": "missing decision-critical facts",
-            }
-            telemetry["provider_calls"].append(call_log)
-            try:
-                raw = await provider.enrich(call)
-                result = (
-                    raw
-                    if isinstance(raw, EnrichmentResult)
-                    else normalize_provider_result(call, raw, now=now)
+        telemetry["provider_daily_budget"] = {
+            "provider": policy.provider,
+            "usage_date": now.astimezone(ZoneInfo(request.timezone)).date().isoformat(),
+            "max_calls": daily_provider_calls,
+            "max_cost": daily_provider_cost,
+            "requested_calls": len(plan.requests),
+            "requested_cost": len(plan.requests) * policy.cost_per_call,
+        }
+        try:
+            reservation = await store.reserve_provider_budget(
+                tenant_id,
+                user_id,
+                provider=policy.provider,
+                usage_date=now.astimezone(ZoneInfo(request.timezone)).date(),
+                calls=len(plan.requests),
+                cost_usd=Decimal(str(len(plan.requests) * policy.cost_per_call)),
+                max_calls=daily_provider_calls,
+                max_cost_usd=daily_provider_cost,
+            )
+        except ProviderBudgetExceeded:
+            telemetry["provider_budget_exhausted"] = True
+            telemetry["warnings"].append("daily provider budget exhausted; using local evidence")
+        else:
+            if reservation is not None:
+                telemetry["provider_daily_budget"].update(
+                    {
+                        "reserved_calls": reservation.reserved_calls,
+                        "reserved_cost": float(reservation.reserved_cost_usd),
+                    }
                 )
-                candidate = next(c for c in finalists if c["id"] == call.place_id)
-                candidate["facts"] = merge_facts(candidate["facts"], result, now=now)
-                call_log["status"] = "ok"
-            except Exception:
-                call_log["status"] = "failed"
-                telemetry["warnings"].append("optional provider failed; using local evidence")
+            for call in plan.requests:
+                telemetry["external_enrichment_calls"] += 1
+                telemetry["provider_cost"] += policy.cost_per_call
+                call_log = {
+                    "provider": call.provider,
+                    "stage": "FINALIST",
+                    "fields_requested": call.fields,
+                    "place_id": call.place_id,
+                    "cache_hit": False,
+                    "reason": "missing decision-critical facts",
+                }
+                telemetry["provider_calls"].append(call_log)
+                try:
+                    raw = await provider.enrich(call)
+                    result = (
+                        raw
+                        if isinstance(raw, EnrichmentResult)
+                        else normalize_provider_result(call, raw, now=now)
+                    )
+                    candidate = next(c for c in finalists if c["id"] == call.place_id)
+                    candidate["facts"] = merge_facts(candidate["facts"], result, now=now)
+                    call_log["status"] = "ok"
+                except Exception:
+                    call_log["status"] = "failed"
+                    telemetry["warnings"].append("optional provider failed; using local evidence")
     schedulable = []
     for candidate in finalists:
         if "vegetarian" in request.dietary_requirements and any(
@@ -490,9 +651,23 @@ async def generate_day(
             if not isinstance(dietary, dict) or dietary.get("vegetarian") is not True:
                 continue
         schedulable.append(_schedule_candidate(candidate, request))
-    matrix = await _travel(repo, tenant_id, [c["id"] for c in finalists], request)
+    matrix = await _travel(
+        repo,
+        tenant_id,
+        [c["id"] for c in finalists],
+        request,
+        routing_provider=routing_provider,
+        telemetry=telemetry,
+    )
     for candidate in schedulable:
-        candidate["travel_minutes"] = matrix[("origin", candidate["place_id"])]
+        candidate["travel_minutes"] = _route_minutes(matrix, request, candidate)
+    telemetry.update(
+        {
+            "travel_time_source": _travel_time_source(matrix, routing_provider),
+            "travel_time_verified": _travel_time_verified(matrix),
+            "travel_mode": request.travel_mode,
+        }
+    )
     itinerary = build_day(
         schedulable,
         request.day,
@@ -502,12 +677,7 @@ async def generate_day(
         max_stops=request.max_stops,
         max_travel_minutes=request.max_travel_minutes,
         safety_buffer_minutes=request.safety_buffer_minutes,
-        travel_minutes=lambda previous, candidate: matrix[
-            (
-                previous.place_id if isinstance(previous, Visit) else str(previous["place_id"]),
-                candidate["place_id"],
-            )
-        ],
+        travel_minutes=lambda previous, candidate: _route_minutes(matrix, previous, candidate),
     )
     telemetry["candidate_count_after_external_enrichment"] = len(itinerary.visits)
     telemetry["recommendations_without_paid_enrichment"] = int(
@@ -597,7 +767,13 @@ async def generate_day(
 
 
 async def replan_day(
-    repo: Repository, tenant_id: UUID, user_id: UUID, trip_id: UUID, request: ReplanRequest
+    repo: Repository,
+    tenant_id: UUID,
+    user_id: UUID,
+    trip_id: UUID,
+    request: ReplanRequest,
+    *,
+    routing_provider=None,
 ) -> dict[str, Any]:
     await owned_trip(repo, tenant_id, user_id, trip_id)
     saved = await repo.session.scalar(
@@ -650,9 +826,17 @@ async def replan_day(
                     "longitude": latest.metadata["longitude"],
                 }
             )
-    matrix = await _travel(repo, tenant_id, [c["id"] for c in candidates], origin)
+    route_telemetry: dict[str, Any] = {}
+    matrix = await _travel(
+        repo,
+        tenant_id,
+        [c["id"] for c in candidates],
+        origin,
+        routing_provider=routing_provider,
+        telemetry=route_telemetry,
+    )
     for candidate in schedules:
-        candidate["travel_minutes"] = matrix[("origin", candidate["place_id"])]
+        candidate["travel_minutes"] = _route_minutes(matrix, origin, candidate)
     cumulative_spend = (
         Decimal(saved.payload.get("actual_extra_spend", "0")) + request.unexpected_spend
     )
@@ -668,18 +852,19 @@ async def replan_day(
         if request.tired
         else day.max_travel_minutes,
         safety_buffer_minutes=day.safety_buffer_minutes,
-        travel_minutes=lambda previous, candidate: matrix[
-            (
-                previous.place_id if isinstance(previous, Visit) else str(previous["place_id"]),
-                candidate["place_id"],
-            )
-        ],
+        travel_minutes=lambda previous, candidate: _route_minutes(matrix, previous, candidate),
     )
     new_id = uuid4()
     output = {
         "plan_id": str(new_id),
         "itinerary": result.model_dump(mode="json"),
-        "telemetry": {"external_enrichment_calls": 0},
+        "telemetry": {
+            "external_enrichment_calls": 0,
+            "travel_time_source": _travel_time_source(matrix, routing_provider),
+            "travel_time_verified": _travel_time_verified(matrix),
+            "travel_mode": day.travel_mode,
+            **route_telemetry,
+        },
     }
     payload = {
         **saved.payload,

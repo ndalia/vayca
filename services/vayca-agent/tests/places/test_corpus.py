@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-import duckdb
+import json
 
-from vayca_agent.places.corpus import FSQParquetCorpus
+import duckdb
+import pytest
+
+from vayca_agent.places.corpus import (
+    CorpusManifestError,
+    FSQParquetCorpus,
+    load_corpus_manifest,
+    load_manifest,
+)
 
 
 def _release(path, rows) -> None:
@@ -96,6 +104,47 @@ def test_release_queries_are_bounded_and_normalized(tmp_path):
         "fsq-museum",
     ]
     assert corpus.get_place("fsq-cafe").release_id == "2026-01"
+
+
+def test_manifest_requires_license_attestation_and_carries_it_to_rows(tmp_path):
+    release = tmp_path / "release.parquet"
+    _release(
+        release,
+        [
+            (
+                "licensed-cafe",
+                "Licensed Cafe",
+                47.60,
+                -122.33,
+                None,
+                "Seattle",
+                ["Cafe"],
+                None,
+                None,
+                None,
+            )
+        ],
+    )
+    base = {
+        "release_path": str(release),
+        "release_id": "licensed-2026",
+        "provider": "foursquare",
+        "delta_paths": [],
+    }
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(json.dumps(base), encoding="utf-8")
+    with pytest.raises(CorpusManifestError, match="license metadata"):
+        load_manifest(manifest)
+
+    base["license"] = {
+        "name": "Source license",
+        "url": "https://example.com/license",
+        "attribution": "Source attribution",
+    }
+    manifest.write_text(json.dumps(base), encoding="utf-8")
+    corpus = load_corpus_manifest(manifest)
+    assert corpus.license_verified
+    assert corpus.get_place("licensed-cafe").license_metadata["name"] == "Source license"
 
 
 def test_deltas_apply_in_order_and_preserve_history(tmp_path):

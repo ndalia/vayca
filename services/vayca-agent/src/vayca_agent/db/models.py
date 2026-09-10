@@ -1179,6 +1179,43 @@ class PlaceFactRecord(UUIDMixin, TenantMixin, Base):
     ephemeral: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
 
+class PlaceProviderBudgetRecord(UUIDMixin, TenantMixin, Base):
+    """Durable per-user/day reservation totals for one paid place provider."""
+
+    __tablename__ = "place_provider_budgets"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id",
+            "user_id",
+            "usage_date",
+            "provider",
+            name="uq_place_provider_budget_scope",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_place_provider_budget_user_tenant",
+        ),
+        CheckConstraint("reserved_calls >= 0", name="ck_place_provider_budget_calls"),
+        CheckConstraint("reserved_cost_usd >= 0", name="ck_place_provider_budget_cost"),
+        Index(
+            "ix_place_provider_budget_user_date",
+            "tenant_id",
+            "user_id",
+            "usage_date",
+        ),
+    )
+
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    usage_date: Mapped[date] = mapped_column(Date, nullable=False)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    reserved_calls: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    reserved_cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 6), nullable=False, default=Decimal("0")
+    )
+
+
 class RecommendationRequestRecord(UUIDMixin, TenantMixin, Base):
     """Durable provenance for one recommendation request and its ranking config."""
 

@@ -1,5 +1,10 @@
 {
   "release_path": "/data/fsq/places/*.parquet",
   "release_id": "operator-selected-release",
-  "delta_paths": []
+  "delta_paths": [],
+  "license": {
+    "name": "Operator-approved source license",
+    "url": "https://example.com/source-license",
+    "attribution": "Required source attribution"
+  }
 }

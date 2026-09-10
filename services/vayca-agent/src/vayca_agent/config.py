@@ -92,6 +92,22 @@ class Settings(BaseSettings):
     places_google_enrichment_enabled: bool = False
     places_max_external_calls: int = Field(default=2, ge=0, le=10)
     places_max_external_cost: float = Field(default=0.05, ge=0, le=10)
+    places_daily_provider_calls: int = Field(
+        default=20,
+        ge=0,
+        le=1_000,
+        validation_alias=AliasChoices(
+            "PLACES_DAILY_PROVIDER_CALLS", "VAYCA_PLACES_DAILY_PROVIDER_CALLS"
+        ),
+    )
+    places_daily_provider_cost: float = Field(
+        default=1.0,
+        ge=0,
+        le=1_000,
+        validation_alias=AliasChoices(
+            "PLACES_DAILY_PROVIDER_COST", "VAYCA_PLACES_DAILY_PROVIDER_COST"
+        ),
+    )
     places_candidate_limit: int = Field(default=100, ge=1, le=500)
     places_finalist_limit: int = Field(default=8, ge=1, le=20)
     grounding_verification_budget: int = Field(default=2, ge=0, le=2)
