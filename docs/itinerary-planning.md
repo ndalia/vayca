@@ -82,10 +82,12 @@ web-search path.
 
 ## Multi-day sightseeing drafts
 
-Broad sightseeing requests now ask two trip-specific questions before searching, even when a
-profile already exists: famous/local balance and activities per day. WhatsApp presents three
-tap choices for each and also accepts explicit percentages and 1–6 activities per day. The
-private editor asks the same questions. Choices are stored with the owning conversation and
+Broad sightseeing requests ask trip-specific questions in WhatsApp before searching, even when a
+profile already exists: famous/local balance, activity pace, interests, food, transport and
+must-sees. Short tap choices and typed answers are supported. A summary then offers **Build my
+draft**, **Change answers**, or **Pause**. No itinerary search runs before this confirmation.
+The private editor only reviews suggestions and saved details; its old discovery endpoint
+returns a message directing older clients back to WhatsApp. Choices are stored with the owning conversation and
 trip, and stale buttons cannot answer a newer question.
 
 Google Places searches up to eight category/style combinations, two at a time, within the
@@ -115,9 +117,9 @@ buffered estimates. Detailed timing assumptions and source explanations are expa
 **Substitute** offers up to six unused sourced candidates. The protected editor API rechecks the
 current owned draft, rejects stale or unfit choices, and persists the replacement only if it fits
 the same day. The draft is recalculated, so other suggested times can shift; saved plans are
-preserved. No provider call is needed for these substitutions. **Change this plan** returns to the
-recommendation form with a trip-planning prompt for a different direction and new preference
-answers. New searches use the existing provider budget.
+preserved. **Reject this stop** removes the candidate from the persisted draft and recalculates
+from the remaining sourced options. No provider call is needed for either action. For a different
+direction, return to WhatsApp and send **Plan my trip**. New searches use the existing provider budget.
 
 Verification for this change uses the full workspace/agent gate with the dedicated local
 `vayca_test` database, including persistence, stale-choice, closed-venue and revoked-link cases.
@@ -127,8 +129,8 @@ Expo-native rendering are not part of this editor verification.
 ## Destination, food and transport preferences
 
 Planning asks for the famous/local mix, activity pace, interests, food preferences, transport,
-and must-see places before displaying a draft. Paris offers six familiar sights as checkboxes
-in the editor or a numbered list in WhatsApp; other destinations accept named must-sees. Custom
+and must-see places before displaying a draft. Paris offers six familiar sights as a numbered
+list in WhatsApp; other destinations accept named must-sees. Custom
 food requests can include cuisines and dietary needs. Transit choices include walking, public
 transit, metro/subway, bus, and taxi/rideshare; Paris explicitly names its Métro/bus options.
 The Paris starting list and transport labels are grounded in the

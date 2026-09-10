@@ -1,6 +1,7 @@
 """Questionnaire to persisted day draft through the real inbox and private editor."""
 
 from datetime import date
+from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
@@ -54,6 +55,8 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
             for i in range(80)
         ]
     )
+    provider = runtime.coordinator.place_provider
+    provider.search = AsyncMock(wraps=provider.search)
     source = envelope(tenant, "").model_copy(update={"user_id": owner})
     message, _ = await runtime.coordinator.persist_message(
         source, thread_id=source.external_thread_id
@@ -134,7 +137,35 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     assert "Métro" in transport["text"]
     must_see = await send("Walking", transport["metadata"]["whatsapp_choices"][0]["id"])
     assert "Eiffel Tower" in must_see["text"]
-    result = await send("No must-sees", must_see["metadata"]["whatsapp_choices"][0]["id"])
+    confirmation = await send("No must-sees", must_see["metadata"]["whatsapp_choices"][0]["id"])
+    assert "Here's what I heard" in confirmation["text"]
+    assert "walking" in confirmation["text"]
+    provider.search.assert_not_awaited()
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        assert not row.metadata_json.get("itinerary_drafts")
+    if scenario in {"existing_10", "existing_7"}:
+        changing = scenario == "existing_10"
+        restart = await send(
+            "Change answers" if changing else "Pause",
+            confirmation["metadata"]["whatsapp_choices"][1 if changing else 2]["id"],
+        )
+        if not changing:
+            assert "paused" in restart["text"]
+            restart = await send("Plan my trip")
+        assert "balance" in restart["text"]
+        for answer in ("50/50", "packed", "outdoors", "skip", "walking", "none"):
+            confirmation = await send(answer)
+        assert "Here's what I heard" in confirmation["text"]
+        provider.search.assert_not_awaited()
+    # Stale buttons and unrelated replies cannot approve the summarized preferences.
+    stale = await send("Walking", transport["metadata"]["whatsapp_choices"][0]["id"])
+    assert "expired" in stale["text"]
+    repeated = await send("maybe")
+    assert "Here's what I heard" in repeated["text"]
+    provider.search.assert_not_awaited()
+    result = await send("Build my draft", confirmation["metadata"]["whatsapp_choices"][0]["id"])
+    assert provider.search.await_count == 1
     assert f"{expected_stops} of {expected_stops}" in result["text"]
     async with UnitOfWork(factory) as uow:
         row = await uow.session.get(Conversation, message.conversation_id)
@@ -184,6 +215,19 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
         assert (
             stop["ends_local"] <= "2026-10-01T11:00" or stop["starts_local"] >= "2026-10-01T15:00"
         )
+    from fastapi import HTTPException
+
+    from vayca_agent.api.itinerary import recommendations
+    from vayca_agent.services.recommendations import RecommendationRequest
+
+    with pytest.raises(HTTPException) as web_planning:
+        await recommendations(
+            RecommendationRequest(query="Plan my trip"),
+            (runtime.coordinator, (tenant, owner, trip.id), token),
+        )
+    assert web_planning.value.status_code == 409
+    assert "WhatsApp" in web_planning.value.detail
+    assert provider.search.await_count == 1
     next_request = await send("More recommendations for Paris")
     assert "balance" in next_request["text"]  # Stored tastes never bypass confirmation.
     assert len(classifier.calls) == (1 if scenario == "semantic_7" else 0)
@@ -283,6 +327,15 @@ async def test_editor_substitution_persists_and_rejects_stale_or_unfitting_choic
         row = await uow.session.get(Conversation, message.conversation_id)
         assert row.metadata_json["itinerary_drafts"]["another-trip"] == {"keep": True}
         assert not list(await uow.session.scalars(select(TripItem)))
+    rejected = json.loads(
+        (await substitute(DraftSubstitution(source_url=options[2]["source_url"]), auth)).body
+    )
+    assert not any(
+        option["source_url"] == options[2]["source_url"] for option in rejected["options"]
+    )
+    reloaded = json.loads((await get_agenda(auth)).body)["recommendations"]
+    assert reloaded["options"] == rejected["options"]
+    async with UnitOfWork(factory) as uow:
         await issue_grant(uow.repo, source, trip.id)
     with pytest.raises(HTTPException) as failure:
         await substitute(

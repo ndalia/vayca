@@ -485,39 +485,29 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
         assert (
             await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
         ).status_code == 200
-        from vayca_agent.services.recommendations import Option, Options
+        from unittest.mock import AsyncMock
 
-        async def fake_search(**kwargs):
-            assert kwargs["max_tool_calls"] == 1
-            assert "15550009999" not in str(kwargs["input"])
-            option = Option(
-                title="Cafe",
-                kind="dining",
-                location="Seattle",
-                reason="An afternoon idea",
-                source_url="https://example.com/cafe",
-                source_title="Cafe website",
-                reservation_url="https://example.com/cafe",
-            )
-            return NS(
-                output_parsed=Options(options=[option]),
-                usage=None,
-                output=[
-                    NS(type="web_search_call", action=NS(sources=[{"url": option.source_url}]))
-                ],
-            )
-
-        coordinator.recommendation_client = NS(responses=NS(parse=fake_search))
-        for _ in range(5):
-            research = await client.post(
-                "/itinerary/api/recommendations",
-                headers={"Authorization": "Bearer " + fresh},
-                json={"query": "A relaxed afternoon"},
-            )
-            assert research.status_code == 200 and len(research.json()["options"]) == 1
-            assert research.json()["options"][0]["reservation_url"] == "https://example.com/cafe"
+        search = AsyncMock(side_effect=AssertionError("The review page must not search"))
+        coordinator.recommendation_client = NS(responses=NS(parse=search))
+        research = await client.post(
+            "/itinerary/api/recommendations",
+            headers={"Authorization": "Bearer " + fresh},
+            json={"query": "A relaxed afternoon"},
+        )
+        assert research.status_code == 409
+        assert "WhatsApp" in research.json()["detail"]
+        search.assert_not_awaited()
+        # Recommendations produced by the conversation remain scoped and expiring in the editor.
+        recent = {
+            "trip_id": str(trip.id),
+            "expires_at": "2099-01-01T00:00:00+00:00",
+            "options": [{"title": "Cafe", "source_url": "https://example.com/cafe"}],
+        }
+        async with coordinator._unit_of_work() as uow:
+            row = await uow.repository.session.get(Conversation, UUID(fresh.split(".")[0]))
+            row.metadata_json = {**row.metadata_json, "recommendation_options": recent}
         refreshed = await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
-        assert refreshed.json()["recommendations"]["options"] == research.json()["options"]
+        assert refreshed.json()["recommendations"]["options"] == recent["options"]
         async with coordinator._unit_of_work() as uow:
             row = await uow.repository.session.get(Conversation, UUID(fresh.split(".")[0]))
             recent = row.metadata_json["recommendation_options"]
@@ -543,7 +533,7 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
                 headers={"Authorization": "Bearer " + fresh},
                 json={"query": "A relaxed afternoon"},
             )
-        ).status_code == 422
+        ).status_code == 409
         async with coordinator._unit_of_work() as uow:
             row = await uow.repository.session.get(Conversation, UUID(fresh.split(".")[0]))
             grant = {

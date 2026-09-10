@@ -12,7 +12,7 @@ QUESTIONS = (
     {
         "key": "famous_share",
         "text": "What balance would you like between famous sights and less-known local places?",
-        "options": ["80% famous", "50/50 mix", "20% famous"],
+        "options": ["Mostly famous sights", "A mix of both", "Mostly local spots"],
         "values": [0.8, 0.5, 0.2],
     },
     {
@@ -101,6 +101,15 @@ def parse_answer(question, text, choice=None):
     for label, value in zip(question["options"], question["values"], strict=True):
         if text == label.casefold():
             return value
+    if question["key"] == "confirmation":
+        return {
+            "yes": "build",
+            "ok": "build",
+            "build": "build",
+            "change": "change",
+            "pause": "pause",
+            "no": "pause",
+        }.get(text)
     if question["key"] == "food_preferences":
         if text in {"no", "none", "skip", "no food", "no meals", "no meal stops"}:
             return "skip meal stops"

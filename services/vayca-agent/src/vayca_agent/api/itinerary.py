@@ -12,7 +12,6 @@ from sqlalchemy import select
 from vayca_agent.api.dependencies import get_container
 from vayca_agent.db.models import Conversation
 from vayca_agent.db.repositories import TenantScopeError
-from vayca_agent.recommendation import is_broad_sightseeing_request
 from vayca_agent.recommendation.geography import in_destination
 from vayca_agent.recommendation.models import SightseeingPreferences
 from vayca_agent.services.plans import (
@@ -23,8 +22,8 @@ from vayca_agent.services.plans import (
     grant_scope,
     save_plan,
 )
-from vayca_agent.services.recommendations import RecommendationRequest, recommend
-from vayca_agent.services.sightseeing import build_day_draft, planning_questions
+from vayca_agent.services.recommendations import RecommendationRequest
+from vayca_agent.services.sightseeing import build_day_draft
 
 router = APIRouter(prefix="/itinerary", tags=["itinerary"])
 ASSETS = Path(__file__).parents[1] / "static" / "itinerary"
@@ -113,53 +112,21 @@ async def add_item(data: PlanCreate, auth=Depends(access)):
 
 @router.post("/api/recommendations")
 async def recommendations(data: RecommendationRequest, auth=Depends(access)):
-    coordinator, scope, token = auth
-    try:
-        if is_broad_sightseeing_request(data.query) and data.sightseeing is None:
-            async with coordinator._unit_of_work() as uow:
-                await grant_scope(uow.repository, token)
-                view = await agenda(uow.repository, *scope)
-            return JSONResponse(
-                {"questions": planning_questions(view["trip"]["destination"]), "query": data.query},
-                headers=HEADERS,
-            )
-        result = await recommend(
-            coordinator, scope, data.query, mode=data.mode, sightseeing=data.sightseeing
-        )
-        async with coordinator._unit_of_work() as uow:
-            await grant_scope(uow.repository, token)
-            conversation = await uow.repository.session.get(Conversation, UUID(token.split(".")[0]))
-            conversation.metadata_json = {
-                **conversation.metadata_json,
-                "recommendation_options": {
-                    **result,
-                    "trip_id": str(scope[2]),
-                    "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
-                },
-                **(
-                    {
-                        "itinerary_drafts": {
-                            **conversation.metadata_json.get("itinerary_drafts", {}),
-                            str(scope[2]): result,
-                        }
-                    }
-                    if result.get("itinerary")
-                    else {}
-                ),
-            }
-        return JSONResponse(result, headers=HEADERS)
-    except TenantScopeError as exc:
-        raise HTTPException(
-            401, "This link expired. Request a new one in WhatsApp.", headers=HEADERS
-        ) from exc
-    except ValueError as exc:
-        raise HTTPException(422, str(exc), headers=HEADERS) from exc
+    coordinator, _, token = auth
+    async with coordinator._unit_of_work() as uow:
+        await grant_scope(uow.repository, token)
+    raise HTTPException(
+        409,
+        "Let's plan in WhatsApp. Send ‘Plan my trip’ there to choose what you enjoy, "
+        "then return here to review and approve your draft.",
+        headers=HEADERS,
+    )
 
 
 class DraftSubstitution(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_url: str = Field(min_length=1, max_length=2048)
-    replacement_url: str = Field(min_length=1, max_length=2048)
+    replacement_url: str | None = Field(default=None, min_length=1, max_length=2048)
 
 
 @router.post("/api/substitute")
@@ -201,18 +168,21 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
             if (
                 data.source_url not in selected
                 or data.replacement_url in selected
-                or not replacement
                 or not original
-                or original.get("kind") != replacement.get("kind")
+                or (
+                    data.replacement_url is not None
+                    and (not replacement or original.get("kind") != replacement.get("kind"))
+                )
             ):
                 raise ValueError("These choices have changed. Refresh and choose a new substitute.")
             options = [
                 replacement if o["source_url"] == data.source_url else o
                 for o in draft["options"]
                 if o["source_url"] != data.replacement_url
+                and (replacement is not None or o["source_url"] != data.source_url)
             ]
             updated = build_day_draft(options, current, preferences)
-            if not any(
+            if replacement is not None and not any(
                 day["date"] == selected[data.source_url]
                 and any(
                     options[i]["source_url"] == data.replacement_url for i in day["option_indices"]

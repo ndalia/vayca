@@ -26,8 +26,36 @@ from .trip_creation import (
 from .user_memory import save_memory
 
 
+def planning_confirmation(answers):
+    transport = {
+        "walking": "walking",
+        "transit": "transit + walking",
+        "metro": "metro + walking",
+        "bus": "bus + walking",
+        "driving": "taxi/rideshare",
+    }[answers["transport_mode"]]
+    return {
+        "key": "confirmation",
+        "text": (
+            "Here's what I heard:\n"
+            f"• {round(answers['famous_share'] * 100)}% famous sights, "
+            f"{answers['stops_per_day']} activities a day\n"
+            f"• Interests: {', '.join(answers['interests'])}\n"
+            f"• Food: {answers['food_preferences']}\n"
+            f"• Getting around: {transport}\n"
+            f"• Must-sees: {', '.join(answers['must_see']) or 'none'}\n\n"
+            "Shall I find places and build a draft for you to review? "
+            "Nothing is added until you approve."
+        ),
+        "options": ["Build my draft", "Change answers", "Pause"],
+        "values": ["build", "change", "pause"],
+    }
+
+
 def sightseeing_prompt(state):
-    question = question_for(state["answers"], state.get("destination", ""))
+    question = question_for(
+        state["answers"], state.get("destination", "")
+    ) or planning_confirmation(state["answers"])
     return question["text"] + question.get("choice_hint", ""), [
         {"id": f"vayca:sightseeing:{state['token']}:{index}", "title": label}
         for index, label in enumerate(question["options"])
@@ -547,17 +575,27 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         choice = int(parts[3])
                     except ValueError:
                         choice = -1
-                answer = parse_answer(question, envelope.text, choice)
+                answer = parse_answer(
+                    question or planning_confirmation(planning["answers"]), envelope.text, choice
+                )
+                if question is None and answer == "pause":
+                    conversation.metadata_json = {**metadata, "itinerary_question": None}
+                    return await queue_reply(coordinator, repo, envelope, "Planning paused.")
+                if question is None and answer == "change":
+                    planning = {**planning, "answers": {}, "token": str(uuid4())}
+                    conversation.metadata_json = {**metadata, "itinerary_question": planning}
+                    prompt, choices = sightseeing_prompt(planning)
+                    return await queue_reply(coordinator, repo, envelope, prompt, choices=choices)
                 if answer is not None:
                     await owned_trip(
                         repo, envelope.tenant_id, envelope.user_id, UUID(planning["trip_id"])
                     )
-                    planning = {
-                        **planning,
-                        "answers": {**planning["answers"], question["key"]: answer},
-                        "token": str(uuid4()),
-                    }
-                    if question_for(planning["answers"], planning.get("destination", "")):
+                    if question is not None:
+                        planning = {
+                            **planning,
+                            "answers": {**planning["answers"], question["key"]: answer},
+                            "token": str(uuid4()),
+                        }
                         conversation.metadata_json = {**metadata, "itinerary_question": planning}
                         prompt, choices = sightseeing_prompt(planning)
                         return await queue_reply(

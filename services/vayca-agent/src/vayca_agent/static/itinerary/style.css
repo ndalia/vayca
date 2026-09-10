@@ -436,15 +436,6 @@ summary::-webkit-details-marker {
 .research p {
   color: var(--muted);
 }
-#research-form {
-  display: flex;
-  gap: 12px;
-  align-items: end;
-  margin-top: 20px;
-}
-#research-form label {
-  flex: 1;
-}
 footer {
   font-size: 11px;
   color: var(--muted);
@@ -576,10 +567,6 @@ a {
   dialog {
     padding: 20px;
   }
-  #research-form {
-    flex-direction: column;
-    align-items: stretch;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   *,
@@ -666,23 +653,7 @@ a {
   font-weight: 700;
 }
 
-.question-form {
-  display: grid;
-  gap: 12px;
-  margin-top: 16px;
-}
-.sight-choice {
-  flex-direction: row;
-  align-items: center;
-  min-height: 44px;
-  font-size: 14px;
-}
-.sight-choice input {
-  width: 20px;
-  height: 20px;
-  accent-color: var(--cobalt);
-}
-.draft-card .place-description {
+.place-description {
   color: var(--navy);
   font-size: 13px;
   margin: 12px 0;

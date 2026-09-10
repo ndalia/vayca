@@ -423,118 +423,6 @@ function routeSketch(options) {
 function renderRecommendations(result) {
   $('options').replaceChildren();
   $('research-message').textContent = result?.notice || '';
-  if (result?.questions) {
-    const answers = {};
-    const ask = (index) => {
-      $('options').replaceChildren();
-      const question = result.questions[index];
-      $('options').append(element('p', question.text));
-      const next = async (value) => {
-        answers[question.key] = value;
-        if (index + 1 < result.questions.length) return ask(index + 1);
-        $('options').replaceChildren();
-        $('research-message').textContent = 'Building your days from nearby places…';
-        try {
-          renderRecommendations(
-            await api('/recommendations', {
-              method: 'POST',
-              body: JSON.stringify({ query: result.query, sightseeing: answers }),
-            }),
-          );
-        } catch (error) {
-          $('research-message').textContent = error.message;
-          ask(index);
-        }
-      };
-      question.options.forEach((label, choice) => {
-        const button = element('button', label, 'quiet');
-        button.addEventListener('click', () => next(question.values[choice]));
-        $('options').append(button);
-      });
-      if (question.free_text) {
-        const custom = element('form', null, 'question-form');
-        const selected = [];
-        (question.suggestions || []).forEach((name) => {
-          const label = element('label', null, 'sight-choice');
-          const checkbox = element('input');
-          checkbox.type = 'checkbox';
-          checkbox.value = name;
-          checkbox.addEventListener('change', () => {
-            const index = selected.indexOf(name);
-            if (checkbox.checked) selected.push(name);
-            else selected.splice(index, 1);
-          });
-          label.append(checkbox, element('span', name));
-          custom.append(label);
-        });
-        const label = element(
-          'label',
-          question.key === 'must_see' ? 'Other must-sees (comma-separated)' : 'Your preference',
-        );
-        const input = element('input');
-        input.maxLength = question.key === 'food_preferences' ? 200 : 800;
-        input.required = question.key !== 'must_see';
-        if (answers[question.key])
-          input.value = Array.isArray(answers[question.key])
-            ? answers[question.key].join(', ')
-            : answers[question.key];
-        label.append(input);
-        const submit = element('button', 'Continue', 'primary');
-        custom.append(label, submit);
-        custom.addEventListener('submit', (event) => {
-          event.preventDefault();
-          let value = input.value.trim();
-          if (
-            question.key === 'food_preferences' &&
-            ['no', 'none', 'skip', 'no food', 'no meals', 'no meal stops'].includes(
-              value.toLowerCase(),
-            )
-          )
-            value = 'skip meal stops';
-          if (question.key === 'must_see')
-            value = [
-              ...new Set([
-                ...selected,
-                ...value
-                  .split(/[,;\n]/)
-                  .map((name) => name.trim())
-                  .filter(Boolean),
-              ]),
-            ];
-          if (question.key === 'transport_mode')
-            value = {
-              walking: 'walking',
-              walk: 'walking',
-              transit: 'transit',
-              'public transit': 'transit',
-              metro: 'metro',
-              subway: 'metro',
-              métro: 'metro',
-              bus: 'bus',
-              uber: 'driving',
-              taxi: 'driving',
-              rideshare: 'driving',
-              car: 'driving',
-            }[value.toLowerCase()];
-          if (
-            !value ||
-            (Array.isArray(value) && (value.length > 8 || value.some((name) => name.length > 100)))
-          ) {
-            input.setCustomValidity(
-              'Choose a listed transport option, or up to eight place names under 100 characters each.',
-            );
-            input.reportValidity();
-            return;
-          }
-          next(value);
-        });
-        input.addEventListener('input', () => input.setCustomValidity(''));
-        $('options').append(custom);
-      }
-    };
-    ask(0);
-    return;
-  }
   if (!result?.options?.length) return;
   document.querySelector('.research').open = true;
   const used = new Set(result.itinerary?.days.flatMap((day) => day.option_indices) || []);
@@ -637,6 +525,23 @@ function renderRecommendations(result) {
     edit.addEventListener('click', () => openEditor(plan));
     actions.append(accept, edit);
     if (suggestedDate) {
+      const reject = element('button', 'Reject this stop', 'quiet');
+      reject.addEventListener('click', async () => {
+        reject.disabled = true;
+        feedback.textContent = 'Removing this suggestion…';
+        try {
+          renderRecommendations(
+            await api('/substitute', {
+              method: 'POST',
+              body: JSON.stringify({ source_url: option.source_url }),
+            }),
+          );
+        } catch (error) {
+          feedback.textContent = error.message;
+          reject.disabled = false;
+        }
+      });
+      actions.append(reject);
       const change = element('button', 'Substitute', 'quiet');
       const choices = element('div', null, 'substitutions');
       choices.hidden = true;
@@ -688,7 +593,7 @@ function renderRecommendations(result) {
         choices.append(
           element(
             'p',
-            'No unused sourced alternatives remain. Use “Change this plan” below to find a different direction.',
+            'No unused sourced alternatives remain. Tell me what you would like instead in WhatsApp.',
             'hint',
           ),
         );
@@ -774,33 +679,14 @@ function renderRecommendations(result) {
       (day.warnings || []).forEach((warning) => group.append(element('p', warning, 'optional')));
       $('options').append(group);
     });
-    const changePlan = element('button', 'Change this plan', 'quiet');
-    changePlan.addEventListener('click', () => {
-      $('research-query').value = 'Plan my trip: ';
-      $('research-query').placeholder =
-        'What would you like instead? More outdoors, fewer museums…';
-      $('research-query').focus();
-      $('research-form').scrollIntoView({ block: 'center' });
-    });
-    $('options').append(changePlan);
+    $('options').append(
+      element(
+        'p',
+        'Want a different plan? Return to WhatsApp and send “Plan my trip” or tell me what you would like instead.',
+        'hint',
+      ),
+    );
   } else result.options.forEach((option) => renderOption(option, $('options')));
 }
-$('research-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  $('research-button').disabled = true;
-  $('research-message').textContent = 'Checking current web sources…';
-  $('options').replaceChildren();
-  try {
-    const result = await api('/recommendations', {
-      method: 'POST',
-      body: JSON.stringify({ query: $('research-query').value }),
-    });
-    renderRecommendations(result);
-  } catch (error) {
-    $('research-message').textContent = error.message;
-  } finally {
-    $('research-button').disabled = false;
-  }
-});
 if (token) load();
 else $('message').textContent = 'Send “open itinerary” in WhatsApp for a private link.';
