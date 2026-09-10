@@ -298,6 +298,34 @@ class WhatsAppChannelAdapter:
         ).partition(";")[0]
         return DownloadedAttachment(bytes(content), content_type, len(content))
 
+    async def upload_media(
+        self,
+        content: bytes,
+        *,
+        filename: str = "vayca-image.png",
+        content_type: str = "image/png",
+    ) -> str:
+        """Upload private bytes to Meta and return its recipient-scoped media ID."""
+
+        media_type = content_type.partition(";")[0].strip().casefold()
+        if not content or len(content) > self.max_download_bytes:
+            raise ValueError("WhatsApp media must be between 1 byte and 10 MB")
+        if not media_type.startswith("image/"):
+            raise ValueError("WhatsApp media uploads must be images")
+        safe_filename = PurePath(filename).name or "vayca-image.png"
+        response = await self._client.post(
+            f"{self._base}/{self.phone_number_id}/media",
+            headers={"Authorization": f"Bearer {self._access_token}"},
+            data={"messaging_product": "whatsapp", "type": media_type},
+            files={"file": (safe_filename, content, media_type)},
+        )
+        response.raise_for_status()
+        body = response.json()
+        media_id = body.get("id") if isinstance(body, Mapping) else None
+        if not isinstance(media_id, str) or not 1 <= len(media_id) <= 500:
+            raise ValueError("WhatsApp media upload did not return a media ID")
+        return media_id
+
     async def send(self, message: OutboundMessage) -> SendResult:
         if message.channel is not Channel.WHATSAPP:
             raise ValueError("WhatsApp adapter only supports the whatsapp channel")
