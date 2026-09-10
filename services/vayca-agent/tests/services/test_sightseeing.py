@@ -318,7 +318,7 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
     assert not in_destination({"location": "1 Paris Street, London, UK"}, "Paris")
     assert in_destination({"location": "10 Rue Example, 75007 Paris, France"}, "Paris")
 
-    assert len(planning_questions(None)) == 6
+    assert len(planning_questions(None)) == 7
     assert all(parse_answer(question, "cancel") is None for question in QUESTIONS)
     questions = planning_questions("Paris")
     assert parse_answer(questions[3], "vegetarian Indian food") == "vegetarian Indian food"
@@ -328,6 +328,25 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
     assert parse_answer(questions[5], "1, 2") == ["Eiffel Tower", "Louvre Museum"]
     assert parse_answer(questions[5], "99") is None
     assert parse_answer(questions[5], "skip") == []
+    by_key = {question["key"]: question for question in planning_questions("Paris")}
+    assert parse_answer(by_key["plan_description"], "markets and quiet cafes") == (
+        "markets and quiet cafes"
+    )
+    vegetarian = planning_questions("Paris", {"food_preferences": "vegetarian Indian food"})
+    assert [question["key"] for question in vegetarian] == [
+        "famous_share",
+        "stops_per_day",
+        "interests",
+        "food_preferences",
+        "vegetarian_scope",
+        "local_cuisine",
+        "transport_mode",
+        "must_see",
+        "plan_description",
+    ]
+    dynamic = {question["key"]: question for question in vegetarian}
+    assert parse_answer(dynamic["vegetarian_scope"], "Pure vegetarian/vegan only") == "strict"
+    assert parse_answer(dynamic["local_cuisine"], "Yes, local cuisine") == "local"
     view = example_view()
     view["trip"].update(destination="Paris", ends_on="2026-10-01", timezone="Europe/Paris")
     options = example_options()[:5]

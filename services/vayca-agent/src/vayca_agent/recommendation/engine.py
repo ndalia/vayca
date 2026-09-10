@@ -136,6 +136,13 @@ def _filter_dietary(
     if not required:
         return FilterDecision(passed=True)
     available = {value.lower() for value in candidate.place.dietary_features}
+    if (
+        request.sightseeing
+        and request.sightseeing.vegetarian_scope == "strict"
+        and required.intersection({"vegetarian", "vegan"})
+        and candidate.place.metadata.get("strict_vegetarian") is not True
+    ):
+        return FilterDecision(passed=False, reason="strict_vegetarian_required")
     if required.issubset(available):
         return FilterDecision(passed=True)
     return FilterDecision(passed=False, reason="dietary_required")

@@ -57,6 +57,41 @@ QUESTIONS = (
     },
 )
 
+CONVERSATIONAL_QUESTION = {
+    "key": "plan_description",
+    "text": (
+        "In your own words, what makes a good day for you? You can say "
+        "‘I like markets, quiet cafés, design shops, and time to wander.’"
+    ),
+    "options": ["Surprise me"],
+    "values": ["surprise me"],
+    "free_text": True,
+}
+
+VEGETARIAN_QUESTIONS = (
+    {
+        "key": "vegetarian_scope",
+        "text": (
+            "For vegetarian dining, should I choose only fully vegetarian or vegan restaurants, "
+            "or places with good vegetarian options?"
+        ),
+        "options": [
+            "Pure vegetarian/vegan only",
+            "Restaurants with good vegetarian options",
+        ],
+        "values": ["strict", "options"],
+    },
+    {
+        "key": "local_cuisine",
+        "text": (
+            "Do you still prefer local cuisine, adapted to your dietary needs, or should I keep "
+            "the menu open?"
+        ),
+        "options": ["Yes, local cuisine", "Open to anything good", "No preference"],
+        "values": ["local", "open", "none"],
+    },
+)
+
 # Curated Paris starting choices, not a claim about live availability.
 # https://parisjetaime.com/eng/ (official tourist office, checked September 2026).
 PARIS_SIGHTS = [
@@ -69,17 +104,44 @@ PARIS_SIGHTS = [
 ]
 
 
-def planning_questions(destination=""):
+def _is_vegetarian_food(value):
+    text = str(value or "").casefold()
+    return bool(re.search(r"\b(?:vegetarian|vegan)\b", text)) and not re.search(
+        r"\b(?:no|not|without|avoid)\s+(?:strictly\s+)?(?:vegetarian|vegan)\b", text
+    )
+
+
+def planning_questions(destination="", answers=None):
     questions = [dict(question) for question in QUESTIONS]
+    if answers is not None:
+        food = answers.get("food_preferences")
+        if food and food != "skip meal stops":
+            insert_at = (
+                next(
+                    index
+                    for index, question in enumerate(questions)
+                    if question["key"] == "food_preferences"
+                )
+                + 1
+            )
+            follow_ups = (
+                list(VEGETARIAN_QUESTIONS)
+                if _is_vegetarian_food(food)
+                else [VEGETARIAN_QUESTIONS[1]]
+            )
+            questions[insert_at:insert_at] = [dict(question) for question in follow_ups]
+    questions.append(dict(CONVERSATIONAL_QUESTION))
     if normalized(destination) in {"paris", "paris france"}:
-        questions[-2]["text"] = (
+        transport = next(question for question in questions if question["key"] == "transport_mode")
+        must_see = next(question for question in questions if question["key"] == "must_see")
+        transport["text"] = (
             "Paris has Métro and bus networks. Would you prefer walking, "
             "Métro/bus + walking, or taxi/rideshare? You can type metro or bus. "
             "Times are estimates."
         )
-        questions[-2]["options"] = ["Walking", "Métro/bus + walking", "Taxi/rideshare"]
-        questions[-1]["suggestions"] = PARIS_SIGHTS
-        questions[-1]["choice_hint"] = (
+        transport["options"] = ["Walking", "Métro/bus + walking", "Taxi/rideshare"]
+        must_see["suggestions"] = PARIS_SIGHTS
+        must_see["choice_hint"] = (
             " Common Paris choices: "
             + "; ".join(f"{i}. {name}" for i, name in enumerate(PARIS_SIGHTS, 1))
             + ". Reply with names or numbers, such as 1, 2, 5."
@@ -88,7 +150,10 @@ def planning_questions(destination=""):
 
 
 def question_for(answers, destination=""):
-    return next((q for q in planning_questions(destination) if q["key"] not in answers), None)
+    return next(
+        (q for q in planning_questions(destination, answers) if q["key"] not in answers),
+        None,
+    )
 
 
 def parse_answer(question, text, choice=None):
@@ -114,6 +179,10 @@ def parse_answer(question, text, choice=None):
         if text in {"no", "none", "skip", "no food", "no meals", "no meal stops"}:
             return "skip meal stops"
         return original if 1 <= len(original) <= 200 else None
+    if question["key"] == "plan_description":
+        if text in {"no", "none", "skip", "surprise me"}:
+            return "surprise me"
+        return original if 1 <= len(original) <= 500 else None
     if question["key"] == "transport_mode":
         return {
             "walk": "walking",

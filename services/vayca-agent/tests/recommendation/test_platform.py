@@ -14,6 +14,7 @@ from vayca_agent.recommendation import (
     OvertureGooglePlaceProvider,
     OverturePlaceProvider,
     Place,
+    RecommendationCandidate,
     RecommendationConstraints,
     RecommendationIntent,
     RecommendationPackLoader,
@@ -26,6 +27,8 @@ from vayca_agent.recommendation import (
     evidence_expires_at,
     next_question,
 )
+from vayca_agent.recommendation.engine import _filter_dietary
+from vayca_agent.recommendation.models import SightseeingPreferences
 from vayca_agent.services.recommendations import (
     Option,
     _recommendation_pack,
@@ -172,6 +175,48 @@ async def test_engine_filters_and_ranks_with_explanations():
     assert result.candidate_evaluations[1].passed_filters is False
     assert result.results[0].contributions
     assert result.results[0].reasons
+
+
+def test_strict_vegetarian_scope_requires_pure_restaurant_evidence():
+    request = RecommendationRequest(
+        entity_type="any",
+        query="Plan a vegetarian trip",
+        context=TripContext(destination="Paris"),
+        sightseeing=SightseeingPreferences(
+            famous_share=0.5,
+            stops_per_day=3,
+            food_preferences="vegetarian",
+            vegetarian_scope="strict",
+        ),
+    )
+    candidates = [
+        RecommendationCandidate(
+            place=Place(
+                id="mixed",
+                provider="static",
+                provider_id="mixed",
+                entity_type="restaurant",
+                name="Mixed restaurant",
+                dietary_features=["vegetarian"],
+                metadata={"strict_vegetarian": False},
+            ),
+            retrieval_position=1,
+        ),
+        RecommendationCandidate(
+            place=Place(
+                id="pure",
+                provider="static",
+                provider_id="pure",
+                entity_type="restaurant",
+                name="Pure vegetarian restaurant",
+                dietary_features=["vegetarian"],
+                metadata={"strict_vegetarian": True},
+            ),
+            retrieval_position=2,
+        ),
+    ]
+    assert _filter_dietary(request, candidates[0]).reason == "strict_vegetarian_required"
+    assert _filter_dietary(request, candidates[1]).passed
 
 
 @pytest.mark.asyncio

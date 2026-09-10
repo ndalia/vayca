@@ -67,6 +67,7 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         assert "WHATSAPP_TENANT_ID=" not in secrets_arg
         assert "WHATSAPP_USER_ID=" not in secrets_arg
         assert "GOOGLE_PLACES_API_KEY=vayca-google-places-api-key:1" in secrets_arg
+        assert "GOOGLE_MAPS_EMBED_API_KEY=vayca-google-places-api-key:1" in secrets_arg
         assert "ADMIN_USERNAME=vayca-admin-username:1" in secrets_arg
         assert "ADMIN_PASSWORD=vayca-admin-password:1" in secrets_arg
         assert "RECOMMENDATION_PROVIDER=google_places" in env_arg

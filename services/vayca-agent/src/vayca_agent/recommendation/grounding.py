@@ -51,10 +51,29 @@ class GoogleGroundingProvider:
             queries = [("activity", query)]
             food = preferences.food_preferences
             if preferences.include_meals:
+                dining_style = " ".join(
+                    part
+                    for part in (
+                        preferences.plan_description
+                        if preferences.plan_description != "surprise me"
+                        else "",
+                        "prefer local cuisine" if preferences.local_cuisine == "local" else "",
+                        "open to any good cuisine" if preferences.local_cuisine == "open" else "",
+                        (
+                            "only fully vegetarian or vegan restaurants"
+                            if preferences.vegetarian_scope == "strict"
+                            else "restaurants with good vegetarian options"
+                            if preferences.vegetarian_scope == "options"
+                            else ""
+                        ),
+                    )
+                    if part
+                )
                 queries.append(
                     (
                         "restaurant",
-                        f"Find {count} {food} lunch restaurants and cafes in {destination}, "
+                        f"Find {count} {food} {dining_style} lunch restaurants and cafes "
+                        f"in {destination}, "
                         "with short descriptions.",
                     )
                 )
@@ -139,6 +158,7 @@ class GoogleGroundingProvider:
             attribution = value.get("attribution") or {}
             links = value.get("googleMapsLinks") or {}
             coordinates = value.get("location") or {}
+            types = value.get("types") if isinstance(value.get("types"), list) else []
             if not all(isinstance(item, dict) for item in (attribution, links, coordinates)):
                 continue
             title = str(attribution.get("title", "")).removesuffix(" - Google Maps").strip()
@@ -182,6 +202,9 @@ class GoogleGroundingProvider:
                     "existence_confidence": 0.95,
                     "evidence_source_count": 1,
                     "verification_level": "discovery",
+                    "strict_vegetarian": any(
+                        item in {"vegetarian_restaurant", "vegan_restaurant"} for item in types
+                    ),
                     "attribution_title": attribution.get("title"),
                     "evidence_expires_at": evidence_expires_at(
                         self.name, "EXISTENCE", kind, datetime.now(UTC)

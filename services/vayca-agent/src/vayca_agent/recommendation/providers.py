@@ -439,6 +439,27 @@ class GooglePlacesProvider:
             lanes = lanes[1:]
         elif request.sightseeing.famous_share == 1:
             lanes = lanes[:1]
+        activity_style = (
+            request.sightseeing.plan_description
+            if request.sightseeing.plan_description != "surprise me"
+            else ""
+        )
+        dining_style = " ".join(
+            part
+            for part in (
+                activity_style,
+                "prefer local cuisine" if request.sightseeing.local_cuisine == "local" else "",
+                "open to any good cuisine" if request.sightseeing.local_cuisine == "open" else "",
+                (
+                    "only fully vegetarian or vegan restaurants"
+                    if request.sightseeing.vegetarian_scope == "strict"
+                    else "restaurants with good vegetarian options"
+                    if request.sightseeing.vegetarian_scope == "options"
+                    else ""
+                ),
+            )
+            if part
+        )
         places, failures = [], 0
         # Interleave lanes so a smaller budget still searches both styles.
         searches = [
@@ -450,7 +471,17 @@ class GooglePlacesProvider:
                 (
                     "local",
                     "dining",
-                    f"{request.sightseeing.food_preferences} {theme} in {destination}",
+                    " ".join(
+                        part
+                        for part in (
+                            request.sightseeing.food_preferences,
+                            dining_style,
+                            theme,
+                            "in",
+                            destination,
+                        )
+                        if part
+                    ),
                 )
                 for theme in ("restaurants for lunch", "cafes for lunch")
             ]
@@ -459,6 +490,17 @@ class GooglePlacesProvider:
             for interest, theme in themes
             for lane, prefix in lanes
         ]
+        if activity_style:
+            searches = [
+                (
+                    lane,
+                    interest,
+                    query
+                    if interest in {"dining", "must_see"}
+                    else query.replace(f" in {destination}", f" {activity_style} in {destination}"),
+                )
+                for lane, interest, query in searches
+            ]
         searches = searches[: max(0, request.provider_call_budget - 1)]
         from .intent import parse_recommendation_query
 
@@ -727,6 +769,9 @@ class GooglePlacesProvider:
             metadata={
                 "retrieval_position": position,
                 "google_types": types,
+                "strict_vegetarian": any(
+                    value in {"vegetarian_restaurant", "vegan_restaurant"} for value in types
+                ),
                 "regular_opening_hours": value.get("regularOpeningHours"),
                 "business_status": _text(value.get("businessStatus")),
                 "existence_confidence": 0.95,

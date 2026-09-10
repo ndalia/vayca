@@ -322,6 +322,9 @@ class SightseeingPreferences(DomainModel):
     )
 
     food_preferences: str = Field(default="", max_length=200)
+    vegetarian_scope: Literal["strict", "options"] | None = None
+    local_cuisine: Literal["local", "open", "none"] | None = None
+    plan_description: str = Field(default="", max_length=500)
     transport_mode: Literal["walking", "transit", "driving", "metro", "bus"] = "walking"
     must_see: list[str] = Field(default_factory=list, max_length=8)
 

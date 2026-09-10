@@ -143,8 +143,11 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     assert "Métro" in transport["text"]
     must_see = await send("Walking", transport["metadata"]["whatsapp_choices"][0]["id"])
     assert "Eiffel Tower" in must_see["text"]
-    confirmation = await send("No must-sees", must_see["metadata"]["whatsapp_choices"][0]["id"])
+    style = await send("No must-sees", must_see["metadata"]["whatsapp_choices"][0]["id"])
+    assert "good day" in style["text"]
+    confirmation = await send("Markets, quiet cafes, and time to wander")
     assert "Here's what I heard" in confirmation["text"]
+    assert "Markets, quiet cafes, and time to wander" in confirmation["text"]
     assert "walking" in confirmation["text"]
     provider.search.assert_not_awaited()
     async with UnitOfWork(factory) as uow:
@@ -160,7 +163,7 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
             assert "paused" in restart["text"]
             restart = await send("Plan my trip")
         assert "balance" in restart["text"]
-        for answer in ("50/50", "packed", "outdoors", "skip", "walking", "none"):
+        for answer in ("50/50", "packed", "outdoors", "skip", "walking", "none", "surprise me"):
             confirmation = await send(answer)
         assert "Here's what I heard" in confirmation["text"]
         provider.search.assert_not_awaited()

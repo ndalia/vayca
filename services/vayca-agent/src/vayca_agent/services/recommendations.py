@@ -504,10 +504,28 @@ async def recommend(
         ][:10]
         taste_evidence = [str(row.value["text"]).strip() for row in taste_evidence_rows]
         taste_evidence_keys = [row.preference_key for row in taste_evidence_rows]
-        effective_interests = (
-            interests.strip()
-            or "; ".join(dict.fromkeys(part.strip() for part in taste_evidence if part))
-        )[:500]
+        if sightseeing:
+            preference_parts = [interests.strip(), *taste_evidence]
+            if sightseeing.plan_description and sightseeing.plan_description != "surprise me":
+                preference_parts.append(sightseeing.plan_description)
+            if sightseeing.local_cuisine == "local":
+                preference_parts.append("prefer local cuisine")
+            elif sightseeing.local_cuisine == "open":
+                preference_parts.append("open to any good cuisine")
+            if sightseeing.vegetarian_scope == "strict":
+                preference_parts.append("only fully vegetarian or vegan restaurants")
+            elif sightseeing.vegetarian_scope == "options":
+                preference_parts.append("restaurants with good vegetarian options")
+            effective_interests = "; ".join(
+                dict.fromkeys(part.strip() for part in preference_parts if part and part.strip())
+            )[:500]
+        else:
+            effective_interests = (
+                interests.strip()
+                or "; ".join(
+                    dict.fromkeys(part.strip() for part in taste_evidence if part and part.strip())
+                )[:500]
+            )
         count = await repo.session.scalar(
             select(func.count())
             .select_from(AuditLog)

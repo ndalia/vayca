@@ -95,7 +95,7 @@ class Settings(BaseSettings):
     places_candidate_limit: int = Field(default=100, ge=1, le=500)
     places_finalist_limit: int = Field(default=8, ge=1, le=20)
     grounding_verification_budget: int = Field(default=2, ge=0, le=2)
-    # Public browser credential: restrict to Maps Embed API and the itinerary website.
+    # Public browser value shares the Places key; restrict that key to required APIs/origins.
     google_maps_embed_api_key: str | None = Field(default=None, repr=False)
     google_routes_enabled: bool = Field(
         default=False,

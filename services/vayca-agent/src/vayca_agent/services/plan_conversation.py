@@ -34,14 +34,36 @@ def planning_confirmation(answers):
         "bus": "bus + walking",
         "driving": "taxi/rideshare",
     }[answers["transport_mode"]]
+    details = [
+        f"• Interests: {', '.join(answers['interests'])}",
+        f"• Food: {answers['food_preferences']}",
+    ]
+    if answers.get("vegetarian_scope"):
+        details.append(
+            "• Vegetarian dining: "
+            + (
+                "fully vegetarian/vegan restaurants only"
+                if answers["vegetarian_scope"] == "strict"
+                else "restaurants with good vegetarian options"
+            )
+        )
+    if answers.get("local_cuisine"):
+        details.append(
+            "• Local cuisine: "
+            + {
+                "local": "yes",
+                "open": "open to anything good",
+                "none": "no preference",
+            }[answers["local_cuisine"]]
+        )
+    if answers.get("plan_description"):
+        details.append(f"• Your style: {answers['plan_description']}")
     return {
         "key": "confirmation",
         "text": (
             "Here's what I heard:\n"
             f"• {round(answers['famous_share'] * 100)}% famous sights, "
-            f"{answers['stops_per_day']} activities a day\n"
-            f"• Interests: {', '.join(answers['interests'])}\n"
-            f"• Food: {answers['food_preferences']}\n"
+            f"{answers['stops_per_day']} activities a day\n" + "\n".join(details) + "\n"
             f"• Getting around: {transport}\n"
             f"• Must-sees: {', '.join(answers['must_see']) or 'none'}\n\n"
             "Shall I find places and build a draft for you to review? "

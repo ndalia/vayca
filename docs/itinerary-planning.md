@@ -208,11 +208,12 @@ one chronological timeline per day; filled dots mark saved events and outlined d
 proposals. Estimated transfers appear before the destination stop. All-days view orders the
 same dated sections from the start of the trip to the end.
 
-Set `GOOGLE_MAPS_EMBED_API_KEY` to a dedicated browser key restricted to **Maps Embed API**
-(`maps-embed-backend.googleapis.com`) and exact itinerary website origins. Never reuse the
-server Places key. The authenticated agenda exposes only this separate browser key. The
-page permits frames only from `https://www.google.com`, and each iframe sends only the origin
-as its referrer. Place IDs or destination-scoped addresses enter map URLs; private trip IDs,
+Set `GOOGLE_MAPS_EMBED_API_KEY` to the same value as `GOOGLE_PLACES_API_KEY`. Cloud Run maps
+both variables from `vayca-google-places-api-key`; the key must allow the Places API and
+**Maps Embed API** (`maps-embed-backend.googleapis.com`) for the itinerary website origins.
+The authenticated agenda exposes only the map value. The page permits frames only from
+`https://www.google.com`, and each iframe sends only the origin as its referrer. Place IDs or
+destination-scoped addresses enter map URLs; private trip IDs,
 notes, companions and editor tokens do not. Saved locations work after approval too.
 
 Map iframes load lazily, use the existing day's travel preference, and show ordered directions
