@@ -306,12 +306,42 @@ class WhatsAppChannelAdapter:
             "recipient_type": "individual",
             "to": message.recipient,
             "type": "text",
-            "text": {"body": message.text},
+            # WhatsApp only renders an OG card when preview_url is enabled.
+            "text": {"body": message.text, "preview_url": True},
         }
         flow = message.metadata.get("whatsapp_flow")
         choices = message.metadata.get("whatsapp_choices")
         cta = message.metadata.get("whatsapp_cta")
-        if isinstance(choices, list) and choices:
+        if message.attachments:
+            if len(message.attachments) != 1:
+                raise ValueError("WhatsApp supports one outbound image per message")
+            if choices or cta or flow:
+                raise ValueError("WhatsApp image messages cannot include interactive metadata")
+            attachment = message.attachments[0]
+            if not attachment.content_type.casefold().startswith("image/"):
+                raise ValueError("WhatsApp outbound attachments must be images")
+            source: dict[str, str]
+            if attachment.url:
+                parsed = urlparse(attachment.url)
+                if (
+                    parsed.scheme != "https"
+                    or not parsed.hostname
+                    or parsed.username
+                    or parsed.password
+                ):
+                    raise ValueError("WhatsApp image links require HTTPS without credentials")
+                source = {"link": attachment.url}
+            elif attachment.external_id:
+                source = {"id": attachment.external_id}
+            else:
+                raise ValueError("WhatsApp outbound images require a public URL or media ID")
+            payload.pop("text")
+            payload["type"] = "image"
+            payload["image"] = {
+                **source,
+                **({"caption": message.text[:1024]} if message.text else {}),
+            }
+        elif isinstance(choices, list) and choices:
             if len(choices) > 10 or len(message.text) > 1024:
                 raise ValueError("Interactive choices exceed WhatsApp limits")
             if any(

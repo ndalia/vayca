@@ -22,15 +22,21 @@ from vayca_agent.channels.whatsapp import (
     validate_whatsapp_signature,
 )
 from vayca_agent.domain.enums import Channel
-from vayca_agent.domain.messages import OutboundMessage
+from vayca_agent.domain.messages import MessageAttachment, OutboundMessage
 
 
-def message(channel: Channel, **metadata: object) -> OutboundMessage:
+def message(
+    channel: Channel,
+    *,
+    attachments: list[MessageAttachment] | None = None,
+    **metadata: object,
+) -> OutboundMessage:
     return OutboundMessage(
         tenant_id=uuid4(),
         channel=channel,
         recipient="+15555550123" if channel is not Channel.EMAIL else "traveler@example.com",
         text="Your itinerary is ready.",
+        attachments=attachments or [],
         metadata=metadata,
     )
 
@@ -255,6 +261,91 @@ async def test_whatsapp_draft_flow_send_and_completion():
         "response_json"
     ] = "bad JSON"
     assert normalize_whatsapp_inbound(payload, tenant_id=uuid4())[0].metadata["flow_response"] == {}
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_image_send_supports_public_link_and_media_id():
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"messages": [{"id": "image-message"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = WhatsAppChannelAdapter(
+            access_token="token",
+            phone_number_id="123",
+            app_secret="secret",
+            verify_token="verify",
+            client=client,
+        )
+        await adapter.send(
+            message(
+                Channel.WHATSAPP,
+                attachments=[
+                    MessageAttachment(
+                        filename="paris.png",
+                        content_type="image/png",
+                        url="https://cdn.example.com/paris.png",
+                    )
+                ],
+            )
+        )
+        await adapter.send(
+            message(
+                Channel.WHATSAPP,
+                attachments=[
+                    MessageAttachment(
+                        filename="paris.jpg",
+                        content_type="image/jpeg",
+                        external_id="media-1",
+                    )
+                ],
+            )
+        )
+        for invalid in (
+            MessageAttachment(
+                filename="private.png",
+                content_type="image/png",
+                url="http://cdn.example.com/private.png",
+            ),
+            MessageAttachment(
+                filename="notes.txt",
+                content_type="text/plain",
+                url="https://cdn.example.com/notes.txt",
+            ),
+            MessageAttachment(filename="missing.png", content_type="image/png"),
+        ):
+            with pytest.raises(ValueError):
+                await adapter.send(message(Channel.WHATSAPP, attachments=[invalid]))
+
+    assert sent[0]["type"] == "image"
+    assert sent[0]["image"] == {
+        "link": "https://cdn.example.com/paris.png",
+        "caption": "Your itinerary is ready.",
+    }
+    assert sent[1]["image"] == {"id": "media-1", "caption": "Your itinerary is ready."}
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_text_enables_link_previews():
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"messages": [{"id": "text-message"}]})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = WhatsAppChannelAdapter(
+            access_token="token",
+            phone_number_id="123",
+            app_secret="secret",
+            verify_token="verify",
+            client=client,
+        )
+        await adapter.send(message(Channel.WHATSAPP))
+
+    assert sent[0]["text"] == {"body": "Your itinerary is ready.", "preview_url": True}
 
 
 @pytest.mark.asyncio
