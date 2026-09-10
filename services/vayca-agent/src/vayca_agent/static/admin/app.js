@@ -80,7 +80,9 @@ function userCell(user) {
   cellNode.append(trigger);
   const details = document.createElement('span');
   details.className = 'subline';
-  details.textContent = [user.contact, user.channel, user.provider].filter(Boolean).join(' · ') || shortId(user.user_id);
+  details.textContent =
+    [user.contact, user.channel, user.provider].filter(Boolean).join(' · ') ||
+    shortId(user.user_id);
   cellNode.append(details);
   return cellNode;
 }
@@ -90,11 +92,18 @@ function userText(user) {
 }
 
 function matches(value, query) {
-  return String(value || '').toLowerCase().includes(query);
+  return String(value || '')
+    .toLowerCase()
+    .includes(query);
 }
 
 function searchableUser(user, query) {
-  return !query || [user.display_name, user.user_name, user.contact, user.user_id].some((value) => matches(value, query));
+  return (
+    !query ||
+    [user.display_name, user.user_name, user.contact, user.user_id].some((value) =>
+      matches(value, query),
+    )
+  );
 }
 
 function populateSelect(id, items, label, value) {
@@ -108,7 +117,10 @@ function populateSelect(id, items, label, value) {
 function populateFilters(data) {
   populateSelect(
     'user-filter',
-    (data.users || []).map((user) => ({ label: `${user.display_name} · ${user.contact || shortId(user.user_id)}`, value: user.user_id })),
+    (data.users || []).map((user) => ({
+      label: `${user.display_name} · ${user.contact || shortId(user.user_id)}`,
+      value: user.user_id,
+    })),
     'All users',
     data.filters?.user_id,
   );
@@ -133,12 +145,28 @@ function renderMetrics(data) {
   const metrics = [
     ['Known estimate', money(totals.known_cost_usd), `${number(totals.events)} measured events`],
     ['Model calls', number(totals.model_calls), `${money(totals.model_cost_usd)} model estimate`],
-    ['Provider calls', number(totals.provider_calls), `${number(totals.runs)} runs · ${number(totals.users)} users`],
-    ['Success rate', percent(health.success_rate_pct), `${number(health.failed_events)} failed · ${number(health.pending_events)} pending`],
+    [
+      'Provider calls',
+      number(totals.provider_calls),
+      `${number(totals.runs)} runs · ${number(totals.users)} users`,
+    ],
+    [
+      'Success rate',
+      percent(health.success_rate_pct),
+      `${number(health.failed_events)} failed · ${number(health.pending_events)} pending`,
+    ],
     ['Average latency', duration(health.avg_latency_ms), 'Measured call latency'],
     ['Retries', number(health.retries), `${number(health.escalations)} escalations`],
-    ['Input / output', `${number(totals.input_tokens)} / ${number(totals.output_tokens)}`, 'Tokens recorded'],
-    ['Unpriced calls', number(totals.unpriced_model_calls), 'Unknown pricing is never treated as free'],
+    [
+      'Input / output',
+      `${number(totals.input_tokens)} / ${number(totals.output_tokens)}`,
+      'Tokens recorded',
+    ],
+    [
+      'Unpriced calls',
+      number(totals.unpriced_model_calls),
+      'Unknown pricing is never treated as free',
+    ],
   ];
   const target = clear('metrics');
   metrics.forEach(([label, value, detail]) => {
@@ -246,63 +274,104 @@ function renderTables(data) {
   const tasks = clear('tasks');
   (data.by_task || []).forEach((item) => {
     if (!matches(item.label, query)) return;
-    tasks.append(row([[item.label], [number(item.calls)], [number(item.input_tokens + item.output_tokens)], [money(item.cost_usd), 'money']]));
+    tasks.append(
+      row([
+        [item.label],
+        [number(item.calls)],
+        [number(item.input_tokens + item.output_tokens)],
+        [money(item.cost_usd), 'money'],
+      ]),
+    );
   });
   if (!tasks.children.length) emptyRow(tasks, 'No matching task data.', 4);
 
   const tools = clear('tools');
   (data.by_tool || []).forEach((item) => {
     if (!matches(item.label, query)) return;
-    tools.append(row([[item.label], [number(item.events)], [number(item.calls)], [money(item.cost_usd), 'money']]));
+    tools.append(
+      row([
+        [item.label],
+        [number(item.events)],
+        [number(item.calls)],
+        [money(item.cost_usd), 'money'],
+      ]),
+    );
   });
   if (!tools.children.length) emptyRow(tools, 'No matching tool data.', 4);
 
   const users = clear('users');
   (data.users || []).forEach((user) => {
     if (!searchableUser(user, query)) return;
-    users.append(row([
-      userCell(user),
-      [number(user.runs)],
-      [percent(user.success_rate_pct)],
-      [duration(user.avg_latency_ms)],
-      [number(user.retries)],
-      [money(user.cost_usd), 'money'],
-    ]));
+    users.append(
+      row([
+        userCell(user),
+        [number(user.runs)],
+        [percent(user.success_rate_pct)],
+        [duration(user.avg_latency_ms)],
+        [number(user.retries)],
+        [money(user.cost_usd), 'money'],
+      ]),
+    );
   });
   if (!users.children.length) emptyRow(users, 'No matching users.', 6);
 
   const runs = clear('runs');
   (data.runs || []).forEach((run) => {
-    if (![run.id, run.task, run.status, run.user_name, run.contact, run.user_id].some((value) => matches(value, query))) return;
+    if (
+      ![run.id, run.task, run.status, run.user_name, run.contact, run.user_id].some((value) =>
+        matches(value, query),
+      )
+    )
+      return;
     const trace = button('Open trace', 'runId', run.id, 'link-button');
-    runs.append(row([
-      [shortId(run.id), 'id'],
-      [userText(run)],
-      [`${run.task || '—'} · ${run.status || '—'}`, run.status === 'failed' ? 'status-cell failed' : 'status-cell'],
-      [number(run.steps)],
-      [duration(run.latency_ms)],
-      [money(run.cost_usd), 'money'],
-      trace,
-    ]));
+    runs.append(
+      row([
+        [shortId(run.id), 'id'],
+        [userText(run)],
+        [
+          `${run.task || '—'} · ${run.status || '—'}`,
+          run.status === 'failed' ? 'status-cell failed' : 'status-cell',
+        ],
+        [number(run.steps)],
+        [duration(run.latency_ms)],
+        [money(run.cost_usd), 'money'],
+        trace,
+      ]),
+    );
   });
   if (!runs.children.length) emptyRow(runs, 'No matching runs.', 7);
 
   const events = clear('events');
   (data.events || []).forEach((event) => {
-    if (![event.user_name, event.contact, event.user_id, event.run_id, event.provider, event.product, event.task].some((value) => matches(value, query))) return;
+    if (
+      ![
+        event.user_name,
+        event.contact,
+        event.user_id,
+        event.run_id,
+        event.provider,
+        event.product,
+        event.task,
+      ].some((value) => matches(value, query))
+    )
+      return;
     const user = document.createElement('td');
     user.textContent = userText(event);
     const provider = document.createElement('td');
     provider.textContent = `${event.provider || '—'} · ${event.product || '—'}`;
-    const run = event.run_id ? button(shortId(event.run_id), 'runId', event.run_id, 'link-button id') : cell('—');
-    events.append(row([
-      [when(event.occurred_at), 'muted'],
-      user,
-      provider,
-      [event.task],
-      [money(event.amount_usd), 'money'],
-      [event.status || '—', event.status === 'failed' ? 'status-cell failed' : 'status-cell'],
-    ]));
+    const run = event.run_id
+      ? button(shortId(event.run_id), 'runId', event.run_id, 'link-button id')
+      : cell('—');
+    events.append(
+      row([
+        [when(event.occurred_at), 'muted'],
+        user,
+        provider,
+        [event.task],
+        [money(event.amount_usd), 'money'],
+        [event.status || '—', event.status === 'failed' ? 'status-cell failed' : 'status-cell'],
+      ]),
+    );
     events.lastElementChild.children[0].title = event.run_id || '';
     events.lastElementChild.children[1].title = event.user_id || '';
     events.lastElementChild.children[2].append(document.createTextNode(' '));
@@ -379,7 +448,12 @@ function renderTrace(trace) {
 
 function queryParams() {
   const params = new URLSearchParams({ days: $('window').value });
-  [['user_id', 'user-filter'], ['provider', 'provider-filter'], ['task', 'task-filter'], ['status', 'status-filter']].forEach(([key, id]) => {
+  [
+    ['user_id', 'user-filter'],
+    ['provider', 'provider-filter'],
+    ['task', 'task-filter'],
+    ['status', 'status-filter'],
+  ].forEach(([key, id]) => {
     if ($(id).value) params.set(key, $(id).value);
   });
   return params;
@@ -401,7 +475,8 @@ async function load() {
     renderProviders(state.report);
     renderCoverage(state.report);
     renderTables(state.report);
-    $('status').textContent = `Updated just now · ${state.report.window.days}-day window · ${number(state.report.totals.events)} events in scope`;
+    $('status').textContent =
+      `Updated just now · ${state.report.window.days}-day window · ${number(state.report.totals.events)} events in scope`;
   } catch (error) {
     $('status').className = 'status error';
     $('status').textContent = error instanceof Error ? error.message : 'Cost report unavailable.';
@@ -444,11 +519,15 @@ document.addEventListener('click', (event) => {
 
 $('refresh').addEventListener('click', load);
 $('window').addEventListener('change', load);
-['user-filter', 'provider-filter', 'task-filter', 'status-filter'].forEach((id) => $(id).addEventListener('change', load));
+['user-filter', 'provider-filter', 'task-filter', 'status-filter'].forEach((id) =>
+  $(id).addEventListener('change', load),
+);
 $('search').addEventListener('input', () => state.report && renderTables(state.report));
 $('clear-filters').addEventListener('click', () => {
   $('search').value = '';
-  ['user-filter', 'provider-filter', 'task-filter', 'status-filter'].forEach((id) => ($(id).value = ''));
+  ['user-filter', 'provider-filter', 'task-filter', 'status-filter'].forEach(
+    (id) => ($(id).value = ''),
+  );
   load();
 });
 $('close-trace').addEventListener('click', () => $('trace-dialog').close());
