@@ -299,6 +299,12 @@ def plan_intent(text):
     if re.search(r"\b(?:add|move|change|reschedule|shift|push|cancel|remove|swap)\b", text):
         return "edit"
     if re.search(
+        r"\b(?:dinner|lunch|breakfast|meeting|museum|activity)\b.{0,60}"
+        r"\b(?:at|on|tomorrow|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+        text,
+    ):
+        return "edit"
+    if re.search(
         r"\b(?:(?:show|view|open|edit|see|send|share|pull up|look at).{0,50}"
         r"(?:plan|trip|itinerary|agenda|schedule)|(?:what's|whats|what is|what are).{0,30}"
         r"(?:my|our|the) (?:plan|plans|itinerary|agenda)|what (?:am i|are we) doing|"
@@ -501,7 +507,7 @@ def agenda_text(view):
     return "\n".join(lines)[:3300]
 
 
-async def plan_reply(coordinator, envelope):
+async def plan_reply(coordinator, envelope, *, resolved_intent=None):
     from .runtime import _query_intent
 
     clicked = str(envelope.metadata.get("interactive_reply_id") or "")
@@ -823,6 +829,14 @@ async def plan_reply(coordinator, envelope):
         text = f"{prior}\nUser clarification: {envelope.text}" if continuing else envelope.text
     if answering_interests:
         text = question["query"]
+    if resolved_intent == "full_plan":
+        # Preserve the original request; the prefix keeps the existing questionnaire/draft path.
+        text = f"Plan my trip. {text}"
+        resolved_intent = "recommend"
+    elif resolved_intent in {"recommend", "view", "edit"}:
+        # Persist a routable query when the existing flow needs a later preference/trip answer.
+        prefix = {"recommend": "Recommend", "view": "Show my itinerary", "edit": "Change plan"}
+        text = f"{prefix[resolved_intent]}: {text}"
     # A stale creation prompt must not hijack an explicit request to plan an existing trip.
     pending_creation = (
         None if is_trip_planning_request(text) else metadata.get("pending_trip_creation")
@@ -835,7 +849,7 @@ async def plan_reply(coordinator, envelope):
     if (
         planning_answers is None
         and creation is not None
-        and (is_trip_creation_request(text) or pending_creation)
+        and (is_trip_creation_request(text) or pending_creation or resolved_intent == "create")
     ):
         if not creation.destination:
             return await _create_trip_reply(
@@ -859,7 +873,15 @@ async def plan_reply(coordinator, envelope):
                 else envelope.envelope_id
             ),
         )
-    if not answering_interests and not continuing and not plan_request(text):
+    if resolved_intent == "create":
+        return await _create_trip_reply(
+            coordinator,
+            envelope,
+            creation
+            or parse_trip_request("Create a trip", reference_date=envelope.timestamp.date()),
+            str(envelope.envelope_id),
+        )
+    if not answering_interests and not continuing and not (resolved_intent or plan_intent(text)):
         return None
     if len(text) > 2000:
         return "Please send one plan at a time, under 2,000 characters."
@@ -918,7 +940,7 @@ async def plan_reply(coordinator, envelope):
                 return "Your trip preferences changed. Please send your preferences again."
             metadata = {**metadata, "trip_interests": interests, "recommendation_question": None}
     lowered = text.casefold()
-    intent = plan_intent(text)
+    intent = resolved_intent or plan_intent(text)
     if intent == "recommend":
         from vayca_agent.recommendation import RecommendationMode
 

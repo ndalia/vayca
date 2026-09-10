@@ -6,6 +6,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 from tests.integration.test_channel_linking import envelope, setup
+from tests.integration.test_conversation_intent import IntentProvider
 from tests.integration.test_inbox import runtime_for
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
@@ -14,16 +15,19 @@ from vayca_agent.db.models import Conversation, OutboundDelivery, TripItem
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.recommendation import Place, StaticPlaceProvider
 from vayca_agent.services.inbox import process, receive
+from vayca_agent.services.modeling import ModelRouter, ModelTier
 from vayca_agent.services.plans import PlanInput, issue_grant, save_plan
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("scenario", ["existing_10", "existing_7", "new_7"])
+@pytest.mark.parametrize("scenario", ["existing_10", "existing_7", "new_7", "semantic_7"])
 async def test_questions_precede_search_and_full_draft_survives_new_link(engine, scenario):  # noqa: F811
     day_count = 10 if scenario == "existing_10" else 7
     expected_stops = day_count * 5
     factory, tenant, _, owner, peer = await setup(engine)
     runtime = runtime_for(factory, [])
+    classifier = IntentProvider()
+    runtime.coordinator.model_router = ModelRouter({ModelTier.FAST: classifier})
     runtime.coordinator.itinerary_base_url = "https://example.com"
     runtime.coordinator.recommendation_backend = "google_places"
     runtime.coordinator.place_provider = StaticPlaceProvider(
@@ -107,7 +111,11 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
             trip = await uow.repo.get_trip(tenant, UUID(row.metadata_json["active_trip_id"]))
     else:
         first = await send(
-            "Give me a whole itinerary for Paris" if scenario == "existing_10" else "Plan my trip"
+            "Could you sort out every day of that week for us?"
+            if scenario == "semantic_7"
+            else "Give me a whole itinerary for Paris"
+            if scenario == "existing_10"
+            else "Plan my trip"
         )
         assert f"whole {day_count}-day" in first["text"]
     assert "balance" in first["text"]
@@ -172,3 +180,4 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
         )
     next_request = await send("More recommendations for Paris")
     assert "balance" in next_request["text"]  # Stored tastes never bypass confirmation.
+    assert len(classifier.calls) == (1 if scenario == "semantic_7" else 0)

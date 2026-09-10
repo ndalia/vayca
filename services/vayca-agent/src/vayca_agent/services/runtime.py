@@ -389,6 +389,11 @@ class Runtime:
         """Answer safe read-only WhatsApp queries without invoking the disruption graph."""
 
         from .booking_evidence import evidence_query
+        from .conversation_intent import INTENT_CHOICES, clarify, classify
+
+        choice = INTENT_CHOICES.get(str(envelope.metadata.get("interactive_reply_id") or ""))
+        if choice:
+            envelope = envelope.model_copy(update={"text": choice})
 
         search = evidence_query(envelope.text)
         intent = "evidence" if search else _query_intent(envelope.text)
@@ -408,7 +413,13 @@ class Runtime:
             if reply is not None:
                 return reply
         if intent is None:
+            from .conversation_learning import learning_candidate
+
             learner = getattr(self.coordinator, "learn_from_message", None)
+            learning_attempted = bool(
+                getattr(self.coordinator, "learning_model", None)
+                and learning_candidate(envelope.text)
+            )
             if callable(learner):
                 reply = await learner(envelope)
                 if reply is not None:
@@ -418,10 +429,15 @@ class Runtime:
                 for word in ("delay", "cancel", "missed", "disruption")
             ):
                 return None
-            return (
-                "I'm here to help with your trip. Send booking screenshots, or ask “show my trip”, "
-                "“when is my flight?”, or “what is the weather when I go?”."
-            )
+            if isinstance(self.coordinator, ApplicationCoordinator):
+                intent = None if learning_attempted else await classify(self.coordinator, envelope)
+                if intent in {"full_plan", "recommend", "view", "edit", "create"}:
+                    reply = await plan_reply(self.coordinator, envelope, resolved_intent=intent)
+                    return reply if reply is not None else await clarify(self.coordinator, envelope)
+                if intent is None:
+                    return await clarify(self.coordinator, envelope)
+            else:
+                return "Would you like to plan your days, find recommendations, or view your trip?"
         selector = getattr(self.coordinator, "get_query_trip", None)
         getter = getattr(self.coordinator, "get_latest_trip", None)
         if getter is None:
@@ -1119,7 +1135,7 @@ def _query_intent(text: str) -> str | None:
         return "trip"
     if disruption_signal and not question:
         return None
-    if any(word in lowered for word in ("weather", "forecast", "rain", "temperature", "snow")):
+    if re.search(r"\b(?:weather|forecast|rain(?:y|ing)?|temperatures?|snow(?:y|ing)?)\b", lowered):
         return "weather"
     if any(word in lowered for word in ("traveler", "travellers", "passenger", "who is")):
         return "travelers"
@@ -1142,24 +1158,29 @@ def _query_intent(text: str) -> str | None:
         _flight_code(text) or any(word in lowered for word in status_clues)
     ):
         return "status"
-    if any(
-        word in lowered
-        for word in (
-            "itinerary",
-            "my trip",
-            "what trip",
-            "which trip",
-            "remember my trip",
-            "do you remember",
-            "list trips",
-            "show trips",
-            "trip summary",
-            "flight legs",
-            "what's next",
-            "whats next",
-            "my flights",
-            "what are my flights",
-            "show flights",
+    if (
+        lowered.strip().rstrip(".!?") in {"my trip", "my trips"}
+        or re.search(
+            r"\b(?:what|which|where|when|show|list|summarize|recap)\b.{0,45}\btrips?\b", lowered
+        )
+        or any(
+            word in lowered
+            for word in (
+                "itinerary",
+                "what trip",
+                "which trip",
+                "remember my trip",
+                "do you remember",
+                "list trips",
+                "show trips",
+                "trip summary",
+                "flight legs",
+                "what's next",
+                "whats next",
+                "my flights",
+                "what are my flights",
+                "show flights",
+            )
         )
     ):
         return "trip"

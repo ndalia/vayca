@@ -152,7 +152,7 @@ async def test_greeting_and_unsupported_media_do_not_run_disruption_graph():
         }
     )
     await runtime.process_message(envelope, thread_id="hello")
-    assert "I'm here" in coordinator.replies[0]
+    assert "Would you like to plan your days" in coordinator.replies[0]
     await runtime.process_webhook(
         provider="whatsapp",
         webhook_id="unsupported",
@@ -423,6 +423,9 @@ def test_status_questions_with_delay_or_cancellation_use_the_live_status_seam() 
 def test_natural_trip_list_questions_use_trip_intent() -> None:
     assert _query_intent("What trips do you remember?") == "trip"
     assert _query_intent("What trips do I have?") == "trip"
+    assert _query_intent("Could you flesh out my trip for me?") is None
+    assert _query_intent("I'd enjoy a scenic train ride") is None
+    assert _query_intent("Will it be rainy?") == "weather"
 
 
 def test_weather_location_parser_keeps_city_names_and_avoids_common_word_airports() -> None:

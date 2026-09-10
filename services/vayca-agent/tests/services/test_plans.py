@@ -39,7 +39,12 @@ def test_conversational_plan_routes_and_private_button():
         "Make me an itinerary for Paris",
     ):
         assert plan_intent(query) == "recommend", query
-    for query in ("Move it back an hour", "Cancel lunch", "Add the second option"):
+    for query in (
+        "Move it back an hour",
+        "Cancel lunch",
+        "Add the second option",
+        "Dinner Friday at Spinasse at 7 pm",
+    ):
         assert plan_intent(query) == "edit" and plan_request(query)
     for query in (
         "What's the weather?",
