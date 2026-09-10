@@ -105,6 +105,28 @@ test('compact date and time labels preserve local clocks across midnight', () =>
   assert.equal(vm.runInContext('durationText(90)', b.context), '1h 30m');
 });
 
+test('day chapter numbers count calendar days from trip start across years and DST', () => {
+  const b = browser();
+  b.context.document.createElement = (tag) => ({
+    tag,
+    children: [],
+    append(...children) {
+      this.children.push(...children);
+    },
+    setAttribute() {},
+  });
+  for (const [start, day, label] of [
+    ['2026-10-01', '2026-10-02', 'DAY 02'],
+    ['2026-12-31', '2027-01-02', 'DAY 03'],
+    ['2026-03-07', '2026-03-09', 'DAY 03'],
+  ]) {
+    vm.runInContext(`view = {trip: {starts_on: '${start}'}}`, b.context);
+    const header = vm.runInContext(`dayHeader('${day}', '1 saved')`, b.context);
+    assert.equal(header.children[0].textContent, label);
+    assert.equal(header.children[2].children[0].dateTime, day);
+  }
+});
+
 test('free map links encode only locations and safely limit consecutive-stop directions', () => {
   const b = browser('?trip=private-trip', '#private-token');
   const item = {

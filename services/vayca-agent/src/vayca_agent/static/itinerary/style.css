@@ -834,40 +834,14 @@ a {
 }
 
 .calendar-heading {
-  display: flex;
-  align-items: center;
-  gap: 18px;
   margin: 24px 0 18px;
 }
-.calendar-date {
-  display: grid;
-  text-align: center;
-  width: 66px;
-  flex-shrink: 0;
-  border: 1px solid var(--sand);
-  border-radius: 5px;
-  overflow: hidden;
-  background: #faf5ec;
-}
-.calendar-month {
-  background: var(--accent);
-  color: white;
-  font: 600 10px system-ui;
+.day-number {
+  display: block;
+  color: var(--accent);
+  font: 600 11px system-ui;
   letter-spacing: 1px;
-  text-transform: uppercase;
-  padding: 4px;
-}
-.calendar-date strong {
-  font:
-    400 30px Georgia,
-    serif;
-  line-height: 1.2;
-  padding-top: 3px;
-}
-.calendar-weekday {
-  font-size: 11px;
-  padding-bottom: 5px;
-  color: var(--muted);
+  margin-bottom: 4px;
 }
 .calendar-heading .day-heading {
   font-size: 24px;

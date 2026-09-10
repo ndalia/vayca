@@ -389,27 +389,19 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
 function dayHeader(day, summary) {
   if (day === 'unscheduled') return element('h2', 'Ideas without a date', 'day-heading');
   const header = element('header', null, 'calendar-heading');
-  const calendar = element('time', null, 'calendar-date');
-  calendar.dateTime = day;
-  calendar.setAttribute(
+  if (view.trip.starts_on) {
+    const number = Math.round((Date.parse(day) - Date.parse(view.trip.starts_on)) / 86400000) + 1;
+    header.append(element('span', 'DAY ' + String(number).padStart(2, '0'), 'day-number'));
+  }
+  const date = element('time', dayText(day, { month: 'long', day: 'numeric' }));
+  date.dateTime = day;
+  date.setAttribute(
     'aria-label',
     dayText(day, { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' }),
   );
-  calendar.append(
-    element('span', dayText(day, { month: 'short' }), 'calendar-month'),
-    element('strong', Number(day.slice(8, 10))),
-    element('span', dayText(day, { weekday: 'short' }), 'calendar-weekday'),
-  );
-  const copy = element('div');
-  copy.append(
-    element('h2', dayText(day, { weekday: 'long' }), 'day-heading'),
-    element(
-      'p',
-      dayText(day, { month: 'long', day: 'numeric', year: 'numeric' }) + ' · ' + summary,
-      'summary-meta',
-    ),
-  );
-  header.append(calendar, copy);
+  const metadata = element('p', null, 'summary-meta');
+  metadata.append(date, ' · ' + summary);
+  header.append(element('h2', dayText(day, { weekday: 'long' }), 'day-heading'), metadata);
   return header;
 }
 function connectEvents(section) {

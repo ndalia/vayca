@@ -195,7 +195,8 @@ and synthetic browser checks of the phone layout, day filtering, changes and app
 
 ## Calendar days and Google map embeds
 
-Each date has a calendar tile with month, date and weekday. Saved and proposed events share
+Each day has a small DAY 01 label, a weekday heading and its month/date underneath. Day numbers
+count from the trip start, including days without events. Saved and proposed events share
 one chronological timeline per day; filled dots mark saved events and outlined dots mark
 proposals. Estimated transfers appear before the destination stop. All-days view orders the
 same dated sections from the start of the trip to the end.
