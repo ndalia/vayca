@@ -5,7 +5,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from vayca_agent.channels.console import ConsoleChannelAdapter
@@ -50,6 +50,7 @@ async def engine() -> AsyncEngine:
     assert TEST_DATABASE_URL is not None
     value = create_engine(TEST_DATABASE_URL)
     async with value.begin() as connection:
+        await connection.execute(text("CREATE EXTENSION IF NOT EXISTS postgis"))
         await connection.run_sync(Base.metadata.create_all)
     yield value
     async with value.begin() as connection:
