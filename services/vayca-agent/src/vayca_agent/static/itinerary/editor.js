@@ -17,7 +17,8 @@ addEventListener('pageshow', (event) => {
 let view,
   editing = null,
   requestId = null,
-  loading = false;
+  loading = false,
+  savingDay = false;
 const form = $('plan-form');
 const element = (tag, text, cls) => {
   const node = document.createElement(tag);
@@ -108,7 +109,7 @@ async function api(path = '', options = {}) {
   return data;
 }
 async function load() {
-  if (loading) return;
+  if (loading || savingDay) return;
   loading = true;
   $('workspace').hidden = true;
   $('trip-name').textContent = 'Loading your itinerary…';
@@ -122,7 +123,7 @@ async function load() {
     }
     $('message').textContent = '';
     $('workspace').hidden = false;
-    $('trip-name').textContent = view.trip.name;
+    $('trip-name').textContent = view.trip.destination || view.trip.name;
     $('dates').textContent =
       dayText(view.trip.starts_on, { month: 'short', day: 'numeric' }) +
       (view.trip.ends_on !== view.trip.starts_on
@@ -134,18 +135,27 @@ async function load() {
     const plans = view.items.length - flights;
     $('subtitle').textContent = [
       flights ? `${flights} flight${flights === 1 ? '' : 's'}` : '',
-      plans ? `${plans} plan${plans === 1 ? '' : 's'}` : 'Room for a little adventure',
+      view.trip.name !== view.trip.destination ? view.trip.name : '',
+      plans
+        ? `${plans} plan${plans === 1 ? '' : 's'}`
+        : view.recommendations?.itinerary
+          ? 'Draft for your review'
+          : 'Plan this trip in WhatsApp',
     ]
       .filter(Boolean)
       .join(' · ');
     const current = $('day').value;
     $('day').replaceChildren(new Option('All days', 'all'));
     const days = [
-      ...new Set(view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean)),
+      ...new Set([
+        ...view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean),
+        ...(view.recommendations?.itinerary?.days.map((day) => day.date) || []),
+      ]),
     ].sort();
     days.forEach((day) => $('day').add(new Option(dayText(day), day)));
     $('day').add(new Option('Unscheduled', 'unscheduled'));
     if ([...$('day').options].some((o) => o.value === current)) $('day').value = current;
+    renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
     render();
     renderRecommendations(view.recommendations);
@@ -267,7 +277,7 @@ function render() {
     });
     timeline.append(section);
   }
-  if (!groups.size)
+  if (!groups.size && !view.recommendations?.itinerary)
     timeline.append(
       element('p', 'Nothing planned here yet. Add a plan, or leave room to explore.', 'empty'),
     );
@@ -319,7 +329,33 @@ form.addEventListener('submit', async (event) => {
 });
 $('close').addEventListener('click', () => $('editor').close());
 $('cancel').addEventListener('click', () => $('editor').close());
-$('day').addEventListener('change', render);
+function renderDayTabs() {
+  $('day-tabs').replaceChildren();
+  [...$('day').options].forEach((option) => {
+    if (option.value === 'unscheduled' && !view.items.some((item) => !item.starts_local)) return;
+    const button = element(
+      'button',
+      option.value === 'all'
+        ? 'All days'
+        : option.value === 'unscheduled'
+          ? 'Ideas'
+          : dayText(option.value, { weekday: 'short' }) + ' ' + Number(option.value.slice(8, 10)),
+    );
+    if (option.value === $('day').value) button.setAttribute('aria-current', 'date');
+    button.addEventListener('click', () => {
+      $('day').value = option.value;
+      renderDayTabs();
+      render();
+      renderRecommendations(view.recommendations);
+    });
+    $('day-tabs').append(button);
+  });
+}
+$('day').addEventListener('change', () => {
+  renderDayTabs();
+  render();
+  renderRecommendations(view.recommendations);
+});
 $('add').addEventListener('click', () => openEditor());
 $('refresh').addEventListener('click', load);
 function refreshOnReturn() {
@@ -420,9 +456,14 @@ function routeSketch(options) {
   figure.append(distances);
   return figure;
 }
+async function saveDay(plans) {
+  for (const plan of plans) await api('/items', { method: 'POST', body: JSON.stringify(plan) });
+}
 function renderRecommendations(result) {
+  view.recommendations = result;
   $('options').replaceChildren();
   $('research-message').textContent = result?.notice || '';
+  document.querySelector('.research').hidden = result?.itinerary?.target_count === 0;
   if (!result?.options?.length) return;
   document.querySelector('.research').open = true;
   const used = new Set(result.itinerary?.days.flatMap((day) => day.option_indices) || []);
@@ -430,59 +471,49 @@ function renderRecommendations(result) {
     const row = element('article', null, 'plan outing draft-card');
     const heading = element('div', null, 'draft-heading');
     const copy = element('div', null, 'summary-copy');
+    const clock = element('div', null, 'draft-clock');
+    clock.append(element('strong', scheduled ? scheduled.starts_local.slice(11, 16) : 'Anytime'));
+    if (scheduled) clock.append(element('small', 'to ' + scheduled.ends_local.slice(11, 16)));
     copy.append(
-      element(
-        'span',
-        scheduled
-          ? (scheduled.meal ? 'LUNCH · ' : 'SUGGESTED · ') +
-              clockText(scheduled.starts_local) +
-              '–' +
-              clockText(scheduled.ends_local)
-          : 'UNSCHEDULED IDEA',
-        'draft-time',
-      ),
+      element('span', scheduled?.meal ? 'LUNCH' : 'STOP ' + (position || '·'), 'draft-time'),
       element('h3', option.title),
-      element('p', option.location, 'summary-meta'),
     );
-    heading.append(element('span', position || '◇', 'item-icon'), copy);
+    heading.append(clock, copy);
     row.append(
       heading,
       element(
         'p',
         option.description ||
-          (option.categories?.length
-            ? option.categories[0].replaceAll('_', ' ') + ' · ' + option.location
-            : 'A description is not available from this source yet.'),
+          (option.categories?.[0]?.replaceAll('_', ' ') || 'Place to explore') +
+            ' · ' +
+            option.location,
         'place-description',
       ),
     );
-    if (scheduled)
+    if (scheduled?.travel_minutes)
       row.append(
         element(
           'p',
-          '~' +
-            durationText(scheduled.visit_minutes) +
-            ' visit · ' +
-            (scheduled.travel_source === 'unknown_transfer'
-              ? 'Check transfer to this stop'
-              : scheduled.travel_minutes
-                ? '~' +
-                  scheduled.travel_minutes +
-                  ' min estimated ' +
-                  {
-                    walking: 'walk',
-                    transit: 'public transit',
-                    metro: 'metro',
-                    bus: 'bus',
-                    driving: 'taxi/rideshare',
-                  }[scheduled.travel_mode || 'walking'] +
-                  ' + buffer from previous stop'
-                : 'First stop'),
-          'summary-meta',
+          'Est. ' +
+            scheduled.travel_minutes +
+            ' min ' +
+            {
+              walking: 'walk',
+              transit: 'public transit',
+              metro: 'metro',
+              bus: 'bus',
+              driving: 'taxi/rideshare',
+            }[scheduled.travel_mode || 'walking'] +
+            ' from previous stop, including buffer',
+          'transfer',
         ),
       );
     const detail = element('details', null, 'draft-evidence');
-    detail.append(element('summary', 'Why this place & sources'), element('p', option.reason));
+    detail.append(
+      element('summary', 'Details & source'),
+      element('p', option.location),
+      element('p', option.reason),
+    );
     if (scheduled)
       detail.append(
         element(
@@ -502,7 +533,8 @@ function renderRecommendations(result) {
     const actions = element('div', null, 'option-actions');
     const plan = recommendationPlan(option, suggestedDate, scheduled, view.trip.timezone);
     const saveId = crypto.randomUUID();
-    const accept = element('button', scheduled ? 'OK, add to plan' : 'Add as an idea', 'primary');
+    const accept = element('button', scheduled ? 'Keep' : 'Keep as idea', 'quiet');
+    accept.setAttribute('aria-label', 'Keep ' + option.title);
     const feedback = element('p', '', 'hint');
     feedback.setAttribute('role', 'status');
     accept.addEventListener('click', async () => {
@@ -523,7 +555,17 @@ function renderRecommendations(result) {
     });
     const edit = element('button', 'Change details', 'quiet');
     edit.addEventListener('click', () => openEditor(plan));
-    actions.append(accept, edit);
+    const changePanel = element('div', null, 'change-options');
+    changePanel.hidden = true;
+    const changeToggle = element('button', 'Change', 'quiet');
+    changeToggle.setAttribute('aria-expanded', 'false');
+    changeToggle.setAttribute('aria-label', 'Change ' + option.title);
+    changeToggle.addEventListener('click', () => {
+      changePanel.hidden = !changePanel.hidden;
+      changeToggle.setAttribute('aria-expanded', String(!changePanel.hidden));
+    });
+    actions.append(accept, changeToggle);
+    changePanel.append(edit);
     if (suggestedDate) {
       const reject = element('button', 'Reject this stop', 'quiet');
       reject.addEventListener('click', async () => {
@@ -541,7 +583,7 @@ function renderRecommendations(result) {
           reject.disabled = false;
         }
       });
-      actions.append(reject);
+      changePanel.append(reject);
       const change = element('button', 'Substitute', 'quiet');
       const choices = element('div', null, 'substitutions');
       choices.hidden = true;
@@ -597,9 +639,9 @@ function renderRecommendations(result) {
             'hint',
           ),
         );
-      actions.append(change);
-      row.append(actions, choices);
-    } else row.append(actions);
+      changePanel.append(change, choices);
+    }
+    row.append(actions, changePanel);
     if (option.kind === 'dining' && option.reservation_url) {
       const reserve = element('a', 'Reserve ↗', 'reserve');
       reserve.href = option.reservation_url;
@@ -615,70 +657,107 @@ function renderRecommendations(result) {
     const draft = result.itinerary;
     $('research-message').textContent =
       `${draft.planned_count} of ${draft.target_count} new stops. ` +
-      (draft.interest_summary ? `Your focus: ${draft.interest_summary}. ` : '') +
       'Suggested times · ' +
       view.trip.timezone;
     if (draft.unfulfilled_must_see?.length)
       $('options').append(
         element('p', 'Could not fit or verify: ' + draft.unfulfilled_must_see.join(', '), 'hint'),
       );
+    const assumptions = element('details', null, 'draft-evidence draft-settings');
+    assumptions.append(element('summary', 'Preferences & timing notes'));
+    if (draft.interest_summary)
+      assumptions.append(element('p', 'Your focus: ' + draft.interest_summary));
     if (draft.food_summary)
-      $('options').append(
+      assumptions.append(
         element(
           'p',
           'Food: ' +
             draft.food_summary +
             ' · Getting around: ' +
             (draft.transport_mode || 'walking'),
-          'hint',
         ),
       );
-    const assumptions = element('details', null, 'draft-evidence');
-    assumptions.append(
-      element('summary', 'Timing & travel assumptions'),
-      element('p', draft.notice),
-    );
+    assumptions.append(element('p', draft.notice));
     $('options').append(assumptions);
-    draft.days.forEach((day) => {
-      const group = element('section', null, 'day-section draft-day');
-      group.append(
-        element(
-          'h2',
-          dayText(day.date) + ' · ' + day.option_indices.length + ' suggestions',
-          'day-heading',
-        ),
-      );
-      if (day.existing_item_ids.length)
+    draft.days
+      .filter((day) => $('day').value === 'all' || $('day').value === day.date)
+      .forEach((day) => {
+        const group = element('section', null, 'day-section draft-day');
         group.append(
           element(
-            'p',
-            day.existing_item_ids.length + ' existing plans kept in your timeline.',
-            'hint',
+            'h2',
+            dayText(day.date) + ' · ' + day.option_indices.length + ' suggestions',
+            'day-heading',
           ),
         );
-      const sketch = routeSketch(day.option_indices.map((index) => result.options[index]));
-      if (sketch) group.append(sketch);
-      day.option_indices.forEach((index, position) =>
-        renderOption(
-          result.options[index],
-          group,
-          day.date,
-          day.schedule?.find((stop) => stop.option_index === index),
-          position + 1,
-        ),
-      );
-      if (day.unfilled_stops)
-        group.append(
-          element(
-            'p',
-            day.unfilled_stops +
-              ' open slots — no more nearby places fit the checked time windows.',
-            'hint',
+        if (day.existing_item_ids.length)
+          group.append(
+            element(
+              'p',
+              day.existing_item_ids.length + ' existing plans kept in your timeline.',
+              'hint',
+            ),
+          );
+        const sketch = routeSketch(day.option_indices.map((index) => result.options[index]));
+        if (sketch) group.append(sketch);
+        day.option_indices.forEach((index, position) =>
+          renderOption(
+            result.options[index],
+            group,
+            day.date,
+            day.schedule?.find((stop) => stop.option_index === index),
+            position + 1,
           ),
         );
-      (day.warnings || []).forEach((warning) => group.append(element('p', warning, 'optional')));
-      $('options').append(group);
-    });
+        if (day.unfilled_stops)
+          group.append(
+            element(
+              'p',
+              day.unfilled_stops +
+                ' open slots — no more nearby places fit the checked time windows.',
+              'hint',
+            ),
+          );
+        const scheduledPlans = (day.schedule || []).map((stop) => ({
+          ...recommendationPlan(
+            result.options[stop.option_index],
+            day.date,
+            stop,
+            view.trip.timezone,
+          ),
+          request_id: crypto.randomUUID(),
+        }));
+        if (scheduledPlans.length) {
+          const approval = element('div', null, 'day-approval');
+          const approve = element('button', 'Approve this day', 'primary');
+          const status = element('p', '', 'hint');
+          status.setAttribute('role', 'status');
+          approve.addEventListener('click', async () => {
+            savingDay = true;
+            $('workspace')
+              .querySelectorAll('button')
+              .forEach((button) => (button.disabled = true));
+            status.textContent = 'Saving your day…';
+            try {
+              await saveDay(scheduledPlans);
+              savingDay = false;
+              await load();
+              $('message').textContent = 'Day approved. Your stops are saved.';
+            } catch (error) {
+              status.textContent = error.message + ' Any saved stops are kept; retry to finish.';
+            } finally {
+              savingDay = false;
+              $('workspace')
+                .querySelectorAll('button')
+                .forEach((button) => (button.disabled = false));
+            }
+          });
+          approval.append(approve, status);
+          group.append(approval);
+        }
+        (day.warnings || []).forEach((warning) => group.append(element('p', warning, 'optional')));
+        $('options').append(group);
+      });
     $('options').append(
       element(
         'p',

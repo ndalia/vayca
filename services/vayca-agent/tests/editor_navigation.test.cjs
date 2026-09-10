@@ -214,3 +214,23 @@ test('route sketch distances are geographic and missing coordinates do not becom
     null,
   );
 });
+
+test('day approval stops on failure and retries with the same idempotency IDs', async () => {
+  const b = browser();
+  const calls = [];
+  let fail = true;
+  b.context.fetch = async (_url, request) => {
+    const plan = JSON.parse(request.body);
+    calls.push(plan.request_id);
+    if (plan.request_id === 'second' && fail) {
+      fail = false;
+      return { ok: false, status: 503, json: async () => ({ detail: 'Try again' }) };
+    }
+    return { ok: true, json: async () => ({ id: plan.request_id }) };
+  };
+  b.context.dayPlans = [{ request_id: 'first' }, { request_id: 'second' }, { request_id: 'third' }];
+  await assert.rejects(vm.runInContext('saveDay(dayPlans)', b.context), /Try again/);
+  assert.deepEqual(calls, ['first', 'second']);
+  await vm.runInContext('saveDay(dayPlans)', b.context);
+  assert.deepEqual(calls, ['first', 'second', 'first', 'second', 'third']);
+});

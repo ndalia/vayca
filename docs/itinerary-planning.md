@@ -174,3 +174,20 @@ routes, traffic times, or ticket availability. Provider field and restriction be
 Local live data remains in the existing `vayca` database. Test data is isolated in
 `vayca_intake_test_0904`. No production deployment, booking action, invitation, reminder send,
 or camera-roll import was performed.
+
+## Sand and olive review design
+
+The user-approved review palette uses warm sand `#F4EBDD`, ink navy `#233044`, olive
+`#59633A`, sand dividers `#D7C3AA`, and secondary text `#66594F`. This explicitly replaces
+the earlier cobalt rule for the private itinerary editor. The native app and marketing site
+are unchanged. System fonts and Georgia supply the editorial type without external font requests.
+
+Review uses underlined day navigation, flat timeline rows, a compact coordinate sketch, and
+**Keep** / **Change** controls. Change reveals editing, rejection and sourced substitutions.
+The sketch remains a geographic diagram, not a street map. Preferences stay in WhatsApp.
+**Approve this day** saves the displayed stops through the existing owned, idempotent item API.
+Requests run sequentially, stop on failure and reuse the same request IDs when retried; saved
+stops are preserved. Controls are disabled during this action to avoid overlapping approvals.
+
+Verification includes a regression for interrupted day approval, the full workspace/agent gate,
+and synthetic browser checks of the phone layout, day filtering, changes and approval.
