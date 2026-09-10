@@ -109,12 +109,17 @@ def test_ci_jobs_require_database_editor_and_secret_checks():
         assert not job.get("continue-on-error")
         assert all(not step.get("continue-on-error") for step in job["steps"])
     commands = [step.get("run") for step in agent["steps"]]
-    assert "uv sync --frozen" in commands
+    assert "sh ../../tools/check-ci.sh agent" in commands
+    shared_gate = (ROOT / "tools/check-ci.sh").read_text()
+    assert "uv sync --frozen --python 3.12" in shared_gate
+    assert "export UV_PYTHON=3.12" in shared_gate
+    assert "uv run --frozen ruff check src tests scripts evals" in shared_gate
+    assert "uv run --frozen ruff format --check src tests scripts evals" in shared_gate
     assert (
         "sudo apt-get update && sudo apt-get install -y postgresql-client gettext-base" in commands
     )
-    assert "uv run --frozen pytest -q --tb=short" in commands
-    assert "node --test tests/editor_navigation.test.cjs" in commands
+    assert "uv run --frozen pytest -q --tb=short" in shared_gate
+    assert "node --test tests/editor_navigation.test.cjs" in shared_gate
     scan = workflow["jobs"]["secrets"]["steps"][-1]
     assert scan["uses"] == "gitleaks/gitleaks-action@v3"
     assert scan["env"]["GITLEAKS_ENABLE_COMMENTS"] == "false"

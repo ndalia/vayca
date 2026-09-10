@@ -28,3 +28,8 @@ Run the smallest relevant checks, name passed and blocked checks, and inspect th
 ## Git workflow
 
 Create a focused local commit for each completed, verified change requested by the user. Stage only that change; never include credentials, raw trip media, local data, or unrelated edits. Report the commit hash and any unverified checks. Push only when requested.
+
+Before committing a completed change, run `sh tools/check-ci.sh all` with a dedicated local
+`TEST_DATABASE_URL`. This is the same workspace/agent gate used by CI. Do not substitute
+formatting checks on selected files or report skipped database tests as a pass. Name any
+blocked checks explicitly. The local `.githooks/pre-push` hook must remain enabled.

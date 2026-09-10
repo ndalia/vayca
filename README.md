@@ -58,13 +58,31 @@ If Xcode asks for a signing team, open the generated `ios/VAYCA.xcworkspace`, ch
 
 ## Checks
 
+Use the shared local/CI gate before committing and pushing. Requirements: Node 24, pnpm
+12.0.0, uv, Python 3.12 (uv can install it), PostgreSQL client tools, `envsubst`, and a
+running **disposable local database named `vayca_test`**. Tests drop its tables; never use
+real trip data. The gate uses an isolated `.venv-ci` and the frozen Python lockfile.
+
 ```bash
-pnpm format:check
-pnpm typecheck
-pnpm test
-pnpm --filter @vayca/mobile build   # Expo browser preview export, not a web product
-pnpm build
+# Optional per-repository Node/pnpm installation (does not change global tools):
+npm install --prefix .ci-tools node@24 pnpm@12.0.0
+export TEST_DATABASE_URL='postgresql+psycopg://vayca_test:vayca_test@127.0.0.1:5432/vayca_test'
+sh tools/check-ci.sh all
+# Individual CI jobs: sh tools/check-ci.sh agent / workspace
+
+# Once per clone (do not replace a custom hooksPath without reviewing its hooks):
+chmod +x .githooks/pre-push
+git config --local core.hooksPath .githooks
+# Optional: save this disposable DB URL locally, never in a tracked env file:
+git config --local vayca.testDatabaseUrl "$TEST_DATABASE_URL"
 ```
+
+The pre-push hook runs both gates and blocks dirty checkouts, non-checked-out branch tips,
+missing test DB configuration, or source changes during validation. Missing tools fail
+explicitly. Start your local test Postgres before pushing. `pnpm verify` runs the same gate.
+CI still runs the independent secret scan and the advisory Expo doctor check; a local pass
+does not guarantee remote infrastructure or deployment success. Hooks are per clone and
+can be bypassed by Git, so GitHub CI remains the merge/deployment gate.
 
 The local API starts with an empty store. Test-only demo fixtures use stable IDs; real accounts, trips, and jobs use UUID-backed IDs. Private routes require both the authenticated `userId` and matching `tenantId`; the client never supplies the owner.
 

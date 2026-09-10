@@ -3,3 +3,12 @@ research/social-context-graphs/data/fixtures/yelp/*.json
 
 # Research reports are generated artifacts, not source files.
 research/social-context-graphs/results/
+
+# Local Python environments and tool/test caches are generated, not repository source.
+**/.venv/**
+**/.venv-ci/**
+**/.pytest_cache/**
+**/.mypy_cache/**
+**/.ruff_cache/**
+**/__pycache__/**
+.ci-tools/**

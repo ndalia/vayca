@@ -100,9 +100,7 @@ def _filter_entity_type(
             "train_station",
             "transit_station",
         }
-        place_text = " ".join(
-            (candidate.place.name, *candidate.place.categories)
-        ).casefold()
+        place_text = " ".join((candidate.place.name, *candidate.place.categories)).casefold()
         has_generic_category = generic_types.intersection(
             value.casefold() for value in candidate.place.categories
         )
