@@ -515,15 +515,16 @@ function mapLocations(stops, destination) {
 function embedUrl(stops, destination, key, mode = 'walking') {
   const locations = mapLocations(stops, destination);
   if (!key || !locations.length) return null;
-  // Transit embeds use a single leg; Google transit does not support intermediate waypoints.
-  const route =
-    locations.length > 1 && locations.length <= 22 && !(mode === 'transit' && locations.length > 2);
+  // Google transit embeds do not support intermediate waypoints. Use a walking overview so
+  // every stop remains visible, while each stop still links out for transit directions.
+  const route = locations.length > 1 && locations.length <= 22;
+  const routeMode = mode === 'transit' && locations.length > 2 ? 'walking' : mode;
   const params = new URLSearchParams({ key, maptype: 'roadmap' });
   if (route) {
     params.set('origin', locations[0]);
     params.set('destination', locations[locations.length - 1]);
     if (locations.length > 2) params.set('waypoints', locations.slice(1, -1).join('|'));
-    params.set('mode', mode);
+    params.set('mode', routeMode);
     params.set('units', 'metric');
   } else params.set('q', locations.length === 1 ? locations[0] : destination);
   return 'https://www.google.com/maps/embed/v1/' + (route ? 'directions' : 'place') + '?' + params;
@@ -538,6 +539,7 @@ function dayMap(stops, transport = 'walking') {
       : 'walking';
   const figure = element('figure', null, 'day-map');
   const url = embedUrl(stops, view.trip.destination, view.maps_embed_key, mode);
+  const transitOverview = mode === 'transit' && locations.length > 2 && locations.length <= 22;
   if (url) {
     const frame = element('div', null, 'map-frame');
     const iframe = element('iframe');
@@ -556,9 +558,12 @@ function dayMap(stops, transport = 'walking') {
     element(
       'p',
       url
-        ? (mode === 'transit' && locations.length > 2) || locations.length > 22
-          ? locations.length + ' places mapped · open individual stops for directions.'
-          : locations.length + ' places mapped · route times are estimates.'
+        ? transitOverview
+          ? locations.length +
+            ' places mapped · walking overview; open individual stops for transit directions.'
+          : locations.length > 22
+            ? locations.length + ' places mapped · open individual stops for directions.'
+            : locations.length + ' places mapped · route times are estimates.'
         : locations.length + ' places saved · open Google Maps for the map view.',
       'hint',
     ),

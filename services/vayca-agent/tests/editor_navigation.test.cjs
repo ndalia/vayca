@@ -255,10 +255,12 @@ test('Google embeds use scoped locations, preserve route order and exclude priva
   assert.equal(url.searchParams.get('mode'), 'walking');
   assert.ok(!result.includes('Private') && !result.includes('Secret') && !result.includes('SEA'));
   assert.equal(vm.runInContext("embedUrl(stops, 'Paris', null)", b.context), null);
-  assert.equal(
-    new URL(vm.runInContext("embedUrl(stops, 'Paris', 'key', 'transit')", b.context)).pathname,
-    '/maps/embed/v1/place',
+  const transitUrl = new URL(
+    vm.runInContext("embedUrl(stops, 'Paris', 'key', 'transit')", b.context),
   );
+  assert.equal(transitUrl.pathname, '/maps/embed/v1/directions');
+  assert.equal(transitUrl.searchParams.get('mode'), 'walking');
+  assert.equal(transitUrl.searchParams.get('waypoints'), 'Cafe & Bar, Paris, Paris');
   assert.equal(
     new URL(
       vm.runInContext("embedUrl(stops.slice(0, 2), 'Paris', 'key', 'transit')", b.context),
