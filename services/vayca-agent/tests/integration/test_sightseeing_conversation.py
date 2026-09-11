@@ -433,3 +433,52 @@ async def test_named_destination_switches_away_from_pending_other_trip(engine): 
         row = await uow.session.get(Conversation, message.conversation_id)
         assert row.metadata_json["active_trip_id"] == str(paris.id)
         assert row.metadata_json["itinerary_question"] is None
+
+
+@pytest.mark.asyncio
+async def test_pending_destination_does_not_hijack_named_plan_query(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    coordinator = ApplicationCoordinator(factory, itinerary_base_url="https://example.com")
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    message, _ = await coordinator.persist_message(source, thread_id=source.external_thread_id)
+    async with UnitOfWork(factory) as uow:
+        paris = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Paris",
+            destination="Paris",
+            starts_on=date(2026, 10, 4),
+            ends_on=date(2026, 10, 10),
+            timezone="Europe/Paris",
+        )
+        row = await uow.session.get(Conversation, message.conversation_id)
+        row.metadata_json = {
+            "active_trip_id": str(paris.id),
+            "pending_trip_creation": {"destination": "", "awaiting": "destination"},
+        }
+
+    destination_prompt = await plan_reply(
+        coordinator,
+        source.model_copy(
+            update={
+                "envelope_id": UUID("00000000-0000-0000-0000-000000000780"),
+                "text": "I want to go to Mumbai",
+            }
+        ),
+    )
+    assert "I have Mumbai as the destination" in destination_prompt
+
+    paris_reply = await plan_reply(
+        coordinator,
+        source.model_copy(
+            update={
+                "envelope_id": UUID("00000000-0000-0000-0000-000000000781"),
+                "text": "What is my Paris plan",
+            }
+        ),
+    )
+    assert paris_reply.startswith("Paris\n")
+    assert "Mumbai" not in paris_reply
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        assert row.metadata_json["pending_trip_creation"] is None

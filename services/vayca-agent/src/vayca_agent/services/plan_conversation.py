@@ -359,7 +359,8 @@ def plan_intent(text):
     if re.search(
         r"\b(?:(?:show|view|open|edit|see|send|share|pull up|look at).{0,50}"
         r"(?:plan|trip|itinerary|agenda|schedule)|(?:what's|whats|what is|what are).{0,30}"
-        r"(?:my|our|the) (?:plan|plans|itinerary|agenda)|what (?:am i|are we) doing|"
+        r"(?:my|our|the)(?:\s+[\w'-]+){0,4}\s+(?:plan|plans|itinerary|agenda)|"
+        r"what (?:am i|are we) doing|"
         r"what(?:'s| is) next|agenda|itinerary)\b",
         text,
     ):
@@ -972,9 +973,24 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
         prefix = {"recommend": "Recommend", "view": "Show my itinerary", "edit": "Change plan"}
         text = f"{prefix[resolved_intent]}: {text}"
     # A stale creation prompt must not hijack an explicit request to plan an existing trip.
-    pending_creation = (
-        None if is_trip_planning_request(text) else metadata.get("pending_trip_creation")
+    explicit_trip_query = (
+        is_trip_planning_request(text)
+        or plan_intent(text) in {"view", "recommend", "edit"}
+        or _query_intent(text) in {"trip", "travelers", "schedule", "status", "weather"}
+        or (bool(trip_query_clues(text)) and plan_request(text))
     )
+    if explicit_trip_query and metadata.get("pending_trip_creation"):
+        metadata = {**metadata, "pending_trip_creation": None}
+        async with coordinator._unit_of_work() as cleanup_uow:
+            current = await cleanup_uow.repository.get_conversation(
+                envelope.tenant_id, conversation.id
+            )
+            if current is not None and current.owner_user_id == envelope.user_id:
+                current.metadata_json = {
+                    **current.metadata_json,
+                    "pending_trip_creation": None,
+                }
+    pending_creation = None if explicit_trip_query else metadata.get("pending_trip_creation")
     creation = parse_trip_request(
         text,
         reference_date=envelope.timestamp.date(),

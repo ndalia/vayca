@@ -98,6 +98,10 @@ def _pending_destination(text: str, pending: dict[str, object]) -> str | None:
         return None
     if re.search(r"\d|\b(?:dates?|when|month|year|not sure|don't know)\b", value, re.I):
         return None
+    natural_destination = re.search(r"\b(?:go|travel|fly|head|visit)\s+to\s+(.+)", value, re.I)
+    if natural_destination:
+        value = natural_destination.group(1).strip(" ,")
+    value = re.sub(r"\s+as\s+(?:the\s+)?destination\b.*$", "", value, flags=re.I)
     return re.sub(r"\s+", " ", value)
 
 

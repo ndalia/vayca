@@ -89,6 +89,16 @@ def test_pending_creation_collects_destination_before_dates() -> None:
     assert destination.destination == "Paris"
     assert destination.needs_dates
     assert "What start and end dates" in trip_creation_question(destination)
+    natural = parse_trip_request(
+        "I want to go to Mumbai as the destination",
+        reference_date=date(2026, 9, 7),
+        pending={"awaiting": "destination"},
+    )
+    assert natural is not None and natural.destination == "Mumbai"
+
+
+def test_named_plan_query_is_view_intent() -> None:
+    assert plan_intent("What is my Paris plan") == "view"
 
 
 def test_destination_matching_covers_created_trips_and_flight_trips() -> None:
