@@ -49,6 +49,32 @@ def test_local_command_parser_handles_named_boards_and_bare_reels() -> None:
     assert shared is not None and shared.item_text == "This market looks great"
 
 
+def test_conversational_board_inference_does_not_need_exact_commands() -> None:
+    create = parse_command("I'd like to keep some Paris ideas for later")
+    assert create is not None
+    assert (create.action, create.board_name, create.item_text) == ("create", "Paris", None)
+
+    add = parse_command("I found a quiet market in Paris and want to save it for later")
+    assert add is not None
+    assert (add.action, add.board_name, add.item_text) == (
+        "add",
+        "Paris",
+        "I found a quiet market",
+    )
+
+    show = parse_command("What have I saved for Paris?")
+    assert show is not None and (show.action, show.board_name) == ("show", "Paris")
+
+    clarification = parse_command("Can we plan something for Paris?")
+    assert clarification is not None
+    assert (clarification.action, clarification.board_name) == ("clarify", "Paris")
+    assert parse_command("I want to plan a trip to Paris") is None
+
+    save = parse_command("Can you save a few cafes in Lisbon for later?")
+    assert save is not None
+    assert (save.action, save.board_name, save.item_text) == ("add", "Lisbon", "a few cafes")
+
+
 @pytest.mark.asyncio
 async def test_add_item_is_idempotent_and_returns_share_card_metadata() -> None:
     tenant_id, user_id, board_id = uuid4(), uuid4(), uuid4()
@@ -151,3 +177,41 @@ async def test_whatsapp_command_saves_reel_without_model_or_fetch(monkeypatch) -
         "source_url": "https://www.instagram.com/reel/ABC",
     }
     assert conversation.metadata_json["active_vision_board_id"] == str(board_id)
+
+
+@pytest.mark.asyncio
+async def test_ambiguous_planning_asks_booked_or_future_then_sets_active_board(monkeypatch) -> None:
+    tenant_id, user_id, board_id = uuid4(), uuid4(), uuid4()
+    board = SimpleNamespace(id=board_id, owner_user_id=user_id, name="Paris")
+    conversation = SimpleNamespace(metadata_json={})
+    replies: list[str] = []
+
+    class Repo:
+        async def get_vision_board_by_name(self, tenant, owner, name):
+            assert (tenant, owner, name) == (tenant_id, user_id, "paris")
+            return board
+
+    async def fake_queue_reply(coordinator, repo, message, reply, **kwargs):
+        replies.append(reply)
+        return reply
+
+    monkeypatch.setattr("vayca_agent.services.outbox.queue_reply", fake_queue_reply)
+    ask = SimpleNamespace(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        envelope_id=uuid4(),
+        text="Can we plan something for Paris?",
+    )
+    first = await handle_command(object(), Repo(), ask, conversation)
+    assert "booked yet" in first
+    assert conversation.metadata_json["vision_board_clarification"]["board_name"] == "Paris"
+
+    answer = SimpleNamespace(
+        tenant_id=tenant_id,
+        user_id=user_id,
+        text="No, this is just future inspiration",
+    )
+    second = await handle_command(object(), Repo(), answer, conversation)
+    assert "undated inspiration board" in second
+    assert conversation.metadata_json["active_vision_board_id"] == str(board_id)
+    assert conversation.metadata_json["vision_board_clarification"] is None

@@ -108,7 +108,9 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     return delivery, inserted
 
 
-async def queue_reply(coordinator, repo, envelope, reply, *, choices=None, flow=None):
+async def queue_reply(
+    coordinator, repo, envelope, reply, *, choices=None, flow=None, attachments=None
+):
     """Commit a command's acknowledgement in the same transaction as its state."""
     if active_inbox.get() is not None:
         payload = envelope.metadata
@@ -116,14 +118,18 @@ async def queue_reply(coordinator, repo, envelope, reply, *, choices=None, flow=
         if coordinator.channel_registry.get(provider) is None:
             provider = "console" if coordinator.channel_registry.get("console") else provider
         key = f"response:{payload.get('request_id') or envelope.external_message_id}"
+        attachments = list(attachments or ())
         interactive = (
             (choices or flow)
             and len(reply) <= 1024
             and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
+            and not attachments
         )
         body, cta = reply, None
-        if not interactive and (
-            envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER
+        if (
+            not attachments
+            and not interactive
+            and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
         ):
             from .plan_conversation import itinerary_button
 
@@ -138,11 +144,12 @@ async def queue_reply(coordinator, repo, envelope, reply, *, choices=None, flow=
                 thread_id=payload.get("thread_id") or envelope.external_thread_id,
                 reply_to_id=payload.get("reply_to_id"),
                 text=body,
+                attachments=attachments,
                 metadata={
                     "idempotency_key": key,
                     **({"whatsapp_choices": choices} if interactive else {}),
                     **({"whatsapp_cta": cta} if cta else {}),
-                    **({"whatsapp_flow": flow} if flow else {}),
+                    **({"whatsapp_flow": flow} if flow and not attachments else {}),
                 },
             ),
             key=key,

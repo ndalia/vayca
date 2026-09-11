@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -12,6 +13,9 @@ from uuid import UUID, uuid4
 
 from vayca_agent.db.models import VisionBoard, VisionBoardItem
 from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.domain.enums import Channel
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,6 +29,39 @@ class VisionBoardCommand:
 
 
 _URL_RE = re.compile(r"https://[^\s<>]+", re.IGNORECASE)
+_BOARD_MARKER_RE = re.compile(
+    r"\b(?:vision\s+boards?|boards?|collections?|inspiration|inspo|ideas?|"
+    r"bucket\s+lists?|finds?|favorites?)\b",
+    re.IGNORECASE,
+)
+_SAVE_RE = re.compile(
+    r"\b(?:add|save|keep|remember|bookmark|collect|curate|hold\s+onto)\b", re.IGNORECASE
+)
+_FUTURE_RE = re.compile(
+    r"\b(?:future|later|someday|one\s+day|when\s+i\s+go|for\s+now|no\s+dates?|"
+    r"not\s+sure\s+when|inspiration|inspo|ideas?|bucket\s+list)\b",
+    re.IGNORECASE,
+)
+_INSPIRATION_RE = re.compile(
+    r"\b(?:future|later|someday|one\s+day|when\s+i\s+go|for\s+now|no\s+dates?|"
+    r"not\s+sure\s+when|inspiration|inspo|ideas?|bucket\s+list)\b",
+    re.IGNORECASE,
+)
+_BOOKED_RE = re.compile(
+    r"\b(?:booked|booking|reservation|reserved|confirmed|flight|hotel|tickets?)\b",
+    re.IGNORECASE,
+)
+_DATE_RE = re.compile(
+    r"\b(?:20\d{2}-\d{2}-\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)"
+    r"[a-z]*\.?\s+\d{1,2}|\d{1,2}[/-]\d{1,2}(?:[/-]\d{2,4})?)\b",
+    re.IGNORECASE,
+)
+_AMBIGUOUS_PLAN_RE = re.compile(
+    r"\b(?:something|anything|a\s+few\s+things|somewhere)\s+to\s+plan\b"
+    r"|\b(?:plan|planning)\s+(?:something|anything)\b"
+    r"|\b(?:can|could|would)\s+(?:you|we)\s+plan\s+something\b",
+    re.IGNORECASE,
+)
 
 
 def _command_url(text: str) -> str | None:
@@ -38,6 +75,255 @@ def _command_board_name(value: str) -> str | None:
     name = re.sub(r"\s+", " ", value).strip(" .,!?:;\"'")
     name = re.sub(r"^(?:my|the)\s+", "", name, flags=re.IGNORECASE)
     return name or None
+
+
+def _natural_board_name(text: str) -> str | None:
+    """Extract a destination only when the surrounding language names one."""
+
+    patterns = (
+        r"\b(?:to|for|in|around|about)\s+(?:my|a|an|the)\s+"
+        r"(?P<name>[A-Za-z][A-Za-z &'’-]*?)(?:\s+(?:vision\s+)?board|\s+"
+        r"(?:ideas?|inspo|inspiration|finds?|favorites?))\b",
+        r"\b(?:future\s+|next\s+|upcoming\s+)?(?:trip|travel|holiday|vacation)\s+"
+        r"(?:to|in)\s+(?P<name>[A-Za-z][^,.!?;]*?)(?=\s+"
+        r"(?:later|someday|one\s+day|next\s+year|next\s+month|and|but)\b|[.!?,;]|$)",
+        r"\b(?:vision\s+board|board|collection|ideas?|inspo|inspiration)\s+"
+        r"(?:for|about|in)\s+(?P<name>(?!(?:later|someday|now|the\s+future)\b)"
+        r"[A-Za-z][^,.!?;]*?)(?=\s+"
+        r"(?:later|someday|for\s+now|in\s+the\s+future)\b|[.!?,;]|$)",
+        r"\b(?:for|in|around|about)\s+(?:my|a|an|the)\s+"
+        r"(?P<name>[A-Za-z][^,.!?;]*?)(?=\s+(?:trip|ideas?|inspo|inspiration|"
+        r"board|collection|and|but|then|so|later|someday|for\s+now|to\s+come)\b|"
+        r"[.!?,;]|$)",
+        r"\b(?:for|in|around|about)\s+(?P<name>(?!(?:later|someday|now|the\s+future)\b)"
+        r"[A-Za-z][^,.!?;]*?)(?=\s+"
+        r"(?:trip|ideas?|inspo|inspiration|board|collection|and|but|then|so|later|"
+        r"someday|for\s+now|to\s+come)\b|[.!?,;]|$)",
+        r"\b(?:my|a|an|the)\s+(?P<name>[A-Za-z][^,.!?;]*?)\s+"
+        r"(?:vision\s+board|board|collection|ideas?|inspo|inspiration)\b",
+        r"\b(?:some|a\s+few|lots\s+of|any|my|our)\s+(?P<name>[A-Za-z][^,.!?;]*?)\s+"
+        r"(?:ideas?|inspo|inspiration|places?|spots?|finds?|favorites?)\b",
+        r"\b(?:keep|save|collect|curate)\s+(?:some|a\s+few|lots\s+of|my|our)?\s*"
+        r"(?P<name>[A-Za-z][^,.!?;]*?)\s+(?:ideas?|inspo|inspiration|finds?|favorites?)\b",
+    )
+    ignored = {
+        "this",
+        "that",
+        "something",
+        "anything",
+        "things",
+        "thing",
+        "somewhere",
+        "there",
+        "here",
+        "the future",
+        "future",
+        "me",
+        "you",
+        "us",
+        "myself",
+        "memory",
+        "preference",
+        "preferences",
+    }
+    for pattern in patterns:
+        match = re.search(pattern, text, re.IGNORECASE)
+        if match is None:
+            continue
+        name = _command_board_name(match.group("name"))
+        if not name or name.casefold() in ignored:
+            continue
+        name = re.sub(
+            r"\s+(?:for|to|in)\s+(?:later|now|the future|someday)\b.*$",
+            "",
+            name,
+            flags=re.I,
+        ).strip(" ,")
+        name = re.sub(r"\s+(?:for|to|in|and|but)$", "", name, flags=re.I).strip(" ,")
+        if name and name.casefold() not in ignored:
+            return name
+    return None
+
+
+def _natural_item_text(text: str, board_name: str | None) -> str | None:
+    """Keep the user's description while removing routing language."""
+
+    value = _URL_RE.sub("", text).strip(" :,-")
+    if board_name:
+        value = re.sub(
+            r"\b(?:for|in|about|around|to)\s+(?:my|a|an|the)?\s*"
+            + re.escape(board_name)
+            + r"(?:\s+(?:vision\s+)?board|\s+(?:ideas?|inspo|inspiration|"
+            r"places?|spots?|finds?|favorites?))?\b",
+            " ",
+            value,
+            flags=re.IGNORECASE,
+        )
+        value = re.sub(
+            r"\b(?:some|a\s+few|lots\s+of|my|our)?\s*"
+            + re.escape(board_name)
+            + r"(?=\s+(?:ideas?|inspo|inspiration|places?|spots?|finds?|favorites?|"
+            r"board|collection)\b)",
+            "",
+            value,
+            flags=re.IGNORECASE,
+        )
+    value = re.sub(
+        r"\b(?:for|to)\s+(?:my|a|an|the)?\s*(?:future\s+)?"
+        r"(?:trip|travel|holiday|vacation)\b",
+        " ",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"^(?:please\s+)?(?:add|save|keep|remember|bookmark|collect|curate|hold\s+onto)\s+",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"^(?:(?:i|we)(?:'d|’d)?\s+(?:would\s+like|would\s+love|like|love|want|plan)\s+to|"
+        r"(?:can|could|would)\s+you)\s+",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"^(?:please\s+)?(?:add|save|keep|remember|bookmark|collect|curate|hold\s+onto)\s+",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\s+(?:future\s+)?(?:ideas?|inspo|inspiration|places?|spots?|finds?|favorites?|"
+        r"board|collection)\s*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\s+(?:and|but|then|so)\s+(?:(?:i|we)(?:'m|’m|\s+am)?\s+)?"
+        r"(?:want|would\s+like|would\s+love|plan|save|keep|remember)\b.*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"[,;]?\s*(?:add|save|keep|remember|bookmark)\s+(?:this|that|it)\b.*$",
+        "",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(
+        r"\s+(?:for\s+)?(?:later|someday|one\s+day|for\s+now)\b.*$",
+        "",
+        value,
+        flags=re.I,
+    )
+    value = re.sub(
+        r"\s+(?:for\s+)?(?:future\s+)?(?:inspiration|inspo|ideas?)\b.*$",
+        "",
+        value,
+        flags=re.I,
+    )
+    value = re.sub(
+        r"\b(this|that|it)\s+(?:future\s+)?(?:trip|idea|ideas|inspo|inspiration)\b",
+        r"\1",
+        value,
+        flags=re.IGNORECASE,
+    )
+    value = re.sub(r"\b(this|that|it)\s+(?:somewhere|there|here)\b", r"\1", value, flags=re.I)
+    value = re.sub(r"\s+(?:for|to)$", "", value, flags=re.I)
+    value = " ".join(value.split()).strip(" :,-.!?")
+    if value.casefold() in {
+        "this",
+        "that",
+        "it",
+        "ideas",
+        "inspo",
+        "inspiration",
+        "places",
+        "spots",
+        "finds",
+        "favorites",
+        "board",
+        "collection",
+        "some",
+    }:
+        return None
+    return value or None
+
+
+def _natural_command(text: str) -> VisionBoardCommand | None:
+    """Recognize high-signal conversational board language without a model call."""
+
+    board_name = _natural_board_name(text)
+    has_marker = bool(_BOARD_MARKER_RE.search(text))
+    has_save = bool(_SAVE_RE.search(text))
+    has_future = bool(_FUTURE_RE.search(text))
+    source_url = _command_url(text)
+
+    if re.search(
+        r"\b(?:show|open|pull\s+up|see)\b.*\b(?:saved|ideas?|inspo|inspiration|"
+        r"collection|board)\b"
+        r"|\bwhat(?:'s| is)\s+on\b.*\b(?:ideas?|inspo|inspiration|collection|board)\b"
+        r"|\bwhat\s+(?:have|did)\s+i\s+(?:saved?|kept|collected|bookmarked)\b"
+        r"|\bwhat\s+are\s+my\b.*\b(?:ideas?|inspo|inspiration|collection|board)\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return VisionBoardCommand("show", board_name=board_name)
+    if re.search(
+        r"\b(?:what|which)\s+(?:vision\s+)?boards?\b|\bwhat\s+have\s+i\s+started\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return VisionBoardCommand("list")
+
+    if re.search(
+        r"\bdo\s+i\s+have\b.*\b(?:ideas?|inspo|inspiration|collection|board)\b.*\bsaved?\b",
+        text,
+        re.IGNORECASE,
+    ):
+        return VisionBoardCommand("show", board_name=board_name)
+
+    if source_url and (has_save or has_marker or has_future or board_name):
+        return VisionBoardCommand(
+            "add",
+            board_name=board_name,
+            item_text=_natural_item_text(text, board_name),
+            source_url=source_url,
+        )
+    if has_save and (has_marker or board_name) and not source_url:
+        item_text = _natural_item_text(text, board_name)
+        if item_text is None and not re.search(r"\b(?:this|that|it)\b", text, re.I):
+            return VisionBoardCommand("create", board_name=board_name)
+        return VisionBoardCommand(
+            "add",
+            board_name=board_name,
+            item_text=item_text,
+        )
+    if has_marker and (
+        _INSPIRATION_RE.search(text)
+        or re.search(
+            r"\b(?:vision\s+board|collection|inspo|inspiration|bucket\s+list)\b",
+            text,
+            re.I,
+        )
+    ):
+        if board_name:
+            return VisionBoardCommand("create", board_name=board_name)
+        if has_save:
+            return VisionBoardCommand("create")
+
+    # Ask before choosing a dated trip or an undated board for an otherwise vague ask.
+    if (
+        _AMBIGUOUS_PLAN_RE.search(text)
+        and not _DATE_RE.search(text)
+        and not _BOOKED_RE.search(text)
+    ):
+        return VisionBoardCommand("clarify", board_name=board_name, item_text=text)
+    return None
 
 
 def parse_command(text: str) -> VisionBoardCommand | None:
@@ -137,7 +423,7 @@ def parse_command(text: str) -> VisionBoardCommand | None:
                 item_text=item_text or None,
                 source_url=normalized,
             )
-    return None
+    return _natural_command(clean)
 
 
 def normalize_board_name(value: str) -> str:
@@ -400,6 +686,57 @@ def _board_summary(view: Mapping[str, object]) -> str:
     return "\n".join(lines)
 
 
+async def _whatsapp_card_attachment(
+    coordinator: Any, repo: Any, envelope: Any, board: Any
+) -> tuple:
+    """Create one private provider media attachment when WhatsApp is available."""
+
+    if getattr(envelope, "channel", None) is not Channel.WHATSAPP:
+        return ()
+    registry = getattr(coordinator, "channel_registry", None)
+    adapter = registry.get("whatsapp") if registry is not None else None
+    upload = getattr(adapter, "upload_media", None)
+    providers = getattr(coordinator, "provider_registry", None)
+    if not callable(upload) or providers is None:
+        return ()
+    try:
+        storage = providers.storage
+        from .vision_board_cards import build_private_vision_board_card
+
+        # ponytail: keep the small provider upload inline; move to a post-commit worker if
+        # card volume grows enough for orphaned media to matter.
+        card = await build_private_vision_board_card(
+            repo,
+            storage,
+            envelope.tenant_id,
+            envelope.user_id,
+            board.id,
+        )
+        media_id = await upload(
+            card.content,
+            filename=card.attachment.filename,
+            content_type=card.attachment.content_type,
+        )
+    except Exception:
+        logger.warning("vision board card upload failed", exc_info=True)
+        return ()
+    return (card.attachment.model_copy(update={"external_id": media_id, "storage_key": None}),)
+
+
+def _clarification_choice(text: str) -> str | None:
+    """Resolve the one follow-up needed for an ambiguous planning request."""
+
+    if re.search(
+        r"\b(?:nothing|nothing\s+is|no)\s+(?:booked|reserved|confirmed|planned)\b",
+        text,
+        re.IGNORECASE,
+    ) or _INSPIRATION_RE.search(text):
+        return "future"
+    if _BOOKED_RE.search(text) or _DATE_RE.search(text):
+        return "booked"
+    return None
+
+
 async def handle_command(
     coordinator: Any, repo: Any, envelope: Any, conversation: Any
 ) -> str | None:
@@ -409,6 +746,64 @@ async def handle_command(
 
     metadata = dict(conversation.metadata_json or {})
     command = parse_command(envelope.text)
+    pending = metadata.get("vision_board_clarification")
+    if command is None and isinstance(pending, Mapping):
+        choice = _clarification_choice(envelope.text)
+        if choice == "future":
+            board_name = _command_board_name(str(pending.get("board_name") or ""))
+            board_name = board_name or _natural_board_name(envelope.text)
+            if not board_name:
+                conversation.metadata_json = {
+                    **metadata,
+                    "vision_board_clarification": {
+                        **dict(pending),
+                        "awaiting": "destination",
+                    },
+                }
+                return await queue_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    "Great — I’ll keep this undated for future inspiration. Which city or region "
+                    "should I save it under?",
+                )
+            normalized = normalize_board_name(board_name)
+            board = await repo.get_vision_board_by_name(
+                envelope.tenant_id, envelope.user_id, normalized
+            )
+            if board is None:
+                await repo.create_vision_board(
+                    envelope.tenant_id,
+                    owner_user_id=envelope.user_id,
+                    name=" ".join(board_name.split()),
+                    normalized_name=normalized,
+                    destination=" ".join(board_name.split()),
+                )
+                board = await repo.get_vision_board_by_name(
+                    envelope.tenant_id, envelope.user_id, normalized
+                )
+            if board is not None:
+                conversation.metadata_json = {
+                    **metadata,
+                    "vision_board_clarification": None,
+                    "active_vision_board_id": str(board.id),
+                }
+                return await queue_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    f"Perfect — I’ll keep {board.name} as an undated inspiration board. "
+                    "Send me a link, photo, or describe an idea whenever you find one.",
+                )
+        elif choice == "booked":
+            conversation.metadata_json = {**metadata, "vision_board_clarification": None}
+            return await queue_reply(
+                coordinator,
+                repo,
+                envelope,
+                "Got it — I’ll treat this as a real trip. Tell me the destination and any "
+                "dates or bookings you already have, and I’ll build from there.",
+            )
     if command is None:
         return None
 
@@ -430,6 +825,26 @@ async def handle_command(
         except (ValueError, TenantScopeError):
             board = None
 
+    if command.action == "clarify":
+        conversation.metadata_json = {
+            **metadata,
+            "vision_board_clarification": {
+                "board_name": command.board_name,
+                "source_message_id": str(envelope.envelope_id),
+            },
+        }
+        destination = f" for {command.board_name}" if command.board_name else ""
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            "Before I set this up"
+            + destination
+            + ", do you have anything booked yet, or is this just to keep for future "
+            "plans/inspo? I can make a dated trip from bookings or keep an undated "
+            "inspiration board.",
+        )
+
     if command.action == "create":
         if not command.board_name:
             return await queue_reply(
@@ -449,12 +864,14 @@ async def handle_command(
             )
         assert board is not None
         conversation.metadata_json = {**metadata, "active_vision_board_id": str(board.id)}
+        attachments = await _whatsapp_card_attachment(coordinator, repo, envelope, board)
         return await queue_reply(
             coordinator,
             repo,
             envelope,
             f"Your {board.name} vision board is ready. Send a link or say "
             f"“add an idea to my {board.name} vision board.”",
+            attachments=attachments,
         )
 
     if command.action == "show":
@@ -468,7 +885,14 @@ async def handle_command(
             )
         conversation.metadata_json = {**metadata, "active_vision_board_id": str(board.id)}
         view = await get_board(repo, envelope.tenant_id, envelope.user_id, board.id)
-        return await queue_reply(coordinator, repo, envelope, _board_summary(view))
+        attachments = await _whatsapp_card_attachment(coordinator, repo, envelope, board)
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            _board_summary(view),
+            attachments=attachments,
+        )
 
     if command.action == "list":
         boards = await list_boards(repo, envelope.tenant_id, envelope.user_id)
@@ -514,7 +938,7 @@ async def handle_command(
         title = re.sub(r"https://[^\s<>]+", "", title, flags=re.IGNORECASE)
         title = " ".join(title.split()).strip(" :,-")
     if not title or title.casefold() in {"this", "that", "it", "this reel", "this link"}:
-        title = "Saved Instagram Reel" if command.source_url else None
+        title = "Saved Instagram Reel" if command.source_url else "Saved inspiration"
     if not title and not command.source_url:
         return await queue_reply(
             coordinator,
@@ -539,7 +963,14 @@ async def handle_command(
     )
     if command.source_url:
         response += f"\n{command.source_url}"
-    return await queue_reply(coordinator, repo, envelope, response)
+    attachments = await _whatsapp_card_attachment(coordinator, repo, envelope, board)
+    return await queue_reply(
+        coordinator,
+        repo,
+        envelope,
+        response,
+        attachments=attachments,
+    )
 
 
 __all__ = [

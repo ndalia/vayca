@@ -304,7 +304,10 @@ class Runtime:
 
     async def _process_inbox_message(self, envelope, row):
         if envelope.attachments:
-            from .photo_inbox import extract
+            if _is_vision_board_image(envelope):
+                from .vision_board_inbox import extract
+            else:
+                from .photo_inbox import extract
 
             await extract(self, envelope, row)
             return
@@ -1145,6 +1148,14 @@ def _attachment_reply(
 
 def _is_whatsapp(envelope: IncomingEnvelope) -> bool:
     return envelope.channel is Channel.WHATSAPP or envelope.provider.casefold() == "whatsapp"
+
+
+def _is_vision_board_image(envelope: IncomingEnvelope) -> bool:
+    if not envelope.attachments:
+        return False
+    from .vision_board_inbox import image_intent
+
+    return image_intent(envelope.text)
 
 
 def _query_intent(text: str) -> str | None:

@@ -14,6 +14,9 @@
   explicit create/add/show commands and stores Instagram Reel links without
   scraping, downloads, or an Instagram API call. HTTPS links can render the
   native WhatsApp preview when the provider supplies one.
+- Vision-board language can be conversational: clear save/collect/keep phrases
+  infer a destination board, while a vague planning ask asks whether the user
+  already has bookings or wants future inspiration.
 
 ## Deliberately deferred
 
@@ -25,9 +28,12 @@
   chat, booking integrations, and a separate web product.
 - Fully autonomous model-driven itinerary changes. Model output remains typed,
   evidence-bound, and behind the same policy/approval boundary.
-- Full Instagram account/Reels synchronization and dynamic private image cards.
-  Those require account permissions and a deliberate public, expiring asset
-  boundary; the MVP keeps the original link and optional preview image URL.
+- Full Instagram account/Reels synchronization and remote-image collage cards.
+  Account permissions and a deliberate public, expiring asset boundary are
+  still required for those features; the MVP keeps the original link and
+  renders private cards from saved board facts. Captioned inspiration images
+  use the existing private attachment boundary and a bounded structured vision
+  pass; reservation extraction output is not reused as board facts.
 
 The in-memory demo/eval mode proves graph behavior only. PostgreSQL mode is the
 required evidence for durable application records and checkpoints. Real

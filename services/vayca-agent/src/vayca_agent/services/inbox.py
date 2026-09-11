@@ -100,7 +100,11 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
         uow.session.add(work)
         await uow.session.flush()
         receipt.work_id = work.id
-        if envelope.attachments:
+        from .vision_board_inbox import image_intent
+
+        if envelope.attachments and image_intent(envelope.text):
+            work.result = {"vision_board": True}
+        elif envelope.attachments:
             await photo_inbox.join_batch(uow, work, envelope)
         receipt.processing_status = EventProcessingStatus.RECEIVED
         return {"status": "queued", "work_id": str(work.id)}
@@ -159,6 +163,26 @@ async def _finish_receipt(uow, work):
 
 async def _interrupted(uow, work):
     envelope = IncomingEnvelope.model_validate(work.envelope)
+    if envelope.attachments and work.result.get("vision_board"):
+        work.status, work.error_code = "failed", "VISION_BOARD_IMAGE_FAILED"
+        delivery, _ = await enqueue(
+            uow.repo,
+            envelope.provider,
+            OutboundMessage(
+                tenant_id=work.tenant_id,
+                channel=envelope.channel,
+                recipient=envelope.sender,
+                text=(
+                    "I saved the image message, but couldn't infer the inspiration. "
+                    "Please send it again with the destination or board name."
+                ),
+            ),
+            key=f"response:{envelope.metadata.get('request_id') or envelope.external_message_id}",
+            user_id=work.user_id,
+        )
+        work.result = {**work.result, "delivery_id": str(delivery.id)}
+        await _finish_receipt(uow, work)
+        return
     if envelope.attachments:
         work.status, work.error_code = "failed", "PHOTO_PROCESSING_FAILED"
         await _finish_receipt(uow, work)

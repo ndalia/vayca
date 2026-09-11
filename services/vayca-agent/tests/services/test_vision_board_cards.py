@@ -7,12 +7,14 @@ import pytest
 from PIL import Image
 
 from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.domain.enums import Channel
 from vayca_agent.providers.storage import LocalFilesystemStorage
 from vayca_agent.services.vision_board_cards import (
     CARD_CONTENT_TYPE,
     build_private_vision_board_card,
     render_vision_board_card,
 )
+from vayca_agent.services.vision_boards import _whatsapp_card_attachment
 
 
 def _board(user_id, board_id):
@@ -81,3 +83,40 @@ async def test_private_card_rejects_a_board_owned_by_another_user(tmp_path):
         await build_private_vision_board_card(
             Repo(), LocalFilesystemStorage(tmp_path), tenant_id, user_id, board_id
         )
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_board_reply_uses_private_media_id(tmp_path):
+    tenant_id, user_id, board_id = uuid4(), uuid4(), uuid4()
+    board = _board(user_id, board_id)
+    uploaded = []
+
+    class Repo:
+        session = SimpleNamespace()
+
+        async def get_vision_board(self, tenant, selected):
+            return board
+
+        async def list_vision_board_items(self, tenant, selected):
+            return [_item("A quiet market")]
+
+    class Adapter:
+        async def upload_media(self, content, *, filename, content_type):
+            uploaded.append((content, filename, content_type))
+            return "private-media-1"
+
+    coordinator = SimpleNamespace(
+        channel_registry=SimpleNamespace(get=lambda name: Adapter()),
+        provider_registry=SimpleNamespace(storage=LocalFilesystemStorage(tmp_path)),
+    )
+    envelope = SimpleNamespace(
+        channel=Channel.WHATSAPP,
+        tenant_id=tenant_id,
+        user_id=user_id,
+    )
+    attachments = await _whatsapp_card_attachment(coordinator, Repo(), envelope, board)
+
+    assert len(attachments) == 1
+    assert attachments[0].external_id == "private-media-1"
+    assert attachments[0].storage_key is None
+    assert uploaded and uploaded[0][1] == "vayca-vision-board.png"

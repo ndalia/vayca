@@ -195,7 +195,7 @@ async def status(coordinator, tenant_id, user_id, work_id):
         if work is None:
             raise NotFoundError("message job not available")
         source = work
-        if work.envelope.get("attachments"):
+        if work.envelope.get("attachments") and not work.result.get("vision_board"):
             batch = await uow.session.scalar(
                 select(PhotoBatch).where(
                     PhotoBatch.tenant_id == tenant_id,
