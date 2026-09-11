@@ -2482,12 +2482,15 @@ class ApplicationCoordinator:
                     )
                 )
             number = trip_number(envelope.text)
-            conversation = await repo.find_conversation_by_thread(
+            metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
+            conversation = await repo.find_conversation_for_message(
                 envelope.tenant_id,
                 owner_user_id=envelope.user_id,
                 provider=envelope.provider,
                 channel=envelope.channel,
+                conversation_id=_maybe_uuid(metadata.get("conversation_id")),
                 external_thread_id=envelope.external_thread_id,
+                reply_to_id=(str(metadata["reply_to_id"]) if metadata.get("reply_to_id") else None),
             )
             if conversation is None or conversation.owner_user_id != envelope.user_id:
                 raise TenantScopeError("conversation is not owned by sender")

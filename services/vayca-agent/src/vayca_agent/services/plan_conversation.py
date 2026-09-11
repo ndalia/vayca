@@ -568,15 +568,37 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
     planning_answers = None
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
-        conversation = await repo.find_conversation_by_thread(
+        metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
+        conversation_id = None
+        if metadata.get("conversation_id"):
+            try:
+                conversation_id = UUID(str(metadata["conversation_id"]))
+            except (TypeError, ValueError):
+                conversation_id = None
+        conversation = await repo.find_conversation_for_message(
             envelope.tenant_id,
             owner_user_id=envelope.user_id,
             provider=envelope.provider,
             channel=envelope.channel,
+            conversation_id=conversation_id,
             external_thread_id=envelope.external_thread_id,
+            reply_to_id=(str(metadata["reply_to_id"]) if metadata.get("reply_to_id") else None),
         )
         if conversation is None or conversation.owner_user_id != envelope.user_id:
             return None
+        if conversation.external_thread_id and (
+            conversation.external_thread_id != envelope.external_thread_id
+        ):
+            envelope = envelope.model_copy(
+                update={
+                    "external_thread_id": conversation.external_thread_id,
+                    "metadata": {
+                        **metadata,
+                        "conversation_id": str(conversation.id),
+                        "thread_id": conversation.external_thread_id,
+                    },
+                }
+            )
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
         planning = metadata.get("itinerary_question")

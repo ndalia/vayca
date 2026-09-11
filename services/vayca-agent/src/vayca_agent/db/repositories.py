@@ -410,6 +410,46 @@ class Repository:
             external_thread_id=thread_id,
         )
 
+    async def find_conversation_for_message(
+        self,
+        tenant_id: UUID,
+        *,
+        owner_user_id: UUID,
+        provider: str,
+        channel: Channel,
+        conversation_id: UUID | None = None,
+        external_thread_id: str | None = None,
+        reply_to_id: str | None = None,
+    ) -> Conversation | None:
+        if conversation_id is not None:
+            conversation = await self.get_conversation(tenant_id, conversation_id)
+            if (
+                conversation is not None
+                and conversation.owner_user_id == owner_user_id
+                and conversation.provider == provider
+                and conversation.channel == channel
+            ):
+                return conversation
+        if external_thread_id:
+            conversation = await self.find_conversation_by_thread(
+                tenant_id,
+                owner_user_id=owner_user_id,
+                provider=provider,
+                channel=channel,
+                external_thread_id=external_thread_id,
+            )
+            if conversation is not None:
+                return conversation
+        if reply_to_id:
+            return await self.find_conversation_by_reply(
+                tenant_id,
+                owner_user_id=owner_user_id,
+                provider=provider,
+                channel=channel,
+                reply_to_id=reply_to_id,
+            )
+        return None
+
     async def add_participant(
         self,
         tenant_id: UUID,

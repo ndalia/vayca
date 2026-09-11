@@ -133,6 +133,7 @@ async def accept(runtime, envelope, thread_id):
             "conversation_id",
             "trip_id",
             "interactive_reply_id",
+            "reply_to_id",
         )
         if key in envelope.metadata
     }

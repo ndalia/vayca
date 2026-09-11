@@ -399,12 +399,30 @@ async def test_named_destination_switches_away_from_pending_other_trip(engine): 
                 "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
             },
         }
+        uow.session.add(
+            OutboundDelivery(
+                id=UUID("00000000-0000-0000-0000-000000000778"),
+                tenant_id=tenant,
+                user_id=owner,
+                provider="whatsapp",
+                dedupe_key="pending-mumbai-question",
+                message={"thread_id": source.external_thread_id, "text": "Where are you going?"},
+                status="accepted",
+                attempts=1,
+                available_at=datetime.now(UTC),
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+                external_message_id="pending-mumbai-question",
+            )
+        )
 
     reply = await plan_reply(
         coordinator,
         source.model_copy(
             update={
                 "external_message_id": "paris-switch",
+                "external_thread_id": "new-chat",
+                "envelope_id": UUID("00000000-0000-0000-0000-000000000779"),
+                "metadata": {"reply_to_id": "pending-mumbai-question"},
                 "text": "What about a Paris itinerary?",
             }
         ),
