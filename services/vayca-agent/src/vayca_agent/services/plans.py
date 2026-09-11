@@ -22,6 +22,9 @@ class PlanInput(BaseModel):
     kind: Literal["dining", "activity", "hotel", "transit", "other"] = "activity"
     status: Literal["idea", "planned", "booked", "cancelled"] = "planned"
     location: str = Field(default="", max_length=300)
+    place_id: str | None = Field(default=None, max_length=500)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
     starts_local: datetime | None = None
     duration_minutes: int | None = Field(default=None, ge=1, le=10080)
     timezone: str = Field(min_length=1, max_length=100)
@@ -48,6 +51,12 @@ class PlanInput(BaseModel):
                 raise ValueError("This clock time is ambiguous or missing during daylight saving")
             if a.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != self.starts_local:
                 raise ValueError("This local time does not exist")
+        return self
+
+    @model_validator(mode="after")
+    def valid_coordinates(self):
+        if (self.latitude is None) != (self.longitude is None):
+            raise ValueError("latitude and longitude must be provided together")
         return self
 
 
@@ -109,6 +118,9 @@ def item_view(row, default_timezone):
         "timezone_label": local.tzname() if local else None,
         "duration_minutes": duration,
         "location": location,
+        "place_id": metadata.get("place_id"),
+        "latitude": metadata.get("latitude"),
+        "longitude": metadata.get("longitude"),
         "note": metadata.get("plan_note", ""),
         "revision": row.updated_at.isoformat(),
         "editable": metadata.get("plan_managed") is True,
@@ -219,6 +231,15 @@ async def save_plan(
         "plan_managed": True,
         "plan_status": data.status,
         "plan_note": data.note,
+        **(
+            {
+                "place_id": data.place_id,
+                "latitude": data.latitude,
+                "longitude": data.longitude,
+            }
+            if data.place_id is not None or data.latitude is not None or data.longitude is not None
+            else {}
+        ),
         **({"creation_hash": creation_hash} if creation_id else {}),
         "source_message_id": str(source_message_id)
         if source_message_id

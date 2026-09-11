@@ -48,6 +48,16 @@ function durationText(minutes) {
     .filter(Boolean)
     .join(' ');
 }
+function tripDates(start, end) {
+  const dates = [];
+  const cursor = new Date(start.slice(0, 10) + 'T12:00:00Z');
+  const last = new Date(end.slice(0, 10) + 'T12:00:00Z');
+  while (cursor <= last) {
+    dates.push(cursor.toISOString().slice(0, 10));
+    cursor.setUTCDate(cursor.getUTCDate() + 1);
+  }
+  return dates;
+}
 function mapsLinks(item, previous) {
   const place = (plan) =>
     plan && plan.kind !== 'flight' && plan.status !== 'cancelled'
@@ -148,13 +158,16 @@ async function load() {
     $('day').replaceChildren(new Option('All days', 'all'));
     const days = [
       ...new Set([
+        ...tripDates(view.trip.starts_on, view.trip.ends_on),
         ...view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean),
         ...(view.recommendations?.itinerary?.days.map((day) => day.date) || []),
       ]),
     ].sort();
     days.forEach((day) => $('day').add(new Option(dayText(day), day)));
     $('day').add(new Option('Unscheduled', 'unscheduled'));
-    if ([...$('day').options].some((o) => o.value === current)) $('day').value = current;
+    $('day').value = [...$('day').options].some((o) => o.value === current)
+      ? current
+      : days[0] || 'all';
     renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
     renderRecommendations(view.recommendations);
@@ -299,6 +312,9 @@ function openEditor(item = null) {
     'kind',
     'status',
     'location',
+    'place_id',
+    'latitude',
+    'longitude',
     'starts_local',
     'duration_minutes',
     'timezone',
@@ -317,6 +333,9 @@ form.addEventListener('submit', async (event) => {
   const data = Object.fromEntries(new FormData(form));
   data.starts_local ||= null;
   data.duration_minutes = data.duration_minutes ? Number(data.duration_minutes) : null;
+  data.place_id ||= null;
+  data.latitude = data.latitude ? Number(data.latitude) : null;
+  data.longitude = data.longitude ? Number(data.longitude) : null;
   if (editing?.id) data.expected_revision = editing.revision;
   else data.request_id = requestId;
   try {
@@ -337,6 +356,7 @@ $('close').addEventListener('click', () => $('editor').close());
 $('cancel').addEventListener('click', () => $('editor').close());
 function renderDayTabs() {
   $('day-tabs').replaceChildren();
+  $('day-tabs').setAttribute('role', 'tablist');
   [...$('day').options].forEach((option) => {
     if (option.value === 'unscheduled' && !view.items.some((item) => !item.starts_local)) return;
     const button = element(
@@ -347,14 +367,60 @@ function renderDayTabs() {
           ? 'Ideas'
           : dayText(option.value, { weekday: 'short' }) + ' ' + Number(option.value.slice(8, 10)),
     );
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(option.value === $('day').value));
+    button.tabIndex = option.value === $('day').value ? 0 : -1;
     if (option.value === $('day').value) button.setAttribute('aria-current', 'date');
     button.addEventListener('click', () => {
       $('day').value = option.value;
       renderDayTabs();
       renderRecommendations(view.recommendations);
     });
+    button.addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+      event.preventDefault();
+      const tabs = [...$('day-tabs').querySelectorAll('[role="tab"]')];
+      const currentIndex = tabs.indexOf(button);
+      const nextIndex =
+        event.key === 'Home'
+          ? 0
+          : event.key === 'End'
+            ? tabs.length - 1
+            : Math.max(
+                0,
+                Math.min(tabs.length - 1, currentIndex + (event.key === 'ArrowRight' ? 1 : -1)),
+              );
+      tabs[nextIndex]?.focus();
+      tabs[nextIndex]?.click();
+    });
     $('day-tabs').append(button);
   });
+  const active = $('day-tabs').querySelector('[aria-selected="true"]');
+  if (active && typeof active.scrollIntoView === 'function')
+    active.scrollIntoView({ block: 'nearest', inline: 'center' });
+  if (!$('day-tabs').dataset.dragReady) {
+    $('day-tabs').dataset.dragReady = 'true';
+    let dragging = false;
+    let startX = 0;
+    let startScroll = 0;
+    $('day-tabs').addEventListener('pointerdown', (event) => {
+      dragging = true;
+      startX = event.clientX;
+      startScroll = $('day-tabs').scrollLeft;
+      $('day-tabs').setPointerCapture?.(event.pointerId);
+      $('day-tabs').classList.add('is-dragging');
+    });
+    $('day-tabs').addEventListener('pointermove', (event) => {
+      if (dragging) $('day-tabs').scrollLeft = startScroll - (event.clientX - startX);
+    });
+    const stopDragging = () => {
+      dragging = false;
+      $('day-tabs').classList.remove('is-dragging');
+    };
+    $('day-tabs').addEventListener('pointerup', stopDragging);
+    $('day-tabs').addEventListener('pointercancel', stopDragging);
+    $('day-tabs').addEventListener('pointerleave', stopDragging);
+  }
 }
 $('day').addEventListener('change', () => {
   renderDayTabs();
@@ -379,6 +445,9 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
     status: scheduled ? 'planned' : 'idea',
     kind: option.kind,
     location: recommendationLocation(option),
+    place_id: option.place_id || option.google_place_id || null,
+    latitude: option.latitude ?? null,
+    longitude: option.longitude ?? null,
     starts_local: scheduled?.starts_local || null,
     duration_minutes: scheduled?.visit_minutes || null,
     timezone,
@@ -470,7 +539,7 @@ function embedUrl(stops, destination, key, mode = 'walking') {
   // Transit embeds use a single leg; Google transit does not support intermediate waypoints.
   const route =
     locations.length > 1 && locations.length <= 22 && !(mode === 'transit' && locations.length > 2);
-  const params = new URLSearchParams({ key });
+  const params = new URLSearchParams({ key, maptype: 'roadmap' });
   if (route) {
     params.set('origin', locations[0]);
     params.set('destination', locations[locations.length - 1]);
@@ -491,12 +560,16 @@ function dayMap(stops, transport = 'walking') {
   const figure = element('figure', null, 'day-map');
   const url = embedUrl(stops, view.trip.destination, view.maps_embed_key, mode);
   if (url) {
-    const frame = element('iframe');
-    frame.src = url;
-    frame.title = 'Google map of this day';
-    frame.loading = 'lazy';
-    frame.referrerPolicy = 'strict-origin-when-cross-origin';
-    frame.allowFullscreen = true;
+    const frame = element('div', null, 'map-frame');
+    const iframe = element('iframe');
+    iframe.src = url;
+    iframe.title = 'Google map of this day';
+    iframe.loading = 'lazy';
+    iframe.referrerPolicy = 'strict-origin-when-cross-origin';
+    iframe.allowFullscreen = true;
+    const badge = element('span', locations.length + ' mapped places', 'map-badge');
+    badge.setAttribute('aria-hidden', 'true');
+    frame.append(badge, iframe);
     figure.append(frame);
   }
   const caption = element('figcaption');
@@ -505,9 +578,9 @@ function dayMap(stops, transport = 'walking') {
       'p',
       url
         ? (mode === 'transit' && locations.length > 2) || locations.length > 22
-          ? 'Area map · open individual stops for directions.'
-          : 'Google route preview · itinerary times remain estimates.'
-        : 'Map preview is not available yet. View these places in Google Maps.',
+          ? locations.length + ' places mapped · open individual stops for directions.'
+          : locations.length + ' places mapped · route times are estimates.'
+        : locations.length + ' places saved · open Google Maps for the map view.',
       'hint',
     ),
   );

@@ -103,6 +103,10 @@ test('compact date and time labels preserve local clocks across midnight', () =>
   assert.equal(vm.runInContext("dayText('2026-09-25T00:20')", b.context), 'Fri, Sep 25');
   assert.equal(vm.runInContext('clockText(null)', b.context), 'Anytime');
   assert.equal(vm.runInContext('durationText(90)', b.context), '1h 30m');
+  assert.deepEqual(
+    Array.from(vm.runInContext("tripDates('2026-09-01', '2026-09-03')", b.context)),
+    ['2026-09-01', '2026-09-02', '2026-09-03'],
+  );
 });
 
 test('day chapter numbers count calendar days from trip start across years and DST', () => {
@@ -205,6 +209,16 @@ test('accepting a suggestion preserves local schedule, duration, provenance and 
   assert.equal(idea.status, 'idea');
   assert.equal(idea.starts_local, null);
   assert.equal(idea.duration_minutes, null);
+  assert.equal(idea.place_id, null);
+  assert.equal(idea.latitude, null);
+  const mapped = vm.runInContext(
+    "recommendationPlan({ ...suggestion, place_id: 'ChIJmuseum123', latitude: 48.8584, longitude: 2.2945 }, null, null, 'Europe/Paris')",
+    b.context,
+  );
+  assert.deepEqual(
+    [mapped.place_id, mapped.latitude, mapped.longitude],
+    ['ChIJmuseum123', 48.8584, 2.2945],
+  );
   const coordinateFallback = vm.runInContext(
     "recommendationPlan({ ...suggestion, location: 'See Google Maps', latitude: 48.8584, longitude: 2.2945 }, null, null, 'Europe/Paris')",
     b.context,

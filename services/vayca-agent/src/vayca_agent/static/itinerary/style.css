@@ -656,23 +656,45 @@ a {
 }
 .toolbar {
   border-bottom: 1px solid var(--sand);
-  padding-bottom: 0;
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  min-height: 58px;
+  padding: 0 0 0 4px;
+  background: var(--paper);
+  background: color-mix(in srgb, var(--paper) 94%, transparent);
+  backdrop-filter: blur(12px);
 }
 .day-tabs {
   display: flex;
   overflow-x: auto;
   gap: 12px;
+  flex: 1;
   min-width: 0;
+  cursor: grab;
+  scrollbar-width: none;
+  scroll-snap-type: x proximity;
+  overscroll-behavior-inline: contain;
+}
+.day-tabs::-webkit-scrollbar {
+  display: none;
+}
+.day-tabs.is-dragging {
+  cursor: grabbing;
+  user-select: none;
 }
 .day-tabs button {
   flex-shrink: 0;
+  min-width: 76px;
   padding: 12px 5px;
   border-radius: 0;
   border-bottom: 3px solid transparent;
   color: var(--muted);
   background: transparent;
+  scroll-snap-align: center;
 }
-.day-tabs button[aria-current='date'] {
+.day-tabs button[aria-current='date'],
+.day-tabs button[aria-selected='true'] {
   border-bottom-color: var(--accent);
   color: var(--accent);
 }
@@ -895,19 +917,36 @@ a {
   grid-row: 2;
 }
 .day-map {
-  margin: 0 0 12px;
-  border: 1px solid var(--sand);
-  border-top: 3px solid var(--accent);
-  border-radius: 0;
+  margin: 4px 0 22px;
+  border: 1px solid #c3b99f;
+  border-radius: 10px;
   overflow: hidden;
   background: var(--paper);
+  box-shadow: 0 10px 24px rgba(35, 48, 68, 0.08);
+}
+.map-frame {
+  position: relative;
+  isolation: isolate;
+  height: 270px;
+  overflow: hidden;
+  background: #d8d6c5;
+}
+.map-frame::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: rgba(89, 99, 58, 0.12);
+  mix-blend-mode: color;
 }
 .day-map iframe {
   display: block;
   width: 100%;
-  height: 250px;
+  height: 270px;
   border: 0;
   background: var(--paper);
+  filter: grayscale(0.25) sepia(0.12) hue-rotate(14deg) saturate(0.76) contrast(0.94);
 }
 .day-map iframe:focus-visible {
   outline: 3px solid var(--accent);
@@ -916,11 +955,26 @@ a {
 .day-map figcaption {
   display: grid;
   gap: 8px;
-  padding: 10px 12px;
+  padding: 14px 16px 16px;
   font-size: 12px;
   color: var(--muted);
   border-top: 1px solid var(--sand);
   background: var(--paper);
+}
+.map-badge {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  z-index: 2;
+  padding: 6px 9px;
+  border: 1px solid rgba(255, 253, 249, 0.75);
+  border-radius: 999px;
+  color: var(--navy);
+  background: rgba(244, 235, 221, 0.88);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+  box-shadow: 0 3px 10px rgba(35, 48, 68, 0.12);
 }
 .day-map figcaption p {
   margin: 0;
@@ -931,8 +985,18 @@ a {
   padding-left: 18px;
   color: var(--navy);
 }
+.day-map figcaption ol {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 5px 20px;
+  list-style: decimal-leading-zero;
+}
 .day-map figcaption li + li {
   margin-top: 2px;
+}
+.day-map figcaption li {
+  padding-left: 3px;
+  overflow-wrap: anywhere;
 }
 .day-map figcaption a {
   display: inline-flex;

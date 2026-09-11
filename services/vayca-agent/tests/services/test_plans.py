@@ -129,6 +129,40 @@ def test_itinerary_timezone_labels_follow_the_event_date():
     assert item_view(row, "UTC")["timezone_label"] == "PDT"
 
 
+def test_itinerary_items_preserve_map_coordinates_for_saved_places():
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from vayca_agent.domain.enums import TripItemKind
+    from vayca_agent.services.plans import item_view
+
+    row = NS(
+        id=uuid4(),
+        title="Museum",
+        kind=TripItemKind.ACTIVITY,
+        location="See Google Maps",
+        metadata_json={
+            "place_id": "ChIJmuseum123",
+            "latitude": 48.8584,
+            "longitude": 2.2945,
+            "plan_status": "planned",
+        },
+        timezone="Europe/Paris",
+        starts_at=datetime(2026, 10, 1, 9, tzinfo=UTC),
+        ends_at=None,
+        updated_at=datetime.now(UTC),
+    )
+    view = item_view(row, "UTC")
+    assert view["place_id"] == "ChIJmuseum123"
+    assert view["latitude"] == 48.8584
+    assert view["longitude"] == 2.2945
+
+
+def test_plan_coordinates_must_be_a_complete_pair():
+    with pytest.raises(ValidationError):
+        PlanInput(title="Museum", timezone="Europe/Paris", latitude=48.8584)
+
+
 def test_plan_confirmation_and_agenda_use_short_date_aware_timezones():
     from vayca_agent.services.plan_conversation import agenda_text, proposal_text
 
