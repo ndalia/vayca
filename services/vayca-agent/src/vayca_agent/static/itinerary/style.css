@@ -675,13 +675,11 @@ a {
   scrollbar-width: none;
   scroll-snap-type: x proximity;
   overscroll-behavior-inline: contain;
+  -webkit-overflow-scrolling: touch;
+  touch-action: pan-x;
 }
 .day-tabs::-webkit-scrollbar {
   display: none;
-}
-.day-tabs.is-dragging {
-  cursor: grabbing;
-  user-select: none;
 }
 .day-tabs button {
   flex-shrink: 0;

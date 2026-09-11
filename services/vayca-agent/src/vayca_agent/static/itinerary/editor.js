@@ -124,6 +124,7 @@ async function load() {
   $('workspace').hidden = true;
   $('trip-name').textContent = 'Loading your itinerary…';
   $('dates').textContent = '';
+  const previousView = view;
   try {
     view = await api();
     if (expectedTrip && view.trip.id !== expectedTrip) {
@@ -154,7 +155,7 @@ async function load() {
     ]
       .filter(Boolean)
       .join(' · ');
-    const current = $('day').value;
+    const current = previousView ? $('day').value : '';
     $('day').replaceChildren(new Option('All days', 'all'));
     const days = [
       ...new Set([
@@ -165,9 +166,10 @@ async function load() {
     ].sort();
     days.forEach((day) => $('day').add(new Option(dayText(day), day)));
     $('day').add(new Option('Unscheduled', 'unscheduled'));
-    $('day').value = [...$('day').options].some((o) => o.value === current)
-      ? current
-      : days[0] || 'all';
+    $('day').value =
+      current && [...$('day').options].some((o) => o.value === current)
+        ? current
+        : days[0] || 'all';
     renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
     renderRecommendations(view.recommendations);
@@ -398,29 +400,6 @@ function renderDayTabs() {
   const active = $('day-tabs').querySelector('[aria-selected="true"]');
   if (active && typeof active.scrollIntoView === 'function')
     active.scrollIntoView({ block: 'nearest', inline: 'center' });
-  if (!$('day-tabs').dataset.dragReady) {
-    $('day-tabs').dataset.dragReady = 'true';
-    let dragging = false;
-    let startX = 0;
-    let startScroll = 0;
-    $('day-tabs').addEventListener('pointerdown', (event) => {
-      dragging = true;
-      startX = event.clientX;
-      startScroll = $('day-tabs').scrollLeft;
-      $('day-tabs').setPointerCapture?.(event.pointerId);
-      $('day-tabs').classList.add('is-dragging');
-    });
-    $('day-tabs').addEventListener('pointermove', (event) => {
-      if (dragging) $('day-tabs').scrollLeft = startScroll - (event.clientX - startX);
-    });
-    const stopDragging = () => {
-      dragging = false;
-      $('day-tabs').classList.remove('is-dragging');
-    };
-    $('day-tabs').addEventListener('pointerup', stopDragging);
-    $('day-tabs').addEventListener('pointercancel', stopDragging);
-    $('day-tabs').addEventListener('pointerleave', stopDragging);
-  }
 }
 $('day').addEventListener('change', () => {
   renderDayTabs();
@@ -518,10 +497,10 @@ function coordinateLocation(stop) {
 function stopLocation(stop, destination) {
   const placeId = googlePlaceId(stop);
   if (placeId) return 'place_id:' + placeId;
-  const coordinates = coordinateLocation(stop);
-  if (coordinates) return coordinates;
   const address = typeof stop.location === 'string' ? stop.location.trim() : '';
-  return address ? [address, destination].filter(Boolean).join(', ') : null;
+  if (address && address.toLowerCase() !== 'see google maps')
+    return [address, destination].filter(Boolean).join(', ');
+  return coordinateLocation(stop);
 }
 function mapLocations(stops, destination) {
   return [
