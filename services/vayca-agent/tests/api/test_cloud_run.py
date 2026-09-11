@@ -46,7 +46,13 @@ async def test_public_boundary_and_embedded_worker_lifecycle(monkeypatch):
             assert "ON TRACK" in home.text
             for detail in ("whatsapp", "reservation", "evidence", "disruption", "flight"):
                 assert detail not in home.text.lower()
-            for path in ("/styles.css", "/script.js", "/assets/hero-train.jpg"):
+            for path in (
+                "/styles.css",
+                "/script.js",
+                "/assets/hero-train.jpg",
+                "/assets/vayca-logo.png",
+                "/assets/vayca-icon.png",
+            ):
                 assert (await client.get(path)).status_code == 200
             for path in ("/docs", "/openapi.json", "/ready", "/v1/trips", "/itinerary/api/admin"):
                 assert (await client.get(path)).status_code == 404

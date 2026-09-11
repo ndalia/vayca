@@ -77,6 +77,8 @@ def test_share_preview_is_public_but_claim_and_social_mutations_are_private() ->
     assert allowed("GET", "/") is True
     assert allowed("GET", "/styles.css") is True
     assert allowed("GET", "/assets/hero-train.jpg") is True
+    assert allowed("GET", "/assets/vayca-logo.png") is True
+    assert allowed("GET", "/assets/vayca-icon.png") is True
     assert allowed("POST", "/assets/hero-train.jpg") is False
     assert allowed("GET", f"/v1/shares/{token}") is True
     assert allowed("POST", f"/v1/shares/{token}/claim") is False

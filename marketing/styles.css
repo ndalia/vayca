@@ -76,19 +76,23 @@ a {
 .wordmark {
   display: inline-flex;
   align-items: center;
-  gap: 10px;
   min-height: 44px;
-  font-size: 0.9rem;
-  font-weight: 750;
-  letter-spacing: 0.34em;
   text-decoration: none;
 }
 
-.wordmark i {
-  width: 9px;
-  height: 9px;
-  background: var(--olive-light);
-  border-radius: 50%;
+.wordmark-logo,
+.console-brand-logo {
+  display: block;
+  flex: 0 0 auto;
+  width: 104px;
+  aspect-ratio: 980 / 300;
+  background: currentColor;
+  -webkit-mask: url('/assets/vayca-logo.png') center / contain no-repeat;
+  mask: url('/assets/vayca-logo.png') center / contain no-repeat;
+}
+
+.console-brand-logo {
+  width: 62px;
 }
 
 .header-meta {
@@ -397,10 +401,8 @@ a {
   text-transform: uppercase;
 }
 
-.console-brand {
+.console-brand-logo {
   color: var(--olive);
-  font-weight: 800;
-  letter-spacing: 0.25em;
 }
 
 .console-label {
@@ -855,6 +857,10 @@ footer p {
 
   .hero {
     min-height: 700px;
+  }
+
+  .wordmark-logo {
+    width: 86px;
   }
 
   .hero-content {

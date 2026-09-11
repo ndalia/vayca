@@ -71,14 +71,18 @@ button:disabled {
   color: var(--muted);
 }
 .wordmark {
-  font-size: 22px;
-  font-weight: 750;
-  letter-spacing: 2px;
-  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
   color: var(--navy);
+  text-decoration: none;
 }
-.wordmark span {
-  color: var(--accent);
+.wordmark-logo {
+  display: block;
+  width: 86px;
+  aspect-ratio: 980 / 300;
+  background: currentColor;
+  -webkit-mask: url('/assets/vayca-logo.png') center / contain no-repeat;
+  mask: url('/assets/vayca-logo.png') center / contain no-repeat;
 }
 main {
   max-width: 720px;
