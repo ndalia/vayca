@@ -185,6 +185,12 @@ def normalize_loopmessage_inbound(
         provider_metadata["group_id"] = str(group_id)
     if thread_id is not None:
         provider_metadata["thread_id"] = str(thread_id)
+    reply_to_id = payload.get("reply_to_id") or payload.get("in_reply_to")
+    context = payload.get("context")
+    if reply_to_id is None and isinstance(context, Mapping):
+        reply_to_id = context.get("id") or context.get("message_id")
+    if reply_to_id is not None:
+        provider_metadata["reply_to_id"] = str(reply_to_id)
 
     recipients = []
     sender_id = _string(payload.get("sender"), field="sender")

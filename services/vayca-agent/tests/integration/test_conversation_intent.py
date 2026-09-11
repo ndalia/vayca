@@ -118,3 +118,26 @@ async def test_unknown_reply_has_working_buttons_without_a_model_call(engine):  
     reply = await send(choices[0]["title"], choices[0]["id"])
     assert "Where are you going" in reply["text"]
     assert not provider.calls
+
+
+@pytest.mark.asyncio
+async def test_classifier_context_includes_recent_owner_chats(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    runtime = runtime_for(factory, [])
+    provider = IntentProvider()
+    runtime.coordinator.model_router = ModelRouter({ModelTier.FAST: provider})
+    first = envelope(tenant, "We have a week in Mumbai").model_copy(
+        update={"user_id": owner, "external_thread_id": "mumbai-chat"}
+    )
+    second = envelope(tenant, "We also saved a Paris trip").model_copy(
+        update={"user_id": owner, "external_thread_id": "paris-chat"}
+    )
+    await runtime.coordinator.persist_message(first, thread_id="mumbai-chat")
+    await runtime.coordinator.persist_message(second, thread_id="paris-chat")
+    current = envelope(tenant, "Could you sort out every day of that week for us?").model_copy(
+        update={"user_id": owner, "external_thread_id": "mumbai-chat"}
+    )
+    assert await classify(runtime.coordinator, current) == "full_plan"
+    payload = provider.calls[0].messages[1][1]
+    assert "We have a week in Mumbai" in payload
+    assert "We also saved a Paris trip" in payload

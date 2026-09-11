@@ -1,5 +1,5 @@
 import os
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
 from uuid import UUID, uuid4
 
@@ -1497,3 +1497,55 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
     assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
     assert len(observations) == 1
     assert len(audits) == 1
+
+
+@pytest.mark.asyncio
+async def test_reply_to_outbound_message_reuses_its_conversation(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("reply-context", "Reply context")
+        user = await repo.create_user(tenant.id, display_name="Owner")
+        await session.commit()
+
+    coordinator = ApplicationCoordinator(factory)
+    first = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="first-inbound",
+        external_thread_id="first-chat",
+        sender="15550000001",
+        text="Plan my trip",
+        timestamp=datetime.now(UTC),
+    )
+    first_row, _ = await coordinator.persist_message(first, thread_id="first-chat")
+    async with factory() as session:
+        session.add(
+            OutboundDelivery(
+                id=uuid4(),
+                tenant_id=tenant.id,
+                user_id=user.id,
+                provider="whatsapp",
+                dedupe_key="reply-context-outbound",
+                message={"thread_id": "first-chat", "text": "Where are you going?"},
+                status="accepted",
+                attempts=1,
+                available_at=datetime.now(UTC),
+                expires_at=datetime.now(UTC) + timedelta(hours=1),
+                external_message_id="outbound-question",
+            )
+        )
+        await session.commit()
+    followup = first.model_copy(
+        update={
+            "external_message_id": "followup-inbound",
+            "envelope_id": uuid4(),
+            "external_thread_id": "new-chat",
+            "metadata": {"reply_to_id": "outbound-question"},
+            "text": "Paris",
+        }
+    )
+    followup_row, _ = await coordinator.persist_message(followup, thread_id="new-chat")
+    assert followup_row.conversation_id == first_row.conversation_id

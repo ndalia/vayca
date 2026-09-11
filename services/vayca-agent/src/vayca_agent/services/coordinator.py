@@ -738,6 +738,16 @@ class ApplicationCoordinator:
                     channel=envelope.channel,
                     external_thread_id=external_thread_id,
                 )
+            if conversation is None:
+                reply_to_id = metadata.get("reply_to_id")
+                if isinstance(reply_to_id, str) and reply_to_id.strip():
+                    conversation = await repo.find_conversation_by_reply(
+                        tenant_id,
+                        owner_user_id=envelope.user_id,
+                        provider=envelope.provider,
+                        channel=envelope.channel,
+                        reply_to_id=reply_to_id,
+                    )
             channel_identity_id = _maybe_uuid(metadata.get("channel_identity_id"))
             if channel_identity_id is not None:
                 identity = await repo.get_channel_identity(tenant_id, channel_identity_id)
@@ -2481,7 +2491,12 @@ class ApplicationCoordinator:
             )
             if conversation is None or conversation.owner_user_id != envelope.user_id:
                 raise TenantScopeError("conversation is not owned by sender")
-            metadata = dict(conversation.metadata_json or {})
+            conversations = await repo.list_conversations(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+            )
             work = await check_inbox_claim(repo.session)
             selection = work.result.get("trip_selection") if work is not None else None
             if selection:
@@ -2515,12 +2530,26 @@ class ApplicationCoordinator:
                     chosen = matches[0]
                     await _select_query_trip(repo, conversation, chosen.id)
                 else:
-                    active = metadata.get("active_trip_id")
-                    chosen = (
-                        await repo.get_trip(envelope.tenant_id, UUID(active)) if active else None
-                    )
-                    if chosen and chosen.owner_user_id != envelope.user_id:
-                        chosen = None
+                    chosen = None
+                    for candidate in conversations:
+                        active = (candidate.metadata_json or {}).get("active_trip_id")
+                        if not active:
+                            continue
+                        try:
+                            candidate_trip = await repo.get_trip(
+                                envelope.tenant_id, UUID(str(active))
+                            )
+                        except (TypeError, ValueError):
+                            candidate_trip = None
+                        if (
+                            candidate_trip is None
+                            or candidate_trip.owner_user_id != envelope.user_id
+                        ):
+                            continue
+                        chosen = candidate_trip
+                        if candidate.id != conversation.id:
+                            await _select_query_trip(repo, conversation, chosen.id)
+                        break
                 if chosen is None:
                     trips = await repo.list_trips(
                         envelope.tenant_id, owner_user_id=envelope.user_id, limit=2

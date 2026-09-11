@@ -23,6 +23,7 @@ from .trip_creation import (
     parse_trip_request,
     trip_creation_question,
 )
+from .trip_intake import trip_query_clues
 from .user_memory import save_memory
 
 
@@ -579,6 +580,54 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
         planning = metadata.get("itinerary_question")
+        clues = trip_query_clues(envelope.text)
+        named_trip = None
+        if clues:
+            matches = await repo.find_trips_by_clues(envelope.tenant_id, envelope.user_id, clues)
+            if len(matches) == 1:
+                named_trip = matches[0]
+        if (
+            planning
+            and clues
+            and (named_trip is None or str(named_trip.id) != str(planning.get("trip_id")))
+        ):
+            # A named destination starts a new route instead of answering an old questionnaire.
+            planning = None
+            metadata = {
+                **metadata,
+                "itinerary_question": None,
+                "plan_clarification": None,
+                "pending_trip_creation": None,
+                **({"active_trip_id": str(named_trip.id)} if named_trip else {}),
+            }
+            conversation.metadata_json = metadata
+        if not planning and not clicked and not clues:
+            for candidate in await repo.list_conversations(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+            ):
+                if candidate.id == conversation.id:
+                    continue
+                candidate_metadata = dict(candidate.metadata_json or {})
+                candidate_planning = candidate_metadata.get("itinerary_question")
+                if not isinstance(candidate_planning, dict):
+                    continue
+                if datetime.fromisoformat(candidate_planning["expires_at"]) <= datetime.now(UTC):
+                    continue
+                planning = candidate_planning
+                metadata = {
+                    **metadata,
+                    "itinerary_question": planning,
+                    "active_trip_id": candidate_metadata.get(
+                        "active_trip_id", planning.get("trip_id")
+                    ),
+                    "plan_clarification": candidate_metadata.get("plan_clarification"),
+                    "pending_trip_creation": candidate_metadata.get("pending_trip_creation"),
+                }
+                conversation.metadata_json = metadata
+                break
         if clicked.startswith("vayca:sightseeing:") and not planning:
             return "That planning question expired. Ask me to plan your trip again."
         if planning:

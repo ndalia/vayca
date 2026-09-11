@@ -1,6 +1,6 @@
 """Questionnaire to persisted day draft through the real inbox and private editor."""
 
-from datetime import date
+from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
 from uuid import UUID
 
@@ -15,8 +15,10 @@ from vayca_agent.api.itinerary import get_agenda
 from vayca_agent.db.models import Conversation, OutboundDelivery, TripItem
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.recommendation import Place, StaticPlaceProvider
+from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.inbox import process, receive
 from vayca_agent.services.modeling import ModelRouter, ModelTier
+from vayca_agent.services.plan_conversation import plan_reply
 from vayca_agent.services.plans import PlanInput, issue_grant, save_plan
 
 
@@ -358,3 +360,58 @@ async def test_editor_substitution_persists_and_rejects_stale_or_unfitting_choic
             auth,
         )
     assert failure.value.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_named_destination_switches_away_from_pending_other_trip(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    coordinator = ApplicationCoordinator(factory, itinerary_base_url="https://example.com")
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    message, _ = await coordinator.persist_message(source, thread_id=source.external_thread_id)
+    async with UnitOfWork(factory) as uow:
+        mumbai = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Mumbai",
+            destination="Mumbai",
+            starts_on=date(2026, 11, 1),
+            ends_on=date(2026, 11, 5),
+            timezone="Asia/Kolkata",
+        )
+        paris = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Paris",
+            destination="Paris",
+            starts_on=date(2026, 12, 1),
+            ends_on=date(2026, 12, 5),
+            timezone="Europe/Paris",
+        )
+        row = await uow.session.get(Conversation, message.conversation_id)
+        row.metadata_json = {
+            "active_trip_id": str(mumbai.id),
+            "itinerary_question": {
+                "trip_id": str(mumbai.id),
+                "query": "Plan my trip",
+                "destination": "Mumbai",
+                "answers": {},
+                "token": "pending-mumbai",
+                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            },
+        }
+
+    reply = await plan_reply(
+        coordinator,
+        source.model_copy(
+            update={
+                "external_message_id": "paris-switch",
+                "text": "What about a Paris itinerary?",
+            }
+        ),
+    )
+    assert "Paris" in reply
+    assert "Mumbai" not in reply
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        assert row.metadata_json["active_trip_id"] == str(paris.id)
+        assert row.metadata_json["itinerary_question"] is None

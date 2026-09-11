@@ -44,6 +44,7 @@ from .models import (
     Message,
     MonitoringObservation,
     MonitoringSubscription,
+    OutboundDelivery,
     Preference,
     ProposedAction,
     Tenant,
@@ -357,6 +358,57 @@ class Repository:
             )
         )
         return result.scalar_one_or_none()
+
+    async def list_conversations(
+        self,
+        tenant_id: UUID,
+        *,
+        owner_user_id: UUID,
+        provider: str | None = None,
+        channel: Channel | None = None,
+        limit: int = 20,
+    ) -> list[Conversation]:
+        statement = select(Conversation).where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.owner_user_id == owner_user_id,
+        )
+        if provider is not None:
+            statement = statement.where(Conversation.provider == provider)
+        if channel is not None:
+            statement = statement.where(Conversation.channel == channel)
+        result = await self.session.execute(
+            statement.order_by(
+                Conversation.updated_at.desc(), Conversation.created_at.desc()
+            ).limit(max(1, min(limit, 100)))
+        )
+        return list(result.scalars())
+
+    async def find_conversation_by_reply(
+        self,
+        tenant_id: UUID,
+        *,
+        owner_user_id: UUID,
+        provider: str,
+        channel: Channel,
+        reply_to_id: str,
+    ) -> Conversation | None:
+        delivery = await self.session.scalar(
+            select(OutboundDelivery).where(
+                OutboundDelivery.tenant_id == tenant_id,
+                OutboundDelivery.user_id == owner_user_id,
+                OutboundDelivery.external_message_id == reply_to_id,
+            )
+        )
+        thread_id = (delivery.message or {}).get("thread_id") if delivery else None
+        if not isinstance(thread_id, str) or not thread_id.strip():
+            return None
+        return await self.find_conversation_by_thread(
+            tenant_id,
+            owner_user_id=owner_user_id,
+            provider=provider,
+            channel=channel,
+            external_thread_id=thread_id,
+        )
 
     async def add_participant(
         self,
