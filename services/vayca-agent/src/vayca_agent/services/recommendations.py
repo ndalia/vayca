@@ -516,6 +516,18 @@ async def recommend(
                 preference_parts.append("only fully vegetarian or vegan restaurants")
             elif sightseeing.vegetarian_scope == "options":
                 preference_parts.append("restaurants with good vegetarian options")
+            if sightseeing.shopping_interests:
+                preference_parts.append(f"shopping: {sightseeing.shopping_interests}")
+            preference_parts.extend(
+                [
+                    f"comfortable walking up to {sightseeing.max_walk_minutes} minutes",
+                    {
+                        "clustered": "keep stops in one walkable cluster",
+                        "mixed": "mix nearby clusters",
+                        "spread": "spread out for the best individual picks",
+                    }[sightseeing.walking_style],
+                ]
+            )
             effective_interests = "; ".join(
                 dict.fromkeys(part.strip() for part in preference_parts if part and part.strip())
             )[:500]

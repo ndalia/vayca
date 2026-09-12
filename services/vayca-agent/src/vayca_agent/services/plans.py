@@ -27,6 +27,9 @@ class PlanInput(BaseModel):
     longitude: float | None = Field(default=None, ge=-180, le=180)
     starts_local: datetime | None = None
     duration_minutes: int | None = Field(default=None, ge=1, le=10080)
+    travel_minutes: int | None = Field(default=None, ge=0, le=10080)
+    travel_mode: Literal["walking", "transit", "driving", "metro", "bus"] | None = None
+    travel_source: str | None = Field(default=None, max_length=80)
     timezone: str = Field(min_length=1, max_length=100)
     note: str = Field(default="", max_length=1000)
 
@@ -117,6 +120,9 @@ def item_view(row, default_timezone):
         "timezone": zone,
         "timezone_label": local.tzname() if local else None,
         "duration_minutes": duration,
+        "travel_minutes": metadata.get("plan_travel_minutes"),
+        "travel_mode": metadata.get("plan_travel_mode"),
+        "travel_source": metadata.get("plan_travel_source"),
         "location": location,
         "place_id": metadata.get("place_id"),
         "latitude": metadata.get("latitude"),
@@ -238,6 +244,15 @@ async def save_plan(
                 "longitude": data.longitude,
             }
             if data.place_id is not None or data.latitude is not None or data.longitude is not None
+            else {}
+        ),
+        **(
+            {
+                "plan_travel_minutes": data.travel_minutes,
+                "plan_travel_mode": data.travel_mode,
+                "plan_travel_source": data.travel_source,
+            }
+            if data.travel_minutes is not None
             else {}
         ),
         **({"creation_hash": creation_hash} if creation_id else {}),

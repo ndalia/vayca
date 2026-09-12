@@ -55,6 +55,53 @@ QUESTIONS = (
         "values": [[]],
         "free_text": True,
     },
+    {
+        "key": "walking_style",
+        "text": "How should I group your stops? Keep each day in one walkable cluster, "
+        "mix nearby clusters, or spread out for the best individual picks?",
+        "options": [
+            "One walkable cluster",
+            "Mix nearby clusters",
+            "Spread out for the best picks",
+        ],
+        "values": ["clustered", "mixed", "spread"],
+    },
+    {
+        "key": "max_walk_minutes",
+        "text": "How much walking between stops feels comfortable on a typical day?",
+        "options": ["Up to 10 minutes", "Up to 20 minutes", "30 minutes or more"],
+        "values": [10, 20, 30],
+    },
+    {
+        "key": "metro_preference",
+        "text": "When should I use the metro or other transit?",
+        "options": [
+            "For longer gaps",
+            "When it is hot, tiring, or saves a long walk",
+            "Whenever it saves time",
+            "Only when absolutely necessary",
+        ],
+        "values": ["longer_gaps", "hot_tired", "time_saver", "rarely"],
+    },
+    {
+        "key": "neighborhood_strategy",
+        "text": "Should I keep each day in one neighborhood, use a couple of areas, "
+        "or move around the whole city?",
+        "options": [
+            "One neighborhood at a time",
+            "A couple of nearby neighborhoods",
+            "Anywhere in the city",
+        ],
+        "values": ["one_area", "few_areas", "whole_city"],
+    },
+    {
+        "key": "shopping_interests",
+        "text": "Do you have shopping spots or things you want to shop for? "
+        "Name them, or say no shopping planned.",
+        "options": ["No shopping planned"],
+        "values": [""],
+        "free_text": True,
+    },
 )
 
 CONVERSATIONAL_QUESTION = {
@@ -130,7 +177,10 @@ def planning_questions(destination="", answers=None):
                 else [VEGETARIAN_QUESTIONS[1]]
             )
             questions[insert_at:insert_at] = [dict(question) for question in follow_ups]
-    questions.append(dict(CONVERSATIONAL_QUESTION))
+    style_index = next(
+        index for index, question in enumerate(questions) if question["key"] == "walking_style"
+    )
+    questions.insert(style_index, dict(CONVERSATIONAL_QUESTION))
     if normalized(destination) in {"paris", "paris france"}:
         transport = next(question for question in questions if question["key"] == "transport_mode")
         must_see = next(question for question in questions if question["key"] == "must_see")
@@ -179,6 +229,10 @@ def parse_answer(question, text, choice=None):
         if text in {"no", "none", "skip", "no food", "no meals", "no meal stops"}:
             return "skip meal stops"
         return original if 1 <= len(original) <= 200 else None
+    if question["key"] == "shopping_interests":
+        if text in {"no", "none", "skip", "no shopping", "no shopping planned"}:
+            return ""
+        return original if 1 <= len(original) <= 300 else None
     if question["key"] == "plan_description":
         if text in {"no", "none", "skip", "surprise me"}:
             return "surprise me"
@@ -404,6 +458,39 @@ def travel_minutes(a, b, mode):
     return math.ceil(_distance(a, b) * 1.3 / speed * 60) + buffer
 
 
+def preferred_leg_mode(a, b, preferences: SightseeingPreferences):
+    """Choose a leg mode from the user's walking and transit preferences."""
+
+    walking = travel_minutes(a, b, "walking")
+    if preferences.transport_mode == "walking":
+        if preferences.metro_preference == "rarely" or walking <= preferences.max_walk_minutes:
+            return "walking"
+        return "transit"
+    base = leg_mode(a, b, preferences.transport_mode)
+    if base != "walking":
+        return base
+    threshold = {
+        "longer_gaps": preferences.max_walk_minutes,
+        "hot_tired": max(10, preferences.max_walk_minutes // 2),
+        "time_saver": 8,
+        "rarely": preferences.max_walk_minutes * 2,
+    }[preferences.metro_preference]
+    return preferences.transport_mode if walking > threshold else "walking"
+
+
+def _neighborhood_radius(preferences: SightseeingPreferences):
+    radius = {
+        "one_area": 3,
+        "few_areas": 8,
+        "whole_city": 20,
+    }[preferences.neighborhood_strategy]
+    return {
+        "clustered": min(radius, 3),
+        "mixed": radius,
+        "spread": max(radius, 12),
+    }[preferences.walking_style]
+
+
 def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
     from vayca_agent.recommendation.intent import parse_recommendation_query
 
@@ -426,9 +513,8 @@ def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
             continue
         protected = list(busy)
         for stop in schedule:
-            transfer = travel_minutes(
-                option, options[stop["option_index"]], preferences.transport_mode
-            )
+            mode = preferred_leg_mode(option, options[stop["option_index"]], preferences)
+            transfer = travel_minutes(option, options[stop["option_index"]], mode)
             protected.append(
                 (minute(stop["starts_local"]) - transfer, minute(stop["ends_local"]) + transfer)
             )
@@ -489,13 +575,15 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
         (meals if option.get("kind") == "dining" else candidates).append(index)
     famous = [i for i in candidates if options[i].get("discovery_lane") == "famous"]
     local = [i for i in candidates if i not in famous]
+    shopping = [i for i in candidates if options[i].get("search_interest") == "shopping"]
     famous_target = round(target * preferences.famous_share)
     required = {
         i
         for i in candidates
         if any(normalized(name) in normalized(options[i]["title"]) for name in preferences.must_see)
     }
-    chosen = [i for i in candidates if i in required]
+    chosen = shopping[: min(len(shopping), len(days))]
+    chosen += [i for i in candidates if i in required and i not in chosen]
     chosen += [
         i for i in famous[:famous_target] + local[: target - famous_target] if i not in chosen
     ]
@@ -511,13 +599,16 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
             for pool in (chosen, reserves):
                 for index in pool:
                     option = options[index]
-                    if stops and _distance(options[stops[0]], option) > 8:
+                    if stops and _distance(options[stops[0]], option) > _neighborhood_radius(
+                        preferences
+                    ):
                         continue
-                    travel = (
-                        travel_minutes(options[stops[-1]], option, preferences.transport_mode)
+                    mode = (
+                        preferred_leg_mode(options[stops[-1]], option, preferences)
                         if stops
-                        else 0
+                        else preferences.transport_mode
                     )
+                    travel = travel_minutes(options[stops[-1]], option, mode) if stops else 0
                     fit = _fit_stop(option, day, cursor + travel, busy)
                     if fit:
                         neighbors = sum(
@@ -542,7 +633,7 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                 bool(fixed) and any(cursor < upper and start >= lower for lower, upper in busy)
             )
             mode = (
-                leg_mode(options[stops[-1]], options[index], preferences.transport_mode)
+                preferred_leg_mode(options[stops[-1]], options[index], preferences)
                 if stops
                 else preferences.transport_mode
             )
@@ -579,15 +670,15 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                 # fit_lunch checked these gaps; update the displayed legs.
                 for position, stop in enumerate(schedule):
                     if position and (stop is meal or schedule[position - 1] is meal):
+                        stop["travel_mode"] = preferred_leg_mode(
+                            options[schedule[position - 1]["option_index"]],
+                            options[stop["option_index"]],
+                            preferences,
+                        )
                         stop["travel_minutes"] = travel_minutes(
                             options[schedule[position - 1]["option_index"]],
                             options[stop["option_index"]],
-                            preferences.transport_mode,
-                        )
-                        stop["travel_mode"] = leg_mode(
-                            options[schedule[position - 1]["option_index"]],
-                            options[stop["option_index"]],
-                            preferences.transport_mode,
+                            stop["travel_mode"],
                         )
                         stop["travel_source"] = "estimated_" + stop["travel_mode"]
             else:
@@ -629,6 +720,7 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
         "food_summary": preferences.food_preferences
         if preferences.include_meals
         else "Meals left open",
+        "shopping_summary": preferences.shopping_interests or "No shopping goals",
         "transport_mode": preferences.transport_mode,
         "target_count": target,
         "planned_count": len(selected),

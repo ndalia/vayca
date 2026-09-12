@@ -485,6 +485,14 @@ class GooglePlacesProvider:
                 )
                 for theme in ("restaurants for lunch", "cafes for lunch")
             ]
+        if request.sightseeing.shopping_interests:
+            searches.append(
+                (
+                    "local",
+                    "shopping",
+                    f"{request.sightseeing.shopping_interests} shopping in {destination}",
+                )
+            )
         searches += [
             (lane, interest, f"{prefix} {theme} in {destination}")
             for interest, theme in themes

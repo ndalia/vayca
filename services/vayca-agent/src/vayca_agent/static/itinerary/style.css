@@ -822,6 +822,13 @@ a {
   font-size: 12px;
   padding-top: 12px;
 }
+.saved-transfer {
+  margin: 0;
+  padding: 8px 0 8px 56px;
+  color: var(--muted);
+  font-size: 11px;
+  letter-spacing: 0.1px;
+}
 .day-approval {
   padding: 20px 0;
 }

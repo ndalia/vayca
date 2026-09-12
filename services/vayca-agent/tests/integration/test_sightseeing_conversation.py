@@ -147,7 +147,21 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     assert "Eiffel Tower" in must_see["text"]
     style = await send("No must-sees", must_see["metadata"]["whatsapp_choices"][0]["id"])
     assert "good day" in style["text"]
-    confirmation = await send("Markets, quiet cafes, and time to wander")
+    walking = await send("Markets, quiet cafes, and time to wander")
+    assert "walkable cluster" in walking["text"]
+    max_walk = await send("One walkable cluster", walking["metadata"]["whatsapp_choices"][0]["id"])
+    assert "walking" in max_walk["text"]
+    metro = await send("Up to 20 minutes", max_walk["metadata"]["whatsapp_choices"][1]["id"])
+    assert "metro" in metro["text"].casefold()
+    neighborhood = await send("For longer gaps", metro["metadata"]["whatsapp_choices"][0]["id"])
+    assert "neighborhood" in neighborhood["text"]
+    shopping = await send(
+        "One neighborhood at a time", neighborhood["metadata"]["whatsapp_choices"][0]["id"]
+    )
+    assert "shopping" in shopping["text"].casefold()
+    confirmation = await send(
+        "No shopping planned", shopping["metadata"]["whatsapp_choices"][0]["id"]
+    )
     assert "Here's what I heard" in confirmation["text"]
     assert "Markets, quiet cafes, and time to wander" in confirmation["text"]
     assert "walking" in confirmation["text"]
@@ -165,7 +179,20 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
             assert "paused" in restart["text"]
             restart = await send("Plan my trip")
         assert "balance" in restart["text"]
-        for answer in ("50/50", "packed", "outdoors", "skip", "walking", "none", "surprise me"):
+        for answer in (
+            "50/50",
+            "packed",
+            "outdoors",
+            "skip",
+            "walking",
+            "none",
+            "surprise me",
+            "One walkable cluster",
+            "Up to 20 minutes",
+            "For longer gaps",
+            "One neighborhood at a time",
+            "No shopping planned",
+        ):
             confirmation = await send(answer)
         assert "Here's what I heard" in confirmation["text"]
         provider.search.assert_not_awaited()

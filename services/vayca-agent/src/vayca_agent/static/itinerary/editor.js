@@ -212,6 +212,10 @@ function render() {
       row.dataset.itemId = item.id;
       row.dataset.startsLocal = item.starts_local || '';
       row.dataset.eventStatus = 'saved';
+      if (Number.isFinite(Number(item.travel_minutes)) && Number(item.travel_minutes) > 0) {
+        row.dataset.travelMinutes = String(item.travel_minutes);
+        row.dataset.travelMode = item.travel_mode || 'walking';
+      }
       row.open = expanded.has(item.id);
       const summary = element('summary');
       const icon = element(
@@ -429,6 +433,9 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
     longitude: option.longitude ?? null,
     starts_local: scheduled?.starts_local || null,
     duration_minutes: scheduled?.visit_minutes || null,
+    travel_minutes: scheduled?.travel_minutes ?? null,
+    travel_mode: scheduled?.travel_mode || null,
+    travel_source: scheduled?.travel_source || null,
     timezone,
     note: (
       (option.description ? option.description + '\n' : '') +
@@ -463,7 +470,33 @@ function connectEvents(section) {
     a.dataset.startsLocal.localeCompare(b.dataset.startsLocal),
   );
   const sequence = element('div', null, 'day-events');
-  events.forEach((row) => sequence.append(row));
+  events.forEach((row, index) => {
+    const previous = events[index - 1];
+    const minutes = Number(row.dataset.travelMinutes);
+    if (
+      index &&
+      row.dataset.eventStatus === 'saved' &&
+      previous.dataset.eventStatus === 'saved' &&
+      Number.isFinite(minutes) &&
+      minutes > 0
+    ) {
+      const mode = {
+        walking: 'walk',
+        transit: 'public transit',
+        metro: 'metro',
+        bus: 'bus',
+        driving: 'taxi/rideshare',
+      }[row.dataset.travelMode || 'walking'];
+      sequence.append(
+        element(
+          'p',
+          '↓ Est. ' + durationText(minutes) + ' ' + mode + ' from previous stop',
+          'saved-transfer',
+        ),
+      );
+    }
+    sequence.append(row);
+  });
   section.append(sequence);
 }
 function googlePlaceId(stop) {
@@ -821,9 +854,34 @@ function renderRecommendations(result) {
           'Food: ' +
             draft.food_summary +
             ' · Getting around: ' +
-            (draft.transport_mode || 'walking'),
+            (draft.transport_mode || 'walking') +
+            ' · Walking: up to ' +
+            (draft.preferences?.max_walk_minutes || 20) +
+            ' min',
         ),
       );
+    if (draft.preferences) {
+      assumptions.append(
+        element(
+          'p',
+          'Neighborhoods: ' +
+            {
+              one_area: 'one area at a time',
+              few_areas: 'a couple of nearby areas',
+              whole_city: 'across the city',
+            }[draft.preferences.neighborhood_strategy || 'few_areas'] +
+            ' · Transit: ' +
+            {
+              longer_gaps: 'longer gaps',
+              hot_tired: 'when hot, tiring, or the walk is long',
+              time_saver: 'when it saves time',
+              rarely: 'only when necessary',
+            }[draft.preferences.metro_preference || 'longer_gaps'],
+        ),
+      );
+    }
+    if (draft.shopping_summary)
+      assumptions.append(element('p', 'Shopping: ' + draft.shopping_summary));
     assumptions.append(element('p', draft.notice));
     $('options').append(assumptions);
     draft.days

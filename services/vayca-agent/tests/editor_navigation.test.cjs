@@ -191,6 +191,9 @@ test('accepting a suggestion preserves local schedule, duration, provenance and 
     starts_local: '2026-10-01T09:00',
     ends_local: '2026-10-01T11:00',
     visit_minutes: 120,
+    travel_minutes: 18,
+    travel_mode: 'walking',
+    travel_source: 'estimated_walking',
   };
   const plan = vm.runInContext(
     "recommendationPlan(suggestion, '2026-10-01', schedule, 'Europe/Paris')",
@@ -199,6 +202,9 @@ test('accepting a suggestion preserves local schedule, duration, provenance and 
   assert.equal(plan.status, 'planned');
   assert.equal(plan.starts_local, '2026-10-01T09:00');
   assert.equal(plan.duration_minutes, 120);
+  assert.equal(plan.travel_minutes, 18);
+  assert.equal(plan.travel_mode, 'walking');
+  assert.equal(plan.travel_source, 'estimated_walking');
   assert.equal(plan.timezone, 'Europe/Paris');
   assert.match(plan.note, /confirm hours and travel/);
   assert.match(plan.note, /https:\/\/example.com\/museum/);

@@ -326,6 +326,11 @@ class SightseeingPreferences(DomainModel):
     local_cuisine: Literal["local", "open", "none"] | None = None
     plan_description: str = Field(default="", max_length=500)
     transport_mode: Literal["walking", "transit", "driving", "metro", "bus"] = "walking"
+    walking_style: Literal["clustered", "mixed", "spread"] = "mixed"
+    max_walk_minutes: int = Field(default=20, ge=5, le=120)
+    metro_preference: Literal["longer_gaps", "hot_tired", "time_saver", "rarely"] = "longer_gaps"
+    neighborhood_strategy: Literal["one_area", "few_areas", "whole_city"] = "few_areas"
+    shopping_interests: str = Field(default="", max_length=300)
     must_see: list[str] = Field(default_factory=list, max_length=8)
 
     @field_validator("must_see")

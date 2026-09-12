@@ -59,6 +59,37 @@ def planning_confirmation(answers):
         )
     if answers.get("plan_description"):
         details.append(f"• Your style: {answers['plan_description']}")
+    if answers.get("walking_style"):
+        details.append(
+            "• Stops: "
+            + {
+                "clustered": "one walkable cluster per day",
+                "mixed": "nearby clusters with some variety",
+                "spread": "spread out for the best individual picks",
+            }[answers["walking_style"]]
+        )
+    if answers.get("max_walk_minutes"):
+        details.append(f"• Comfortable walking: up to {answers['max_walk_minutes']} minutes")
+    if answers.get("metro_preference"):
+        details.append(
+            "• Transit: "
+            + {
+                "longer_gaps": "for longer gaps",
+                "hot_tired": "when hot, tiring, or the walk is long",
+                "time_saver": "whenever it saves time",
+                "rarely": "only when absolutely necessary",
+            }[answers["metro_preference"]]
+        )
+    if answers.get("neighborhood_strategy"):
+        details.append(
+            "• Neighborhoods: "
+            + {
+                "one_area": "one neighborhood at a time",
+                "few_areas": "a couple of nearby neighborhoods",
+                "whole_city": "anywhere in the city",
+            }[answers["neighborhood_strategy"]]
+        )
+    details.append(f"• Shopping: {answers.get('shopping_interests') or 'none planned'}")
     return {
         "key": "confirmation",
         "text": (

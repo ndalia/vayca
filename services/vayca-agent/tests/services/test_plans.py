@@ -145,6 +145,9 @@ def test_itinerary_items_preserve_map_coordinates_for_saved_places():
             "place_id": "ChIJmuseum123",
             "latitude": 48.8584,
             "longitude": 2.2945,
+            "plan_travel_minutes": 18,
+            "plan_travel_mode": "walking",
+            "plan_travel_source": "estimated_walking",
             "plan_status": "planned",
         },
         timezone="Europe/Paris",
@@ -156,6 +159,9 @@ def test_itinerary_items_preserve_map_coordinates_for_saved_places():
     assert view["place_id"] == "ChIJmuseum123"
     assert view["latitude"] == 48.8584
     assert view["longitude"] == 2.2945
+    assert view["travel_minutes"] == 18
+    assert view["travel_mode"] == "walking"
+    assert view["travel_source"] == "estimated_walking"
 
 
 def test_plan_coordinates_must_be_a_complete_pair():

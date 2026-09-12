@@ -77,6 +77,41 @@ def test_geographic_groups_preserve_existing_plans_and_report_shortfalls():
     assert sum(day["unfilled_stops"] for day in short["days"]) == 4
 
 
+def test_walking_limit_can_switch_long_legs_to_transit():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-01"
+    options = example_options()[:2]
+    options[1]["latitude"] = 48.87
+    draft = build_day_draft(
+        options,
+        view,
+        SightseeingPreferences(
+            famous_share=1,
+            stops_per_day=2,
+            transport_mode="walking",
+            walking_style="clustered",
+            max_walk_minutes=10,
+            metro_preference="longer_gaps",
+            neighborhood_strategy="one_area",
+        ),
+    )
+    assert draft["days"][0]["schedule"][1]["travel_mode"] == "transit"
+    assert draft["days"][0]["schedule"][1]["travel_minutes"] > 10
+
+
+def test_shopping_goal_keeps_a_shopping_stop_in_the_draft():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-01"
+    options = example_options()[:4]
+    options[0]["search_interest"] = "shopping"
+    draft = build_day_draft(
+        options,
+        view,
+        SightseeingPreferences(famous_share=1, stops_per_day=2, shopping_interests="leather goods"),
+    )
+    assert 0 in draft["days"][0]["option_indices"]
+
+
 def test_answers_accept_explicit_weights_and_pace_without_guessing():
     assert parse_answer(QUESTIONS[0], "I want 70% famous and 30% niche") == 0.7
     assert parse_answer(QUESTIONS[0], "80% local") == pytest.approx(0.2)
@@ -318,7 +353,7 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
     assert not in_destination({"location": "1 Paris Street, London, UK"}, "Paris")
     assert in_destination({"location": "10 Rue Example, 75007 Paris, France"}, "Paris")
 
-    assert len(planning_questions(None)) == 7
+    assert len(planning_questions(None)) == 12
     assert all(parse_answer(question, "cancel") is None for question in QUESTIONS)
     questions = planning_questions("Paris")
     assert parse_answer(questions[3], "vegetarian Indian food") == "vegetarian Indian food"
@@ -343,10 +378,24 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
         "transport_mode",
         "must_see",
         "plan_description",
+        "walking_style",
+        "max_walk_minutes",
+        "metro_preference",
+        "neighborhood_strategy",
+        "shopping_interests",
     ]
     dynamic = {question["key"]: question for question in vegetarian}
     assert parse_answer(dynamic["vegetarian_scope"], "Pure vegetarian/vegan only") == "strict"
     assert parse_answer(dynamic["local_cuisine"], "Yes, local cuisine") == "local"
+    assert parse_answer(dynamic["walking_style"], "One walkable cluster") == "clustered"
+    assert parse_answer(dynamic["max_walk_minutes"], "Up to 20 minutes") == 20
+    assert parse_answer(dynamic["metro_preference"], "Whenever it saves time") == "time_saver"
+    assert (
+        parse_answer(dynamic["neighborhood_strategy"], "One neighborhood at a time") == "one_area"
+    )
+    assert parse_answer(dynamic["shopping_interests"], "leather goods and markets") == (
+        "leather goods and markets"
+    )
     view = example_view()
     view["trip"].update(destination="Paris", ends_on="2026-10-01", timezone="Europe/Paris")
     options = example_options()[:5]
