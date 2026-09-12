@@ -3,6 +3,21 @@
 import re
 import unicodedata
 
+_DURATION_SUFFIX = re.compile(
+    r"\s+for\s+(?:about\s+|around\s+)?"
+    r"(?:\d+|a|an|one|two|three|four|five|six|seven|eight|nine|ten)\s+"
+    r"(?:day|days|week|weeks|month|months)\b.*$",
+    re.I,
+)
+
+
+def destination_name(value):
+    """Remove conversational trip duration text before geocoding a destination."""
+
+    text = re.sub(r"\s+", " ", str(value or "")).strip(" ,")
+    text = re.sub(r"\s+as\s+(?:the\s+)?destination\b.*$", "", text, flags=re.I)
+    return _DURATION_SUFFIX.sub("", text).strip(" ,")
+
 
 def normalized(value):
     return " ".join(

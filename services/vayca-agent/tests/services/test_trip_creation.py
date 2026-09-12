@@ -53,6 +53,13 @@ def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
     assert plan_intent("What restaurants are good for my trip to Paris?") == "recommend"
     assert plan_intent("Ask for more recs for the Paris trip") == "recommend"
 
+    natural_duration = parse_trip_request(
+        "I want to plan a trip to Mumbai for two weeks",
+        reference_date=date(2026, 9, 7),
+    )
+    assert natural_duration is not None
+    assert natural_duration.destination == "Mumbai"
+
 
 def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:
     request = parse_trip_request(

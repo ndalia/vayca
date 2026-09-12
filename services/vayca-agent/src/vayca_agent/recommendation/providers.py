@@ -17,7 +17,7 @@ from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
 from .freshness import evidence_expires_at
-from .geography import inside_bounds, normalized
+from .geography import destination_name, inside_bounds, normalized
 from .intent import is_broad_sightseeing_request
 from .models import (
     LocationIntent,
@@ -407,6 +407,7 @@ class GooglePlacesProvider:
         destination = request.context.destination
         if not destination:
             raise ValueError("A destination is required to plan sightseeing")
+        destination_query = destination_name(destination)
         bounds = await self._destination_bounds(destination)
         themes_by_interest = {
             "culture": (
@@ -463,7 +464,7 @@ class GooglePlacesProvider:
         places, failures = [], 0
         # Interleave lanes so a smaller budget still searches both styles.
         searches = [
-            ("famous", "must_see", f"{name} in {destination}")
+            ("famous", "must_see", f"{name} in {destination_query}")
             for name in request.sightseeing.must_see
         ]
         if request.sightseeing.include_meals:
@@ -478,7 +479,7 @@ class GooglePlacesProvider:
                             dining_style,
                             theme,
                             "in",
-                            destination,
+                            destination_query,
                         )
                         if part
                     ),
@@ -490,11 +491,11 @@ class GooglePlacesProvider:
                 (
                     "local",
                     "shopping",
-                    f"{request.sightseeing.shopping_interests} shopping in {destination}",
+                    f"{request.sightseeing.shopping_interests} shopping in {destination_query}",
                 )
             )
         searches += [
-            (lane, interest, f"{prefix} {theme} in {destination}")
+            (lane, interest, f"{prefix} {theme} in {destination_query}")
             for interest, theme in themes
             for lane, prefix in lanes
         ]
@@ -505,7 +506,9 @@ class GooglePlacesProvider:
                     interest,
                     query
                     if interest in {"dining", "must_see"}
-                    else query.replace(f" in {destination}", f" {activity_style} in {destination}"),
+                    else query.replace(
+                        f" in {destination_query}", f" {activity_style} in {destination_query}"
+                    ),
                 )
                 for lane, interest, query in searches
             ]
@@ -616,6 +619,7 @@ class GooglePlacesProvider:
         return normalized[0] if normalized else place
 
     async def _destination_bounds(self, destination):
+        destination = destination_name(destination)
         values = await self._search_values(destination, limit=3, locality=True)
         for value in values:
             name = normalized((value.get("displayName") or {}).get("text", ""))
@@ -1005,6 +1009,7 @@ def _provider_query(request: RecommendationRequest) -> str:
     if request.entity_type in {"activity", "any"} and is_broad_sightseeing_request(query):
         query = "top famous must-see landmarks and cultural attractions"
     context = request.context
+    destination = destination_name(context.destination)
     if (
         context.location_intent
         in {
@@ -1020,12 +1025,12 @@ def _provider_query(request: RecommendationRequest) -> str:
         LocationIntent.NEAR_CURRENT_LOCATION: context.current_location,
         LocationIntent.NEAR_NEXT_ITINERARY_STOP: context.next_commitment_location,
         LocationIntent.NEAR_HOTEL: context.hotel_location,
-        LocationIntent.NEAR_DESTINATION: context.destination,
+        LocationIntent.NEAR_DESTINATION: destination,
     }.get(context.location_intent)
     if nearby:
         return f"{query} near {nearby}"
-    if context.destination:
-        return f"{query} in {context.destination}"
+    if destination:
+        return f"{query} in {destination}"
     return query
 
 

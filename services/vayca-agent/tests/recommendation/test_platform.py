@@ -266,6 +266,24 @@ def locality_response(name, latitude, longitude):
 
 
 @pytest.mark.asyncio
+async def test_google_places_cleans_duration_from_conversational_destination():
+    queries = []
+
+    def handler(request):
+        queries.append(json.loads(request.content)["textQuery"])
+        return locality_response("Mumbai", 19.076, 72.8777)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        provider = GooglePlacesProvider(
+            "google-key", client=client, base_url="https://places.test/v1"
+        )
+        bounds = await provider._destination_bounds("Mumbai for two weeks")
+
+    assert bounds["low"]["latitude"] == pytest.approx(18.876)
+    assert queries == ["Mumbai"]
+
+
+@pytest.mark.asyncio
 async def test_google_places_provider_uses_field_mask_and_normalizes_results():
     requests = []
 

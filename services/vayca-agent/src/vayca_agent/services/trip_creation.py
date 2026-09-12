@@ -7,6 +7,7 @@ from calendar import month_name
 from dataclasses import dataclass
 from datetime import date
 
+from vayca_agent.recommendation.geography import destination_name
 from vayca_agent.recommendation.intent import is_trip_planning_request
 
 from .trip_intake import destination_timezone
@@ -87,7 +88,7 @@ def _destination(text: str) -> str | None:
         flags=re.I,
     )[0]
     value = re.sub(r"\s+", " ", value).strip(" ,")
-    return value[:100] or None
+    return destination_name(value[:100]) or None
 
 
 def _pending_destination(text: str, pending: dict[str, object]) -> str | None:
@@ -102,7 +103,7 @@ def _pending_destination(text: str, pending: dict[str, object]) -> str | None:
     if natural_destination:
         value = natural_destination.group(1).strip(" ,")
     value = re.sub(r"\s+as\s+(?:the\s+)?destination\b.*$", "", value, flags=re.I)
-    return re.sub(r"\s+", " ", value)
+    return destination_name(re.sub(r"\s+", " ", value))
 
 
 def _parse_iso_dates(text: str) -> tuple[date, date] | None:
