@@ -346,7 +346,7 @@ def parse_answer(question, text, choice=None):
         if match and 0 <= int(match[1]) <= 100:
             share = int(match[1]) / 100
             return 1 - share if match[2] in {"niche", "local"} else share
-    else:
+    if question["key"] == "stops_per_day":
         if text in {"relaxed", "balanced", "packed"}:
             return {"relaxed": 2, "balanced": 3, "packed": 5}[text]
         match = re.fullmatch(
@@ -528,6 +528,121 @@ def _neighborhood_radius(preferences: SightseeingPreferences):
     }[preferences.walking_style]
 
 
+def _cluster_centroid(options, indices):
+    points = [options[index] for index in indices if options[index].get("latitude") is not None]
+    if not points:
+        return None
+    return {
+        "latitude": sum(point["latitude"] for point in points) / len(points),
+        "longitude": sum(point["longitude"] for point in points) / len(points),
+    }
+
+
+def _cluster_candidates(options, chosen, required, capacities, preferences, passive_signals=None):
+    """Assign selected candidates to day clusters before scheduling their hours."""
+
+    pools = [[] for _ in capacities]
+    if not chosen or not pools:
+        return pools
+    available_days = [index for index, (_, _, capacity, _, _) in enumerate(capacities) if capacity]
+    if not available_days:
+        return pools
+    seeds = []
+    for index in chosen:
+        if index in required and len(seeds) < len(available_days):
+            seeds.append(index)
+    remaining = [index for index in chosen if index not in seeds]
+    radius = _neighborhood_radius(preferences)
+    passive_style = (passive_signals or {}).get("walking_style", {}).get("value")
+    neighbor_counts = {
+        index: sum(
+            _distance(options[index], options[other]) <= radius
+            for other in chosen
+            if other != index
+        )
+        for index in chosen
+    }
+    while len(seeds) < len(available_days) and remaining:
+        if not seeds:
+            viable = [index for index in remaining if neighbor_counts[index] >= 1]
+            pick = max(viable or remaining, key=lambda index: -chosen.index(index))
+        else:
+            viable = [index for index in remaining if neighbor_counts[index] >= 1]
+            pick = max(
+                viable or remaining,
+                key=lambda index: (
+                    min(_distance(options[index], options[seed]) for seed in seeds),
+                    -chosen.index(index),
+                ),
+            )
+        seeds.append(pick)
+        remaining.remove(pick)
+    for day_index, seed in zip(available_days, seeds, strict=False):
+        pools[day_index].append(seed)
+
+    for index in remaining:
+        choices = []
+        for day_index in available_days:
+            capacity = capacities[day_index][2]
+            centroid = _cluster_centroid(options, pools[day_index])
+            distance = _distance(options[index], centroid) if centroid is not None else 0
+            overflow = max(0, len(pools[day_index]) + 1 - capacity)
+            radius_penalty = max(0, distance - radius)
+            passive_penalty = (
+                -distance
+                if passive_style == "clustered"
+                else distance
+                if passive_style == "spread"
+                else 0
+            )
+            choices.append(
+                (
+                    overflow,
+                    radius_penalty,
+                    passive_penalty,
+                    distance,
+                    len(pools[day_index]),
+                    day_index,
+                )
+            )
+        _, _, _, _, _, day_index = min(choices)
+        pools[day_index].append(index)
+    return pools
+
+
+def _route_details(options, first_index, second_index, mode, route_matrix):
+    approximate = travel_minutes(options[first_index], options[second_index], mode)
+    if not route_matrix:
+        return approximate, "estimated_" + mode, False
+    route = route_matrix.get((first_index, second_index))
+    if route is None:
+        return approximate, "estimated_" + mode, False
+    duration = getattr(route, "duration_minutes", None)
+    source = getattr(route, "source", None) or "route_provider"
+    verified = bool(getattr(route, "verified", False))
+    if isinstance(route, dict):
+        duration = route.get("duration_minutes")
+        source = route.get("source") or source
+        verified = bool(route.get("verified", False))
+    if not isinstance(duration, (int, float)) or duration < 0:
+        return approximate, "estimated_" + mode, False
+    return math.ceil(duration), source if verified else "estimated_" + mode, verified
+
+
+def _cluster_transfers(schedule):
+    return [
+        {
+            "from_option_index": previous["option_index"],
+            "to_option_index": current["option_index"],
+            "minutes": current.get("travel_minutes"),
+            "mode": current.get("travel_mode"),
+            "source": current.get("travel_source"),
+            "verified": bool(current.get("travel_verified", False)),
+        }
+        for previous, current in zip(schedule, schedule[1:])
+    ]
+
+
 def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
     from vayca_agent.recommendation.intent import parse_recommendation_query
 
@@ -574,8 +689,15 @@ def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
     }
 
 
-def build_day_draft(options, view, preferences: SightseeingPreferences):
-    """Group unique verified places; existing commitments consume daily capacity."""
+def build_day_draft(
+    options,
+    view,
+    preferences: SightseeingPreferences,
+    *,
+    route_matrix=None,
+    passive_signals=None,
+):
+    """Cluster unique verified places, then schedule each cluster around fixed plans."""
     days = trip_days(view)
     existing = [i for i in view["items"] if i["status"] != "cancelled"]
     capacities = []
@@ -627,17 +749,29 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
     chosen = chosen[: max(target, len(required))]
     chosen += [i for i in candidates if i not in chosen][: max(0, target - len(chosen))]
     reserves = [i for i in candidates if i not in chosen]
+    cluster_pools = _cluster_candidates(
+        options, chosen, required, capacities, preferences, passive_signals
+    )
     draft = []
-    for day, fixed, capacity, busy, warnings in capacities:
+    remaining_reserves = list(reserves)
+    for day_index, (day, fixed, capacity, busy, warnings) in enumerate(capacities):
         stops, schedule = [], []
         cursor = 540
+        cluster_pool = list(cluster_pools[day_index])
+        anchor_index = cluster_pool[0] if cluster_pool else None
+        radius = _neighborhood_radius(preferences)
         while len(stops) < capacity:
             fits = []
-            for pool in (chosen, reserves):
+            for pool in (cluster_pool, remaining_reserves):
                 for index in pool:
                     option = options[index]
-                    if stops and _distance(options[stops[0]], option) > _neighborhood_radius(
-                        preferences
+                    if index in stops:
+                        continue
+                    if (
+                        stops
+                        and anchor_index is not None
+                        and _distance(options[anchor_index], option) > radius
+                        and index not in required
                     ):
                         continue
                     mode = (
@@ -645,11 +779,16 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                         if stops
                         else preferences.transport_mode
                     )
-                    travel = travel_minutes(options[stops[-1]], option, mode) if stops else 0
+                    travel = (
+                        _route_details(options, stops[-1], index, mode, route_matrix)[0]
+                        if stops
+                        else 0
+                    )
                     fit = _fit_stop(option, day, cursor + travel, busy)
                     if fit:
                         neighbors = sum(
-                            _distance(option, options[j]) <= 8 for j in [*chosen, *reserves]
+                            _distance(option, options[j]) <= radius
+                            for j in [*cluster_pool, *remaining_reserves]
                         )
                         fits.append(
                             (
@@ -675,18 +814,25 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                 else preferences.transport_mode
             )
             stops.append(index)
-            (chosen if index in chosen else reserves).remove(index)
+            if index in cluster_pool:
+                cluster_pool.remove(index)
+            elif index in remaining_reserves:
+                remaining_reserves.remove(index)
             cursor = start + duration
+            route_minutes, route_source, route_verified = (
+                _route_details(options, stops[-2], index, mode, route_matrix)
+                if len(stops) > 1
+                else (0, "unknown_transfer", False)
+            )
             schedule.append(
                 {
                     "option_index": index,
                     "starts_local": f"{day}T{start // 60:02d}:{start % 60:02d}",
                     "ends_local": f"{day}T{cursor // 60:02d}:{cursor % 60:02d}",
                     "visit_minutes": duration,
-                    "travel_minutes": None if transfer_unknown else travel,
-                    "travel_source": "unknown_transfer"
-                    if transfer_unknown
-                    else "estimated_" + mode,
+                    "travel_minutes": None if transfer_unknown else route_minutes,
+                    "travel_source": "unknown_transfer" if transfer_unknown else route_source,
+                    "travel_verified": False if transfer_unknown else route_verified,
                     "travel_mode": mode,
                     "hours_status": hours,
                 }
@@ -706,18 +852,23 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                 stops = [stop["option_index"] for stop in schedule]
                 # fit_lunch checked these gaps; update the displayed legs.
                 for position, stop in enumerate(schedule):
-                    if position and (stop is meal or schedule[position - 1] is meal):
+                    if position:
                         stop["travel_mode"] = preferred_leg_mode(
                             options[schedule[position - 1]["option_index"]],
                             options[stop["option_index"]],
                             preferences,
                         )
-                        stop["travel_minutes"] = travel_minutes(
-                            options[schedule[position - 1]["option_index"]],
-                            options[stop["option_index"]],
+                        (
+                            stop["travel_minutes"],
+                            stop["travel_source"],
+                            stop["travel_verified"],
+                        ) = _route_details(
+                            options,
+                            schedule[position - 1]["option_index"],
+                            stop["option_index"],
                             stop["travel_mode"],
+                            route_matrix,
                         )
-                        stop["travel_source"] = "estimated_" + stop["travel_mode"]
             else:
                 warnings.append(
                     "Lunch left open: no nearby food option fits your preferences and time."
@@ -725,6 +876,26 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
             target += 1
         if any(s["hours_status"] == "unknown" for s in schedule):
             warnings.append("Opening hours are missing for some stops.")
+        if anchor_index is None and stops:
+            anchor_index = stops[0]
+        cluster_distance = (
+            max(
+                (_distance(options[anchor_index], options[index]) for index in stops),
+                default=0,
+            )
+            if anchor_index is not None
+            else 0
+        )
+        has_required = any(index in required for index in stops)
+        cluster_reason = (
+            "must_see_constraint"
+            if has_required and cluster_distance > radius
+            else "walkability"
+            if preferences.walking_style == "clustered"
+            or preferences.neighborhood_strategy == "one_area"
+            else "nearby_stops"
+        )
+        cluster_anchor = options[anchor_index]["title"] if anchor_index is not None else None
         draft.append(
             {
                 "date": day,
@@ -733,6 +904,12 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
                 "unfilled_stops": open_activities
                 + int(meal_needed and not any(options[i].get("kind") == "dining" for i in stops)),
                 "schedule": schedule,
+                "transfers": _cluster_transfers(schedule),
+                "cluster_id": f"day-{day_index + 1}",
+                "cluster_label": f"Near {cluster_anchor}" if cluster_anchor else "Nearby stops",
+                "cluster_anchor": cluster_anchor,
+                "cluster_reason": cluster_reason,
+                "cluster_radius_km": round(cluster_distance, 2),
                 "warnings": warnings,
             }
         )
@@ -759,12 +936,13 @@ def build_day_draft(options, view, preferences: SightseeingPreferences):
         else "Meals left open",
         "shopping_summary": preferences.shopping_interests or "No shopping goals",
         "transport_mode": preferences.transport_mode,
+        "passive_signals": passive_signals or {},
         "target_count": target,
         "planned_count": len(selected),
         "famous_count": sum(options[i].get("discovery_lane") == "famous" for i in selected),
         "notice": "Provisional 9am–6pm plan in the trip's timezone, with a meal break. "
-        "Visit lengths and travel times for your selected transport are estimates; "
-        "no live traffic or transit timetable is checked. "
+        "Stops are clustered before timing; travel times are verified only when a bounded route "
+        "check is available, otherwise they are estimates. "
         "Regular opening hours are checked when "
         "available. Confirm holiday hours, tickets and travel before booking. "
         "Existing plans are preserved.",

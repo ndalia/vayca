@@ -447,7 +447,7 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
     ).slice(0, 1000),
   };
 }
-function dayHeader(day, summary) {
+function dayHeader(day, summary, cluster) {
   if (day === 'unscheduled') return element('h2', 'Ideas without a date', 'day-heading');
   const header = element('header', null, 'calendar-heading');
   if (view.trip.starts_on) {
@@ -463,6 +463,15 @@ function dayHeader(day, summary) {
   const metadata = element('p', null, 'summary-meta');
   metadata.append(date, ' · ' + summary);
   header.append(element('h2', dayText(day, { weekday: 'long' }), 'day-heading'), metadata);
+  if (cluster?.cluster_label) {
+    const reason =
+      {
+        walkability: 'walkable cluster',
+        nearby_stops: 'nearby stops',
+        must_see_constraint: 'must-see preserved',
+      }[cluster.cluster_reason] || 'clustered for the day';
+    header.append(element('p', cluster.cluster_label + ' · ' + reason, 'cluster-meta'));
+  }
   return header;
 }
 function connectEvents(section) {
@@ -490,7 +499,12 @@ function connectEvents(section) {
       sequence.append(
         element(
           'p',
-          '↓ Est. ' + durationText(minutes) + ' ' + mode + ' from previous stop',
+          '↓ ' +
+            (row.dataset.travelVerified === 'true' ? 'Route ' : 'Est. ') +
+            durationText(minutes) +
+            ' ' +
+            mode +
+            ' from previous stop',
           'saved-transfer',
         ),
       );
@@ -643,6 +657,7 @@ function renderRecommendations(result) {
     const row = element('article', null, 'plan outing draft-card');
     row.dataset.startsLocal = scheduled?.starts_local || '';
     row.dataset.eventStatus = 'proposed';
+    row.dataset.travelVerified = scheduled?.travel_verified ? 'true' : 'false';
     const heading = element('div', null, 'draft-heading');
     const copy = element('div', null, 'summary-copy');
     const clock = element('div', null, 'draft-clock');
@@ -672,7 +687,8 @@ function renderRecommendations(result) {
       row.prepend(
         element(
           'p',
-          '↓ Est. ' +
+          '↓ ' +
+            (scheduled.travel_verified ? 'Route ' : 'Est. ') +
             scheduled.travel_minutes +
             ' min ' +
             {
@@ -898,6 +914,7 @@ function renderRecommendations(result) {
           dayHeader(
             day.date,
             savedRows.length + ' saved · ' + day.option_indices.length + ' proposed',
+            day,
           ),
         );
         const savedItems = view.items.filter(

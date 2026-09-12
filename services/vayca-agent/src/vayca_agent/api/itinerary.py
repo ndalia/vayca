@@ -105,6 +105,7 @@ async def get_agenda(auth=Depends(access)):
                     suggestions["options"],
                     result,
                     SightseeingPreferences(**suggestions["itinerary"]["preferences"]),
+                    passive_signals=suggestions["itinerary"].get("passive_signals"),
                 ),
             }
     return JSONResponse(result, headers=HEADERS)
@@ -158,7 +159,12 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
                 ],
             }
             preferences = SightseeingPreferences(**draft["itinerary"]["preferences"])
-            itinerary = build_day_draft(draft["options"], current, preferences)
+            itinerary = build_day_draft(
+                draft["options"],
+                current,
+                preferences,
+                passive_signals=draft["itinerary"].get("passive_signals"),
+            )
             selected = {
                 draft["options"][index]["source_url"]: day["date"]
                 for day in itinerary["days"]
@@ -186,7 +192,12 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
                 if o["source_url"] != data.replacement_url
                 and (replacement is not None or o["source_url"] != data.source_url)
             ]
-            updated = build_day_draft(options, current, preferences)
+            updated = build_day_draft(
+                options,
+                current,
+                preferences,
+                passive_signals=draft["itinerary"].get("passive_signals"),
+            )
             if replacement is not None and not any(
                 day["date"] == selected[data.source_url]
                 and any(
@@ -196,6 +207,20 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
             ):
                 raise ValueError("That place does not fit this day. Try another substitute.")
             result = {**draft, "options": options, "itinerary": updated}
+            await uow.repository.create_audit_log(
+                scope[0],
+                actor_user_id=scope[1],
+                event_type=(
+                    "agent.plan_substituted" if replacement is not None else "agent.plan_rejected"
+                ),
+                entity_type="trip",
+                entity_id=scope[2],
+                details={
+                    "source_url": data.source_url,
+                    "replacement_url": data.replacement_url,
+                    "trip_id": str(scope[2]),
+                },
+            )
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "itinerary_drafts": {

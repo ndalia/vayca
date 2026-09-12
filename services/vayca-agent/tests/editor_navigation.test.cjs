@@ -131,6 +131,24 @@ test('day chapter numbers count calendar days from trip start across years and D
   }
 });
 
+test('day headers expose the planner cluster reason', () => {
+  const b = browser();
+  b.context.document.createElement = (tag) => ({
+    tag,
+    children: [],
+    append(...children) {
+      this.children.push(...children);
+    },
+    setAttribute() {},
+  });
+  vm.runInContext("view = {trip: {starts_on: '2026-10-01'}}", b.context);
+  const header = vm.runInContext(
+    "dayHeader('2026-10-01', '2 saved · 3 proposed', {cluster_label: 'Near Louvre Museum', cluster_reason: 'walkability'})",
+    b.context,
+  );
+  assert.equal(header.children[3].textContent, 'Near Louvre Museum · walkable cluster');
+});
+
 test('free map links encode only locations and safely limit consecutive-stop directions', () => {
   const b = browser('?trip=private-trip', '#private-token');
   const item = {

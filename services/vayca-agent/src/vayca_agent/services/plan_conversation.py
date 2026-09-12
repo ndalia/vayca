@@ -15,8 +15,9 @@ from vayca_agent.recommendation import is_broad_sightseeing_request
 from vayca_agent.recommendation.intent import is_trip_planning_request
 
 from .outbox import queue_reply
+from .planning_extraction import extract_planning_answers
 from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
-from .sightseeing import parse_answer, question_for, trip_days
+from .sightseeing import parse_answer, planning_questions, question_for, trip_days
 from .trip_creation import (
     TripCreation,
     is_trip_creation_request,
@@ -114,6 +115,65 @@ def sightseeing_prompt(state):
         {"id": f"vayca:sightseeing:{state['token']}:{index}", "title": label}
         for index, label in enumerate(question["options"])
     ]
+
+
+def _planning_answer_acknowledgement(answers):
+    labels = {
+        "interests": "your interests",
+        "food_preferences": "your food preferences",
+        "local_cuisine": "local cuisine",
+        "walking_style": "nearby stops",
+        "neighborhood_strategy": "your neighborhood preference",
+        "shopping_interests": "shopping goals",
+        "transport_mode": "how you want to get around",
+        "max_walk_minutes": "your walking limit",
+    }
+    found = [labels[key] for key in answers if key in labels]
+    return ", ".join(dict.fromkeys(found))
+
+
+async def _planning_context(repo, conversation, planning, envelope):
+    """Bound model context to this thread and owned conversations for the same trip."""
+
+    def messages_for(candidate, rows):
+        return [
+            {
+                "source": "current_thread" if candidate.id == conversation.id else "trip_thread",
+                "direction": row.direction,
+                "text": row.text[:500],
+            }
+            for row in rows[-10:]
+            if row.text.strip()
+        ]
+
+    context = messages_for(
+        conversation,
+        await repo.list_messages(envelope.tenant_id, conversation.id, limit=20),
+    )
+    candidates = await repo.list_conversations(
+        envelope.tenant_id,
+        owner_user_id=envelope.user_id,
+        provider=envelope.provider,
+        channel=envelope.channel,
+        limit=8,
+    )
+    for candidate in candidates:
+        if candidate.id == conversation.id:
+            continue
+        candidate_metadata = dict(candidate.metadata_json or {})
+        candidate_planning = candidate_metadata.get("itinerary_question") or {}
+        candidate_trip = candidate_metadata.get("active_trip_id") or (
+            candidate_planning.get("trip_id") if isinstance(candidate_planning, dict) else None
+        )
+        if str(candidate_trip or "") != str(planning.get("trip_id") or ""):
+            continue
+        context.extend(
+            messages_for(
+                candidate,
+                await repo.list_messages(envelope.tenant_id, candidate.id, limit=12),
+            )
+        )
+    return context[-20:]
 
 
 def planning_state(trip_id, query, destination=""):
@@ -700,9 +760,97 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         choice = int(parts[3])
                     except ValueError:
                         choice = -1
-                answer = parse_answer(
-                    question or planning_confirmation(planning["answers"]), envelope.text, choice
-                )
+                answer = None
+                extracted = None
+                if not clicked:
+                    context_messages = await _planning_context(
+                        repo, conversation, planning, envelope
+                    )
+                    extracted = await extract_planning_answers(
+                        coordinator,
+                        envelope.text,
+                        destination=planning.get("destination", ""),
+                        existing=planning["answers"],
+                        current_key=question.get("key") if question else None,
+                        tenant_id=envelope.tenant_id,
+                        user_id=envelope.user_id,
+                        context_messages=context_messages,
+                    )
+                    if extracted.answers:
+                        await owned_trip(
+                            repo, envelope.tenant_id, envelope.user_id, UUID(planning["trip_id"])
+                        )
+                        merged = {**planning["answers"], **extracted.answers}
+                        planning = {
+                            **planning,
+                            "answers": merged,
+                            "token": str(uuid4()),
+                        }
+                        conversation.metadata_json = {**metadata, "itinerary_question": planning}
+                    if extracted.ambiguous:
+                        question_set = planning_questions(
+                            planning.get("destination", ""), planning["answers"]
+                        )
+                        if (
+                            "vegetarian_scope" in extracted.ambiguous
+                            or "local_cuisine" in extracted.ambiguous
+                        ):
+                            question_set = planning_questions(
+                                planning.get("destination", ""),
+                                {
+                                    **planning["answers"],
+                                    "food_preferences": planning["answers"].get(
+                                        "food_preferences", "vegetarian"
+                                    ),
+                                },
+                            )
+                        ambiguous = next(
+                            (item for item in question_set if item["key"] in extracted.ambiguous),
+                            None,
+                        )
+                        if ambiguous is not None:
+                            planning = {**planning, "token": str(uuid4())}
+                            conversation.metadata_json = {
+                                **metadata,
+                                "itinerary_question": planning,
+                            }
+                            return await queue_reply(
+                                coordinator,
+                                repo,
+                                envelope,
+                                "I understood part of that, but I want to confirm one detail.\n"
+                                + ambiguous["text"]
+                                + ambiguous.get("choice_hint", ""),
+                                choices=[
+                                    {
+                                        "id": f"vayca:sightseeing:{planning['token']}:{index}",
+                                        "title": label,
+                                    }
+                                    for index, label in enumerate(ambiguous["options"])
+                                ],
+                            )
+                    if extracted.answers:
+                        question = question_for(
+                            planning["answers"], planning.get("destination", "")
+                        )
+                        if question is not None:
+                            prompt, choices = sightseeing_prompt(planning)
+                            ack = _planning_answer_acknowledgement(extracted.answers)
+                            if ack:
+                                prompt = f"Got it — I recorded {ack}.\n\n" + prompt
+                            return await queue_reply(
+                                coordinator, repo, envelope, prompt, choices=choices
+                            )
+                        prompt, choices = sightseeing_prompt(planning)
+                        return await queue_reply(
+                            coordinator, repo, envelope, prompt, choices=choices
+                        )
+                if answer is None:
+                    answer = parse_answer(
+                        question or planning_confirmation(planning["answers"]),
+                        envelope.text,
+                        choice,
+                    )
                 if question is None and answer == "pause":
                     conversation.metadata_json = {**metadata, "itinerary_question": None}
                     return await queue_reply(coordinator, repo, envelope, "Planning paused.")
@@ -1308,6 +1456,18 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             if result is None:
                 return await queue_reply(coordinator, uow.repository, envelope, reply)
             selection_token = str(uuid4())
+            previous_draft = conversation.metadata_json.get("itinerary_drafts", {}).get(
+                str(trip_id)
+            )
+            if previous_draft and result.get("itinerary") and previous_draft != result:
+                await uow.repository.create_audit_log(
+                    envelope.tenant_id,
+                    actor_user_id=envelope.user_id,
+                    event_type="agent.plan_draft_abandoned",
+                    entity_type="trip",
+                    entity_id=trip_id,
+                    details={"trip_id": str(trip_id), "replacement": "new_recommendation"},
+                )
             conversation.metadata_json = {
                 **conversation.metadata_json,
                 "plan_clarification": None,

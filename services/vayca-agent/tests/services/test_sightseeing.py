@@ -100,6 +100,39 @@ def test_walking_limit_can_switch_long_legs_to_transit():
     assert draft["days"][0]["schedule"][1]["travel_minutes"] > 10
 
 
+def test_verified_route_metadata_is_preserved_on_each_transfer():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-01"
+    options = example_options()[:2]
+    draft = build_day_draft(
+        options,
+        view,
+        SightseeingPreferences(famous_share=1, stops_per_day=2),
+        route_matrix={
+            (0, 1): {
+                "duration_minutes": 47,
+                "source": "google_routes",
+                "verified": True,
+            }
+        },
+    )
+    day = draft["days"][0]
+    assert day["cluster_label"].startswith("Near ")
+    assert day["cluster_reason"] in {"walkability", "nearby_stops"}
+    assert day["transfers"] == [
+        {
+            "from_option_index": 0,
+            "to_option_index": 1,
+            "minutes": 47,
+            "mode": "walking",
+            "source": "google_routes",
+            "verified": True,
+        }
+    ]
+    assert day["schedule"][1]["travel_minutes"] == 47
+    assert day["schedule"][1]["travel_verified"] is True
+
+
 def test_shopping_goal_keeps_a_shopping_stop_in_the_draft():
     view = example_view()
     view["trip"]["ends_on"] = "2026-10-01"

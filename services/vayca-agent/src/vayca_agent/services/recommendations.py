@@ -11,7 +11,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from vayca_agent.db.models import AuditLog, Preference
+from vayca_agent.db.models import AuditLog, DomainEvent, Preference
 from vayca_agent.recommendation import (
     DetourPreference,
     LocationIntent,
@@ -31,6 +31,7 @@ from vayca_agent.recommendation import (
 )
 from vayca_agent.recommendation.models import SightseeingPreferences
 
+from .planning_learning import derive_passive_planning_signals
 from .plans import agenda
 from .sightseeing import build_day_draft, trip_days
 from .trip_dna import build_trip_dna
@@ -147,6 +148,57 @@ def _recommendation_pack(query: str):
     words = set(re.findall(r"[a-z]+", query.lower()))
     pack_id = "restaurants" if words.intersection(dining_terms) else "general"
     return default_pack_loader().load(pack_id)
+
+
+async def _route_refined_draft(coordinator, options, view, sightseeing, draft, *, budget):
+    """Verify only transitions in the spatial draft, then rerun the deterministic scheduler."""
+
+    routing_provider = getattr(coordinator, "routing_provider", None)
+    if not options or not draft or not getattr(routing_provider, "verified", False):
+        return draft, {"calls": 0, "failures": 0, "verified_legs": 0}
+    pairs = []
+    for day in draft.get("days", []):
+        schedule = day.get("schedule") or []
+        for previous, current in zip(schedule, schedule[1:]):
+            pair = (
+                previous.get("option_index"),
+                current.get("option_index"),
+                current.get("travel_mode") or sightseeing.transport_mode,
+            )
+            if pair not in pairs:
+                pairs.append(pair)
+    limit = min(20, max(0, int(budget)))
+    matrix, failures = {}, 0
+    for first_index, second_index, mode in pairs[:limit]:
+        if not isinstance(first_index, int) or not isinstance(second_index, int):
+            continue
+        first, second = options[first_index], options[second_index]
+        if first.get("latitude") is None or second.get("latitude") is None:
+            continue
+        route_mode = "transit" if mode in {"metro", "bus"} else mode
+        origin = f"{first['latitude']:.6f},{first['longitude']:.6f}"
+        destination = f"{second['latitude']:.6f},{second['longitude']:.6f}"
+        try:
+            route = await routing_provider.route(origin, destination, travel_mode=route_mode)
+            if not getattr(route, "verified", False):
+                raise ValueError("route estimate was not verified")
+            matrix[(first_index, second_index)] = route
+        except Exception:
+            failures += 1
+    if not matrix:
+        return draft, {"calls": min(len(pairs), limit), "failures": failures, "verified_legs": 0}
+    refined = build_day_draft(
+        options,
+        view,
+        sightseeing,
+        route_matrix=matrix,
+        passive_signals=draft.get("passive_signals") or {},
+    )
+    return refined, {
+        "calls": min(len(pairs), limit),
+        "failures": failures,
+        "verified_legs": len(matrix),
+    }
 
 
 def rank_verified_options(
@@ -504,6 +556,21 @@ async def recommend(
         ][:10]
         taste_evidence = [str(row.value["text"]).strip() for row in taste_evidence_rows]
         taste_evidence_keys = [row.preference_key for row in taste_evidence_rows]
+        passive_signals = {}
+        if sightseeing:
+            passive_events = (
+                await repo.session.scalars(
+                    select(DomainEvent)
+                    .where(
+                        DomainEvent.tenant_id == tenant_id,
+                        DomainEvent.actor_user_id == user_id,
+                        DomainEvent.event_type == "places.interaction",
+                    )
+                    .order_by(DomainEvent.created_at.desc())
+                    .limit(200)
+                )
+            ).all()
+            passive_signals = derive_passive_planning_signals(passive_events)
         if sightseeing:
             preference_parts = [interests.strip(), *taste_evidence]
             if sightseeing.plan_description and sightseeing.plan_description != "surprise me":
@@ -731,6 +798,22 @@ async def recommend(
             else "Web research is unavailable right now. No plans were added."
         )
         raise ValueError(message) from None
+    itinerary = None
+    route_telemetry = {"calls": 0, "failures": 0, "verified_legs": 0}
+    if sightseeing:
+        itinerary = build_day_draft(options, view, sightseeing, passive_signals=passive_signals)
+        itinerary, route_telemetry = await _route_refined_draft(
+            coordinator,
+            options,
+            view,
+            sightseeing,
+            itinerary,
+            budget=max(
+                0,
+                getattr(coordinator, "recommendation_provider_call_budget", 12)
+                - int(getattr(ranking, "provider_calls", 0)),
+            ),
+        )
     async with coordinator._unit_of_work() as uow:
         usage = getattr(result, "usage", None)
         await uow.repository.create_audit_log(
@@ -762,6 +845,9 @@ async def recommend(
                 "provider_cache_hit": ranking.provider_cache_hit,
                 "provider_estimated_cost": ranking.provider_estimated_cost,
                 "taste_evidence_count": len(taste_evidence),
+                "route_calls": route_telemetry["calls"],
+                "route_failures": route_telemetry["failures"],
+                "verified_route_legs": route_telemetry["verified_legs"],
                 **{
                     key: getattr(usage, key)
                     for key in ("input_tokens", "output_tokens", "total_tokens")
@@ -771,7 +857,7 @@ async def recommend(
         )
     return {
         "options": options,
-        "itinerary": build_day_draft(options, view, sightseeing) if sightseeing else None,
+        "itinerary": itinerary,
         "recommendation": {
             "request_id": str(recommendation_request_id),
             "pack_id": ranking.pack_id,
@@ -793,6 +879,9 @@ async def recommend(
             "provider_latency_ms": ranking.provider_latency_ms,
             "provider_cache_hit": ranking.provider_cache_hit,
             "provider_estimated_cost": ranking.provider_estimated_cost,
+            "route_calls": route_telemetry["calls"],
+            "route_failures": route_telemetry["failures"],
+            "verified_route_legs": route_telemetry["verified_legs"],
         },
         "checked_at": datetime.now(UTC).isoformat(),
         "notice": "Ideas, not bookings. Reserve opens the venue's booking page; check availability "

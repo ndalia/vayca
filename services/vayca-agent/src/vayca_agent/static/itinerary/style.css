@@ -752,6 +752,13 @@ a {
   color: var(--navy);
   padding-left: 0;
 }
+.cluster-meta {
+  margin: 4px 0 0;
+  color: var(--accent);
+  font: 500 11px system-ui;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
 .draft-day {
   margin-top: 22px;
 }

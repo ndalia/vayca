@@ -230,6 +230,7 @@ async def save_plan(
             title=data.title,
             item_id=creation_id,
         )
+    previous_day = row.starts_at.date() if item_id and row.starts_at else None
     row.kind, row.title, row.location = TripItemKind(data.kind), data.title, data.location
     row.starts_at, row.ends_at, row.timezone = start, end, data.timezone
     row.metadata_json = {
@@ -261,15 +262,21 @@ async def save_plan(
         else row.metadata_json.get("source_message_id"),
     }
     row.updated_at = datetime.now(UTC)
+    moved = bool(
+        item_id and previous_day and data.starts_local and previous_day != data.starts_local.date()
+    )
     await repo.create_audit_log(
         tenant_id,
         actor_user_id=user_id,
-        event_type="agent.plan_updated" if item_id else "agent.plan_added",
+        event_type=(
+            "agent.plan_moved" if moved else "agent.plan_updated" if item_id else "agent.plan_added"
+        ),
         entity_type="trip_item",
         entity_id=row.id,
         details={
             "trip_id": str(trip_id),
             "status": data.status,
+            "change_kind": "moved" if moved else "saved",
             "source_message_id": str(source_message_id) if source_message_id else None,
         },
     )
