@@ -122,6 +122,9 @@ def test_lab_only_runtime_allows_fake_external_providers(tmp_path):
         weather_provider="fake",
     )
     validate_runtime_settings(settings, private_api=True, lab_only=True)
+    registry = build_provider_registry(settings, lab_only=True)
+    assert registry.flight.name == registry.weather.name == "fake"
+    assert registry.executor.name == "simulated"
 
 
 def test_lab_budget_and_worker_settings_accept_environment_aliases(monkeypatch):

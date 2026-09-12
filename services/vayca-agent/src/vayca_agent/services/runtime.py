@@ -948,11 +948,12 @@ def create_runtime(
         validate_default_packs,
     )
 
-    validate_runtime_settings(settings, private_api=True)
+    lab_only = bool(getattr(settings, "agent_lab_only", False))
+    validate_runtime_settings(settings, private_api=True, lab_only=lab_only)
     validate_default_packs()
     load_policy(getattr(settings, "recommendation_policy", "PROVEN_ONLY"))
     load_freshness_policies()
-    providers = provider_registry or build_provider_registry(settings)
+    providers = provider_registry or build_provider_registry(settings, lab_only=lab_only)
     channels = channel_registry or build_channel_registry(settings)
     coordinator = ApplicationCoordinator(
         session_factory,

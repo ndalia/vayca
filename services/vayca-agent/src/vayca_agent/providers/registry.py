@@ -97,14 +97,21 @@ class ProviderRegistry:
     action_executor = executor
 
 
-def build_flight_registry(settings: Any | None = None) -> ProviderRegistry:
-    """Shared flight construction for the API and flight-only monitor."""
+def build_flight_registry(
+    settings: Any | None = None, *, lab_only: bool = False
+) -> ProviderRegistry:
+    """Shared flight construction for the API, monitor, and private lab."""
     local = getattr(settings, "app_env", "development") in {"development", "test"}
     configured_flight = getattr(settings, "flight_provider", "fake")
-    if not local and configured_flight == "fake":
+    allow_lab_fixtures = bool(
+        lab_only
+        and getattr(settings, "agent_lab_enabled", False)
+        and getattr(settings, "agent_lab_only", False)
+    )
+    if not local and configured_flight == "fake" and not allow_lab_fixtures:
         raise ValueError("Fake flight providers are forbidden outside development/test")
     registry = ProviderRegistry()
-    if local:
+    if local or allow_lab_fixtures:
         registry.register("flight", "fake", FakeFlightProvider())
     if configured_flight == "flightaware":
         api_key = getattr(settings, "flightaware_api_key", None)
@@ -136,19 +143,29 @@ def build_flight_registry(settings: Any | None = None) -> ProviderRegistry:
 
 
 def build_provider_registry(
-    settings: Any | None = None, *, storage_root: str | None = None
+    settings: Any | None = None,
+    *,
+    storage_root: str | None = None,
+    lab_only: bool = False,
 ) -> ProviderRegistry:
-    """Construct configured providers; fixtures and simulated actions are local-only."""
+    """Construct configured providers with explicit lab-only fixture support."""
 
     root = storage_root or getattr(settings, "local_storage_path", None) or "./var/storage"
     local = getattr(settings, "app_env", "development") in {"development", "test"}
     configured_weather = getattr(settings, "weather_provider", "fake")
-    if not local and (
-        getattr(settings, "flight_provider", "fake") == "fake" or configured_weather == "fake"
+    allow_lab_fixtures = bool(
+        lab_only
+        and getattr(settings, "agent_lab_enabled", False)
+        and getattr(settings, "agent_lab_only", False)
+    )
+    if (
+        not local
+        and (getattr(settings, "flight_provider", "fake") == "fake" or configured_weather == "fake")
+        and not allow_lab_fixtures
     ):
         raise ValueError("Fake flight/weather providers are forbidden outside development/test")
-    registry = build_flight_registry(settings)
-    if local:
+    registry = build_flight_registry(settings, lab_only=allow_lab_fixtures)
+    if local or allow_lab_fixtures:
         registry.register("weather", "fake", FakeWeatherProvider())
     if getattr(settings, "weather_provider", "fake") == "open-meteo":
         registry.register("weather", "open-meteo", OpenMeteoWeatherProvider())
@@ -158,7 +175,7 @@ def build_provider_registry(
             raise ValueError("WEATHERAPI_API_KEY is required for the weatherapi provider")
         registry.register("weather", "weatherapi", WeatherAPIProvider(api_key))
     registry.register("weather", "default", registry.require("weather", configured_weather))
-    if local:
+    if local or allow_lab_fixtures:
         registry.register("search", "fake", FakeSearchProvider())
         registry.register("maps", "fake", FakeMapsProvider())
         registry.register("executor", "simulated", SimulatedActionExecutor())
