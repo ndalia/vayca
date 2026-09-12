@@ -7,7 +7,6 @@ import { logout } from '../lib/api';
 const rows = [
   ['Photo permissions', 'Manage what VAYCA can see on this device.'],
   ['Private by default', 'New trips never publish automatically.'],
-  ['Delete drafts', 'Remove a draft and its private source assets.'],
 ];
 
 export default function SettingsScreen() {
@@ -28,13 +27,12 @@ export default function SettingsScreen() {
       </View>
       <View style={styles.list}>
         {rows.map(([title, detail]) => (
-          <Pressable key={title} style={styles.row} onPress={() => undefined}>
+          <View key={title} style={styles.row}>
             <View style={{ flex: 1 }}>
               <Text style={styles.rowTitle}>{title}</Text>
               <Text style={styles.rowDetail}>{detail}</Text>
             </View>
-            <Text style={styles.arrow}>↗</Text>
-          </Pressable>
+          </View>
         ))}
       </View>
       <Text style={styles.version}>
@@ -70,7 +68,6 @@ const styles = StyleSheet.create({
   },
   rowTitle: { color: '#243129', fontFamily: 'Georgia', fontSize: 19 },
   rowDetail: { color: '#6F766D', fontSize: 12, lineHeight: 17, marginTop: 5 },
-  arrow: { color: '#B7654D', fontSize: 18 },
   version: {
     color: '#9EA69C',
     fontFamily: 'monospace',

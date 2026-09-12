@@ -24,6 +24,8 @@ Build toward SOC 2 Type II readiness as an operational trust program, but do not
 
 HIPAA, PHI, payment-card data and healthcare workflows are out of scope for v1. Do not market HIPAA compliance. A future healthcare release requires a separate product/data boundary, eligible vendors, business-associate agreements, risk analysis, access auditing and breach procedures. Enterprise travel is likewise a future expansion that requires both product security and enterprise controls before acceptance or marketing.
 
+Complete a children's-privacy decision before public launch. If VAYCA is directed to children under 13 or knowingly collects their personal information, COPPA requires a separate notice, verifiable parental-consent, access/deletion, security and retention design. Otherwise set and enforce a reviewed minimum-age policy and do not market the service to children; recheck UK/EU children's rules with counsel for the global launch.
+
 The engineering reference model is [Meta's Muse approach](https://research.meta.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse): untrusted model, deterministic policy authority, isolated credentials, bounded egress, provenance and human approval. VAYCA v1 has no shell, browser, booking, payment or autonomous irreversible side-effect capability, so a VM/eBPF sandbox is a future trigger—not a day-one dependency.
 
 ## AI data-improvement policy
