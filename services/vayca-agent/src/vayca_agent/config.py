@@ -230,6 +230,10 @@ class Settings(BaseSettings):
     storage_provider: Literal["local", "gcs"] = "local"
     gcs_bucket: str | None = None
     local_storage_path: str = "./var/storage"
+    attachment_allowed_hosts: str = Field(
+        default="",
+        validation_alias=AliasChoices("ATTACHMENT_ALLOWED_HOSTS", "VAYCA_ATTACHMENT_ALLOWED_HOSTS"),
+    )
     # Cloud Run keeps this process allocated CPU outside HTTP requests.
     embedded_inbox_worker: bool = False
     public_channel_only: bool = False
@@ -288,6 +292,8 @@ def validate_runtime_settings(
         raise ValueError("DATABASE_URL must identify a PostgreSQL database")
     required = ["internal_api_key", "internal_principal_secret"] if private_api else []
     if private_api or providers:
+        if private_api and not str(getattr(settings, "attachment_allowed_hosts", "") or "").strip():
+            raise ValueError("ATTACHMENT_ALLOWED_HOSTS is required for private API runtimes")
         lab_only = lab_only and private_api and bool(getattr(settings, "agent_lab_enabled", False))
         flight = getattr(settings, "flight_provider", "fake")
         weather = getattr(settings, "weather_provider", "fake")

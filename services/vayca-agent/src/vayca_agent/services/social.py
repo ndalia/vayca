@@ -410,6 +410,7 @@ async def create_share(
     recipient_binding: str | None = None,
     channel: str = "link",
     include_dates: bool = False,
+    idempotency_key: str | None = None,
 ):
     trip = await repo.get_trip(tenant_id, trip_id)
     if trip is None or trip.owner_user_id != owner_user_id:
@@ -425,6 +426,28 @@ async def create_share(
             raise TenantScopeError("intended person is not in tenant scope")
         if not recipient_binding:
             raise ValueError("recipient_binding is required for a recipient-bound share")
+        if idempotency_key:
+            existing = (
+                await repo.session.execute(
+                    select(Invitation).where(
+                        Invitation.tenant_id == tenant_id,
+                        Invitation.inviter_user_id == owner_user_id,
+                        Invitation.person_id == intended_person_id,
+                        Invitation.idempotency_key == idempotency_key,
+                    )
+                )
+            ).scalar_one_or_none()
+            if existing is not None:
+                existing_grant = await repo.session.get(ShareGrant, existing.share_grant_id)
+                if existing_grant:
+                    return {
+                        "token": None,
+                        "expires_at": existing_grant.expires_at,
+                        "permission_set": dict(existing_grant.permission_set),
+                        "preview": dict(existing_grant.preview_json),
+                        "grant_id": existing_grant.id,
+                        "already_created": True,
+                    }
     user = await repo.get_user(tenant_id, owner_user_id)
     if user is None:
         raise TenantScopeError("owner is not in tenant scope")
@@ -464,6 +487,7 @@ async def create_share(
                 person_id=intended_person_id,
                 channel=channel[:32],
                 recipient_binding=_binding_hash(recipient_binding) if recipient_binding else None,
+                idempotency_key=idempotency_key,
             )
         )
     await _event(
@@ -957,6 +981,7 @@ async def create_access_session(
         trip_id=trip_id,
         user_id=user_id,
         access_id=decision["access_id"],
+        access_mode=mode,
         token_hash=_token_hash(token),
         expires_at=_now() + expires_in,
     )
@@ -983,6 +1008,8 @@ async def resolve_access_session(repo, token: str, *, required="view"):
     ).scalar_one_or_none()
     if session is None or session.expires_at <= _now():
         raise TenantScopeError("session unavailable")
+    if required == "edit" and session.access_mode != "edit":
+        raise TenantScopeError("session is view-only")
     decision = await trip_access(
         repo, session.tenant_id, session.user_id, session.trip_id, required=required
     )
@@ -991,7 +1018,7 @@ async def resolve_access_session(repo, token: str, *, required="view"):
     session.last_used_at = _now()
     return {
         "scope": (session.tenant_id, session.user_id, session.trip_id),
-        "mode": decision["mode"],
+        "mode": session.access_mode,
         "access_id": decision["access_id"],
         "session_id": session.id,
     }

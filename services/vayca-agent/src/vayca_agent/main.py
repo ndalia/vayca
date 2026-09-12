@@ -1109,12 +1109,14 @@ def create_app(
                     recipient_binding=body.recipient_binding,
                     channel=body.channel,
                     include_dates=body.include_dates,
+                    idempotency_key=str(body.request_id) if body.request_id else None,
                 )
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-        token = result.pop("token")
+        token = result.pop("token", None)
         result.pop("grant_id", None)
-        result["share_url"] = str(request.base_url).rstrip("/") + f"/v1/shares/{token}"
+        if token:
+            result["share_url"] = str(request.base_url).rstrip("/") + f"/v1/shares/{token}"
         return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
 
     @app.get("/v1/me/shared-trips", tags=["sharing"])

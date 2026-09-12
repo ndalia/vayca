@@ -684,7 +684,7 @@ async def _shared_reply(coordinator, repo, envelope, *, clicked=""):
     invitation_id = None
     if clicked.startswith("vayca:share:"):
         parts = clicked.split(":")
-        if len(parts) == 3:
+        if len(parts) == 4 and parts[3] == "claim":
             try:
                 invitation_id = UUID(parts[2])
             except ValueError:
@@ -789,6 +789,17 @@ async def _owner_share_reply(coordinator, repo, envelope, request):
             envelope.tenant_id, envelope.user_id, trip_query_clues(trip_hint)
         )
     if not matches:
+        candidates = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
+        if trip_hint:
+            needle = trip_hint.casefold()
+            matches = [
+                trip
+                for trip in candidates
+                if needle in trip.name.casefold() or needle in (trip.destination or "").casefold()
+            ]
+        elif len(candidates) == 1:
+            matches = candidates
+    if not matches:
         conversation = await repo.find_conversation_by_thread(
             envelope.tenant_id,
             owner_user_id=envelope.user_id,
@@ -852,10 +863,16 @@ async def _owner_share_reply(coordinator, repo, envelope, request):
         channel=str(
             envelope.channel.value if hasattr(envelope.channel, "value") else envelope.channel
         ),
+        idempotency_key=str(envelope.envelope_id),
     )
     link = (
         f"\n{coordinator.itinerary_base_url.rstrip('/')}/v1/shares/{result['token']}"
-        if coordinator.itinerary_base_url
+        if coordinator.itinerary_base_url and result.get("token")
+        else ""
+    )
+    already = (
+        " This invitation was already delivered for that message."
+        if result.get("already_created")
         else ""
     )
     return await queue_reply(
@@ -863,7 +880,7 @@ async def _owner_share_reply(coordinator, repo, envelope, request):
         repo,
         envelope,
         f"Invitation ready for {contact['person'].display_name}: {mode} access, "
-        "claimable for 30 days."
+        f"claimable for 30 days.{already}"
         f"{link}\nThey can ask VAYCA “show me trips shared with me” to claim it."
         " Access remains until you revoke it.",
     )

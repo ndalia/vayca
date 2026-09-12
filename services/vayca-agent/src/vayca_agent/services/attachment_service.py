@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import ipaddress
 import mimetypes
+import socket
 from base64 import b64encode
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -76,6 +78,7 @@ class AttachmentService:
         pdf_text_model: TextExtractionModel | Any | None = None,
         http_client: httpx.AsyncClient | None = None,
         max_download_bytes: int = 10 * 1024 * 1024,
+        allowed_download_hosts: set[str] | frozenset[str] | None = None,
     ) -> None:
         self.storage = storage
         self.text_model = text_model
@@ -85,6 +88,11 @@ class AttachmentService:
         self._http_client = http_client or httpx.AsyncClient(timeout=20)
         self._owns_http_client = http_client is None
         self.max_download_bytes = max_download_bytes
+        self.allowed_download_hosts = (
+            frozenset(host.casefold().rstrip(".") for host in allowed_download_hosts)
+            if allowed_download_hosts is not None
+            else None
+        )
 
     async def capture(
         self,
@@ -108,11 +116,32 @@ class AttachmentService:
             parsed = urlparse(attachment.url)
             if parsed.scheme != "https" or not parsed.hostname:
                 raise UnsupportedAttachmentError("attachment URL must use HTTPS")
+            hostname = parsed.hostname.casefold().rstrip(".")
+            if (
+                self.allowed_download_hosts is not None
+                and hostname not in self.allowed_download_hosts
+            ):
+                raise UnsupportedAttachmentError("attachment host is not allowlisted")
             try:
                 address = ipaddress.ip_address(parsed.hostname)
             except ValueError:
                 address = None
-            if address is not None and not address.is_global:
+            if address is not None:
+                addresses = [address]
+            else:
+                try:
+                    resolved = await asyncio.to_thread(
+                        socket.getaddrinfo,
+                        hostname,
+                        parsed.port or 443,
+                        type=socket.SOCK_STREAM,
+                    )
+                except OSError as exc:
+                    raise UnsupportedAttachmentError(
+                        "attachment URL hostname cannot be resolved"
+                    ) from exc
+                addresses = [ipaddress.ip_address(item[4][0]) for item in resolved]
+            if not addresses or any(not item.is_global for item in addresses):
                 raise UnsupportedAttachmentError("attachment URL cannot target a private address")
 
             downloaded = bytearray()

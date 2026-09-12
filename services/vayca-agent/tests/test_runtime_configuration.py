@@ -24,6 +24,7 @@ def configured(tmp_path, **updates):
             "aerodatabox_api_key": "dummy-provider",
             "weather_provider": "open-meteo",
             "local_storage_path": str(tmp_path),
+            "attachment_allowed_hosts": "media.example",
             **updates,
         },
     )
@@ -40,6 +41,7 @@ def configured(tmp_path, **updates):
         ({"internal_api_key": "   "}, "INTERNAL_API_KEY"),
         ({"internal_principal_secret": None}, "INTERNAL_PRINCIPAL_SECRET"),
         ({"internal_principal_secret": "   "}, "INTERNAL_PRINCIPAL_SECRET"),
+        ({"attachment_allowed_hosts": "   "}, "ATTACHMENT_ALLOWED_HOSTS"),
         ({"flight_provider": "fake"}, "Fake flight/weather"),
         ({"weather_provider": "fake"}, "Fake flight/weather"),
         ({"aerodatabox_api_key": None}, "AERODATABOX_API_KEY"),

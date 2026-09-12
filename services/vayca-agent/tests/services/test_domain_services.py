@@ -223,7 +223,16 @@ async def test_attachment_service_uses_vision_fallback_when_local_ocr_fails() ->
 
 
 @pytest.mark.asyncio
-async def test_attachment_service_captures_image_without_retaining_remote_url(tmp_path) -> None:
+async def test_attachment_service_captures_image_without_retaining_remote_url(
+    tmp_path, monkeypatch
+) -> None:
+    monkeypatch.setattr(
+        "vayca_agent.services.attachment_service.socket.getaddrinfo",
+        lambda *args, **kwargs: [
+            (2, 1, 6, "", ("93.184.216.34", 443)),
+        ],
+    )
+
     async def handler(request: httpx.Request) -> httpx.Response:
         assert request.url == "https://media.example/ticket.jpg"
         return httpx.Response(200, content=b"image-bytes", headers={"content-type": "image/jpeg"})
@@ -247,6 +256,32 @@ async def test_attachment_service_captures_image_without_retaining_remote_url(tm
         await service.extract(
             MessageAttachment(filename="ticket.png", content_type="image/png"), b"not-an-image"
         )
+
+
+@pytest.mark.asyncio
+async def test_attachment_service_rejects_private_dns_destinations(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr(
+        "vayca_agent.services.attachment_service.socket.getaddrinfo",
+        lambda *args, **kwargs: [
+            (2, 1, 6, "", ("127.0.0.1", 443)),
+            (10, 1, 6, "", ("2001:db8::10", 443)),
+        ],
+    )
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    service = AttachmentService(storage=LocalFilesystemStorage(tmp_path), http_client=client)
+    try:
+        with pytest.raises(UnsupportedAttachmentError, match="private address"):
+            await service.capture(
+                MessageAttachment(
+                    filename="ticket.jpg",
+                    content_type="image/jpeg",
+                    url="https://media.example/ticket.jpg",
+                ),
+                storage_key="tenant/message/ticket.jpg",
+                content=None,
+            )
+    finally:
+        await client.aclose()
 
 
 @pytest.mark.asyncio

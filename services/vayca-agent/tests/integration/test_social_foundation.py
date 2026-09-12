@@ -33,6 +33,7 @@ async def test_recipient_bound_access_sessions_are_mode_aware_and_revocable(engi
         tenant = await repo.create_tenant("durable-share", "Durable share")
         owner = await repo.create_user(tenant.id, display_name="Neha")
         peer = await repo.create_user(tenant.id, display_name="VK")
+        editor = await repo.create_user(tenant.id, display_name="Editor")
         trip = await repo.create_trip(
             tenant.id,
             owner_user_id=owner.id,
@@ -50,6 +51,7 @@ async def test_recipient_bound_access_sessions_are_mode_aware_and_revocable(engi
             display_name="VK",
         )
         person = await ensure_user_person(repo, tenant.id, peer.id)
+        editor_person = await ensure_user_person(repo, tenant.id, editor.id)
         assert identity.user_id == peer.id
         share = await create_share(
             repo,
@@ -58,9 +60,38 @@ async def test_recipient_bound_access_sessions_are_mode_aware_and_revocable(engi
             trip.id,
             intended_person_id=person.id,
             recipient_binding=identity.external_identity,
+            idempotency_key="message:share:1",
         )
         await session.flush()
-        assert len((await session.execute(select(Invitation))).scalars().all()) == 1
+        duplicate = await create_share(
+            repo,
+            tenant.id,
+            owner.id,
+            trip.id,
+            intended_person_id=person.id,
+            recipient_binding=identity.external_identity,
+            idempotency_key="message:share:1",
+        )
+        assert duplicate["already_created"] is True
+        editor_identity = await repo.create_channel_identity(
+            tenant.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15550000002",
+            user_id=editor.id,
+            display_name="Editor",
+        )
+        edit_share = await create_share(
+            repo,
+            tenant.id,
+            owner.id,
+            trip.id,
+            permissions={"view": True, "edit": True},
+            intended_person_id=editor_person.id,
+            recipient_binding=editor_identity.external_identity,
+        )
+        await session.flush()
+        assert len((await session.execute(select(Invitation))).scalars().all()) == 2
         assert (share["expires_at"] - datetime.now(UTC)).days in {29, 30}
         await session.commit()
 
@@ -90,6 +121,19 @@ async def test_recipient_bound_access_sessions_are_mode_aware_and_revocable(engi
         assert (await list_shared_trips(repo, tenant.id, peer.id))[0]["owner_label"] == "Neha"
         access = await session.get(TripAccess, claimed["access_id"])
         assert access is not None and access.permission_set["edit"] is False
+        await claim_share(
+            repo,
+            tenant.id,
+            editor.id,
+            edit_share["token"],
+            recipient_binding=editor_identity.external_identity,
+        )
+        session_edit = await create_access_session(repo, tenant.id, editor.id, trip.id, mode="edit")
+        assert (await resolve_access_session(repo, session_edit["token"], required="edit"))[
+            "mode"
+        ] == "edit"
+        with pytest.raises(TenantScopeError):
+            await create_access_session(repo, tenant.id, peer.id, trip.id, mode="edit")
         await session.commit()
 
     async with factory() as session:

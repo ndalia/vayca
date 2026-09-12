@@ -1089,12 +1089,18 @@ def create_runtime(
         if coordinator.model_router is not None
         else model
     )
+    attachment_hosts = {
+        host.strip()
+        for host in str(getattr(settings, "attachment_allowed_hosts", "") or "").split(",")
+        if host.strip()
+    }
     attachment_service = AttachmentService(
         storage=providers.storage,
         text_model=document_parser,
         vision_model=RapidOCRTextModel(),
         vision_fallback_model=fallback_vision_model,
         pdf_text_model=document_parser,
+        allowed_download_hosts=attachment_hosts or None,
     )
     reservation_extractor = ReservationExtractor(
         attachment_service, model, router=coordinator.model_router
