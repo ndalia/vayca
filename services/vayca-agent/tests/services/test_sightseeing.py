@@ -14,6 +14,7 @@ from vayca_agent.services.sightseeing import (
     _opening_windows,
     build_day_draft,
     parse_answer,
+    planning_questions,
 )
 
 
@@ -120,6 +121,11 @@ def test_answers_accept_explicit_weights_and_pace_without_guessing():
     assert parse_answer(QUESTIONS[1], "many") is None
     assert parse_answer(QUESTIONS[0], "101% famous") is None
     assert parse_answer(QUESTIONS[1], "", -1) is None
+
+
+def test_dynamic_planning_buttons_fit_whatsapp_title_limit():
+    questions = planning_questions("Paris", {"food_preferences": "vegetarian"})
+    assert max(len(option) for question in questions for option in question["options"]) <= 20
 
 
 def test_outlying_sight_does_not_leave_city_days_empty_when_reserves_exist():

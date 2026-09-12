@@ -62,7 +62,7 @@ QUESTIONS = (
         "options": [
             "One walkable cluster",
             "Mix nearby clusters",
-            "Spread out for the best picks",
+            "Spread out",
         ],
         "values": ["clustered", "mixed", "spread"],
     },
@@ -77,9 +77,9 @@ QUESTIONS = (
         "text": "When should I use the metro or other transit?",
         "options": [
             "For longer gaps",
-            "When it is hot, tiring, or saves a long walk",
-            "Whenever it saves time",
-            "Only when absolutely necessary",
+            "When hot or tiring",
+            "Save time",
+            "Only when needed",
         ],
         "values": ["longer_gaps", "hot_tired", "time_saver", "rarely"],
     },
@@ -88,8 +88,8 @@ QUESTIONS = (
         "text": "Should I keep each day in one neighborhood, use a couple of areas, "
         "or move around the whole city?",
         "options": [
-            "One neighborhood at a time",
-            "A couple of nearby neighborhoods",
+            "One neighborhood",
+            "A few nearby areas",
             "Anywhere in the city",
         ],
         "values": ["one_area", "few_areas", "whole_city"],
@@ -123,8 +123,8 @@ VEGETARIAN_QUESTIONS = (
             "or places with good vegetarian options?"
         ),
         "options": [
-            "Pure vegetarian/vegan only",
-            "Restaurants with good vegetarian options",
+            "Pure veg/vegan only",
+            "Good veg options",
         ],
         "values": ["strict", "options"],
     },
@@ -134,7 +134,7 @@ VEGETARIAN_QUESTIONS = (
             "Do you still prefer local cuisine, adapted to your dietary needs, or should I keep "
             "the menu open?"
         ),
-        "options": ["Yes, local cuisine", "Open to anything good", "No preference"],
+        "options": ["Yes, local cuisine", "Open to anything", "No preference"],
         "values": ["local", "open", "none"],
     },
 )
@@ -233,6 +233,43 @@ def parse_answer(question, text, choice=None):
         if text in {"no", "none", "skip", "no shopping", "no shopping planned"}:
             return ""
         return original if 1 <= len(original) <= 300 else None
+    if question["key"] == "vegetarian_scope":
+        if _is_vegetarian_food(text) and re.search(r"\b(?:pure|strict|only|fully)\b", text):
+            return "strict"
+        if _is_vegetarian_food(text) and re.search(
+            r"\b(?:option|options|good|regular|restaurant|restaurants)\b", text
+        ):
+            return "options"
+    if question["key"] == "local_cuisine":
+        if re.search(r"\b(?:no|not|without)\b.*\blocal\b", text):
+            return "none"
+        if re.search(r"\blocal\b", text):
+            return "local"
+        if re.search(r"\b(?:open|anything|any|no preference)\b", text):
+            return "open" if "no preference" not in text else "none"
+    if question["key"] == "walking_style":
+        if re.search(r"\bcluster", text):
+            return "clustered"
+        if re.search(r"\bmix", text):
+            return "mixed"
+        if re.search(r"\bspread\b|best picks", text):
+            return "spread"
+    if question["key"] == "metro_preference":
+        if re.search(r"longer gaps?|long distance", text):
+            return "longer_gaps"
+        if re.search(r"hot|tiring|tired|long walk", text):
+            return "hot_tired"
+        if re.search(r"save(?:s)? time|time saver", text):
+            return "time_saver"
+        if re.search(r"necessary|rarely|only when needed", text):
+            return "rarely"
+    if question["key"] == "neighborhood_strategy":
+        if re.search(r"one (?:neighborhood|area)", text):
+            return "one_area"
+        if re.search(r"(?:couple|few) (?:of )?(?:nearby )?(?:areas?|neighborhoods?)", text):
+            return "few_areas"
+        if re.search(r"anywhere|whole city", text):
+            return "whole_city"
     if question["key"] == "plan_description":
         if text in {"no", "none", "skip", "surprise me"}:
             return "surprise me"
