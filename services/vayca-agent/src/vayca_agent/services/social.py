@@ -574,6 +574,18 @@ async def _claim_grant(
         recipient_binding if binding_is_hashed else _binding_hash(recipient_binding or ""),
     ):
         raise ShareUnavailable("invitation unavailable")
+    if grant.recipient_binding and not binding_is_hashed:
+        verified_identity = (
+            await repo.session.execute(
+                select(ChannelIdentity).where(
+                    ChannelIdentity.tenant_id == tenant_id,
+                    ChannelIdentity.external_identity == recipient_binding,
+                    ChannelIdentity.user_id == user_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if verified_identity is None:
+            raise ShareUnavailable("invitation unavailable")
     if join and not grant.permission_set.get("join"):
         raise ShareUnavailable("invitation unavailable")
     access = (

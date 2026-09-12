@@ -30,16 +30,31 @@ function offlineRequest(store, action) {
     request.onerror = () => reject(request.error);
   });
 }
+async function snapshotId() {
+  const value = expectedTrip + ':' + token;
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
+    return (
+      expectedTrip + ':' +
+      [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
+    );
+  }
+  let hash = 0;
+  for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) | 0;
+  return expectedTrip + ':' + hash.toString(16);
+}
 async function readSnapshot() {
   const db = await offlineDb();
   if (!db || !expectedTrip) return null;
+  const id = await snapshotId();
   return offlineRequest(db.transaction('snapshots').objectStore('snapshots'), (store) =>
-    store.get(expectedTrip),
+    store.get(id),
   );
 }
 async function writeSnapshot(snapshot) {
   const db = await offlineDb();
   if (!db || !view?.trip?.id) return;
+  const id = await snapshotId();
   const safeView = {
     trip: { ...view.trip },
     items: view.items.map((item) => ({ ...item })),
@@ -47,7 +62,7 @@ async function writeSnapshot(snapshot) {
   };
   await offlineRequest(
     db.transaction('snapshots', 'readwrite').objectStore('snapshots'),
-    (store) => store.put({ tripId: view.trip.id, savedAt: new Date().toISOString(), view: safeView }),
+    (store) => store.put({ tripId: id, savedAt: new Date().toISOString(), view: safeView }),
   );
 }
 async function queuedMutations() {
