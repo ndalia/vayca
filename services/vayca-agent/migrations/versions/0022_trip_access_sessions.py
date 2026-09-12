@@ -1,7 +1,7 @@
 """Add revocable browser sessions for claimed itinerary access."""
 
 from alembic import op
-from sqlalchemy import inspect
+from sqlalchemy import Column, String, inspect
 
 from vayca_agent.db.models import TripAccessSession
 
@@ -13,6 +13,14 @@ depends_on = None
 
 def upgrade() -> None:
     bind = op.get_bind()
+    if "idempotency_key" not in {item["name"] for item in inspect(bind).get_columns("invitations")}:
+        op.add_column("invitations", Column("idempotency_key", String(300), nullable=True))
+    if "uq_invitations_delivery_idempotency" not in {
+        item["name"] for item in inspect(bind).get_unique_constraints("invitations")
+    }:
+        op.create_unique_constraint(
+            "uq_invitations_delivery_idempotency", "invitations", ["tenant_id", "idempotency_key"]
+        )
     if "uq_trip_access_tenant_id_id" not in {
         item["name"] for item in inspect(bind).get_unique_constraints("trip_access")
     }:
@@ -29,3 +37,9 @@ def downgrade() -> None:
         item["name"] for item in inspect(bind).get_unique_constraints("trip_access")
     }:
         op.drop_constraint("uq_trip_access_tenant_id_id", "trip_access", type_="unique")
+    if "uq_invitations_delivery_idempotency" in {
+        item["name"] for item in inspect(bind).get_unique_constraints("invitations")
+    }:
+        op.drop_constraint("uq_invitations_delivery_idempotency", "invitations", type_="unique")
+    if "idempotency_key" in {item["name"] for item in inspect(bind).get_columns("invitations")}:
+        op.drop_column("invitations", "idempotency_key")

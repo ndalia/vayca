@@ -7,8 +7,9 @@ import hashlib
 import hmac
 import json
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Mapping
+from typing import Any
 from uuid import UUID, uuid4
 
 MAX_ASSERTION_BYTES = 4096
@@ -103,12 +104,17 @@ def verify_principal_assertion(
         raise PrincipalAssertionError("invalid principal assertion audience")
     issued_at = payload.get("iat")
     expires_at = payload.get("exp")
-    if not all(isinstance(value, int) and not isinstance(value, bool) for value in (issued_at, expires_at)):
+    if not all(
+        isinstance(value, int) and not isinstance(value, bool) for value in (issued_at, expires_at)
+    ):
         raise PrincipalAssertionError("invalid principal assertion timestamps")
     if expires_at <= issued_at or expires_at - issued_at > MAX_TTL_SECONDS:
         raise PrincipalAssertionError("invalid principal assertion lifetime")
     current_time = int(time.time()) if now is None else now
-    if issued_at > current_time + clock_skew_seconds or expires_at < current_time - clock_skew_seconds:
+    if (
+        issued_at > current_time + clock_skew_seconds
+        or expires_at < current_time - clock_skew_seconds
+    ):
         raise PrincipalAssertionError("expired principal assertion")
     try:
         tenant_id = UUID(str(payload["tenant_id"]))

@@ -28,6 +28,7 @@ class WhatsAppLinkRequest(APIRequestModel):
 
 class ShareCreateRequest(APIRequestModel):
     mode: Literal["view", "edit"] = "view"
+    request_id: UUID | None = None
     permissions: dict[str, bool] = Field(default_factory=dict)
     expires_in_seconds: int = Field(default=30 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
     max_claims: int = Field(default=1, ge=1, le=100)

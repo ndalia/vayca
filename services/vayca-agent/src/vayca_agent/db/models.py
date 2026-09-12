@@ -1854,6 +1854,11 @@ class Invitation(UUIDMixin, TenantMixin, Base):
             ondelete="SET NULL",
             name="fk_invitations_claimed_user_tenant",
         ),
+        UniqueConstraint(
+            "tenant_id",
+            "idempotency_key",
+            name="uq_invitations_delivery_idempotency",
+        ),
         Index("ix_invitations_status", "tenant_id", "status", "created_at"),
     )
 
@@ -1868,6 +1873,7 @@ class Invitation(UUIDMixin, TenantMixin, Base):
     accepted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     claimed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     claimed_by_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    idempotency_key: Mapped[str | None] = mapped_column(String(300), nullable=True)
 
 
 class TripAccess(UUIDMixin, TenantMixin, Base):
