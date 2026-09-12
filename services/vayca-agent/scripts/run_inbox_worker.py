@@ -16,7 +16,7 @@ async def run(tenant_id: UUID, once: bool):
     try:
         settings = getattr(container, "settings", None)
         if getattr(settings, "agent_lab_only", False) and tenant_id == LAB_TENANT_ID:
-            lab = AgentLab(container)
+            lab = AgentLab(container.coordinator)
             async with lab._uow() as uow:
                 await lab._ensure_tenant(uow)
         await poll(container, tenant_id, once=once)
