@@ -41,6 +41,13 @@ class Settings(BaseSettings):
         default=None,
         validation_alias=AliasChoices("INTERNAL_API_KEY", "VAYCA_INTERNAL_API_KEY"),
     )
+    internal_principal_secret: SecretStr | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "INTERNAL_PRINCIPAL_SECRET", "VAYCA_INTERNAL_PRINCIPAL_SECRET"
+        ),
+        repr=False,
+    )
     admin_username: str | None = Field(
         default=None,
         validation_alias=AliasChoices("ADMIN_USERNAME", "VAYCA_ADMIN_USERNAME"),
@@ -279,7 +286,7 @@ def validate_runtime_settings(
         valid = False
     if not valid:
         raise ValueError("DATABASE_URL must identify a PostgreSQL database")
-    required = ["internal_api_key"] if private_api else []
+    required = ["internal_api_key", "internal_principal_secret"] if private_api else []
     if private_api or providers:
         lab_only = lab_only and private_api and bool(getattr(settings, "agent_lab_enabled", False))
         flight = getattr(settings, "flight_provider", "fake")

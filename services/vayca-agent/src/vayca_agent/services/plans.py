@@ -65,6 +65,7 @@ class PlanInput(BaseModel):
 
 class PlanEdit(PlanInput):
     expected_revision: datetime
+    request_id: UUID | None = None
 
 
 class PlanCreate(PlanInput):
@@ -80,6 +81,12 @@ async def owned_trip(repo, tenant_id, user_id, trip_id):
     if trip is None or trip.owner_user_id != user_id:
         raise TenantScopeError("trip not available")
     return trip
+
+
+async def authorized_trip(repo, tenant_id, user_id, trip_id, *, required="view"):
+    from .social import trip_access
+
+    return await trip_access(repo, tenant_id, user_id, trip_id, required=required)
 
 
 def item_view(row, default_timezone):
@@ -134,9 +141,14 @@ def item_view(row, default_timezone):
 
 
 async def agenda(repo, tenant_id, user_id, trip_id):
-    trip = await owned_trip(repo, tenant_id, user_id, trip_id)
+    decision = await authorized_trip(repo, tenant_id, user_id, trip_id)
+    trip = decision["trip"]
+    owner = await repo.get_user(tenant_id, trip.owner_user_id)
     rows = await repo.list_trip_items(tenant_id, trip_id)
     items = [item_view(row, trip.timezone) for row in rows]
+    if decision["mode"] not in {"owner", "edit"}:
+        for item in items:
+            item["editable"] = False
     items.sort(key=lambda item: (item["starts_at"] or "9999", item["id"]))
     warnings = []
     scheduled = [item for item in items if item["starts_at"] and item["status"] != "cancelled"]
@@ -157,6 +169,9 @@ async def agenda(repo, tenant_id, user_id, trip_id):
             "starts_on": trip.starts_on.isoformat(),
             "ends_on": trip.ends_on.isoformat(),
             "timezone": trip.timezone,
+            "access_mode": decision["mode"],
+            "owner_label": owner.display_name if decision["mode"] != "owner" and owner else None,
+            "revision": max((row.updated_at for row in rows), default=trip.updated_at).isoformat(),
         },
         "items": items,
         "warnings": warnings[:10],
@@ -175,7 +190,7 @@ async def save_plan(
     source_message_id=None,
     request_id=None,
 ):
-    trip = await owned_trip(repo, tenant_id, user_id, trip_id)
+    trip = (await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit"))["trip"]
     creation_hash = hashlib.sha256(
         json.dumps(data.model_dump(mode="json"), sort_keys=True).encode()
     ).hexdigest()
@@ -220,6 +235,8 @@ async def save_plan(
         ).scalar_one_or_none()
         if row is None or not row.metadata_json.get("plan_managed"):
             raise TenantScopeError("editable plan not available")
+        if request_id and row.metadata_json.get("last_request_id") == str(request_id):
+            return item_view(row, trip.timezone)
         if expected_revision is None or row.updated_at != expected_revision:
             raise PlanConflict("This plan changed. Refresh it before saving your edit.")
     else:
@@ -260,6 +277,9 @@ async def save_plan(
         "source_message_id": str(source_message_id)
         if source_message_id
         else row.metadata_json.get("source_message_id"),
+        "last_request_id": str(request_id)
+        if request_id
+        else row.metadata_json.get("last_request_id"),
     }
     row.updated_at = datetime.now(UTC)
     moved = bool(
@@ -332,3 +352,21 @@ async def grant_scope(repo, token):
         raise TenantScopeError(
             "link expired or not available; request a new one in WhatsApp"
         ) from exc
+
+
+async def itinerary_scope(repo, token, *, required="view"):
+    """Resolve old owner grants and new revocable sessions at one boundary."""
+
+    try:
+        scope = await grant_scope(repo, token)
+        if required == "edit":
+            return {"scope": scope, "mode": "owner", "kind": "grant"}
+        return {"scope": scope, "mode": "owner", "kind": "grant"}
+    except TenantScopeError as grant_error:
+        from .social import resolve_access_session
+
+        try:
+            session = await resolve_access_session(repo, token, required=required)
+        except TenantScopeError:
+            raise grant_error
+        return {**session, "kind": "session"}

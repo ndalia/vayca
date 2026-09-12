@@ -11,6 +11,7 @@ from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from sqlalchemy import select
 
 from vayca_agent.db.models import (
+    ChannelIdentity,
     DomainEvent,
     FriendRequest,
     GraphDimension,
@@ -24,6 +25,7 @@ from vayca_agent.db.models import (
     Signal,
     SignalType,
     TripAccess,
+    TripAccessSession,
     TripDependency,
     TripItem,
     TripItemTraveler,
@@ -254,6 +256,52 @@ async def create_person(
     return person
 
 
+async def resolve_verified_contact(
+    repo,
+    tenant_id: UUID,
+    owner_user_id: UUID,
+    display_name: str,
+    *,
+    provider: str,
+    channel,
+):
+    """Resolve only a named identity already verified on the same channel."""
+
+    query = " ".join(display_name.split()).casefold()
+    identities = (
+        await repo.session.execute(
+            select(ChannelIdentity).where(
+                ChannelIdentity.tenant_id == tenant_id,
+                ChannelIdentity.provider == provider,
+                ChannelIdentity.channel == channel,
+                ChannelIdentity.user_id.is_not(None),
+                ChannelIdentity.user_id != owner_user_id,
+            )
+        )
+    ).scalars()
+    matches = [
+        identity
+        for identity in identities
+        if identity.display_name and " ".join(identity.display_name.split()).casefold() == query
+    ]
+    user_ids = {identity.user_id for identity in matches}
+    if len(user_ids) > 1:
+        return {"status": "ambiguous"}
+    if len(user_ids) == 1:
+        identity = next(identity for identity in matches if identity.user_id in user_ids)
+        return {
+            "status": "resolved",
+            "identity": identity,
+            "person": await ensure_user_person(repo, tenant_id, identity.user_id),
+        }
+    people = (
+        await repo.session.execute(select(Person).where(Person.tenant_id == tenant_id))
+    ).scalars()
+    if any(" ".join(person.display_name.split()).casefold() == query for person in people):
+        return {"status": "unlinked"}
+    return {"status": "not_found"}
+
+
 async def _trip_entity(repo, tenant_id: UUID, trip) -> GraphEntity:
     return await ensure_entity(
         repo,
@@ -356,7 +404,7 @@ async def create_share(
     trip_id: UUID,
     *,
     permissions: dict[str, bool] | None = None,
-    expires_in: timedelta = timedelta(days=7),
+    expires_in: timedelta = timedelta(days=30),
     max_claims: int = 1,
     intended_person_id: UUID | None = None,
     recipient_binding: str | None = None,
@@ -498,10 +546,32 @@ async def claim_share(
     join: bool = False,
 ):
     grant = await _resolve_share(repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True)
+    return await _claim_grant(
+        repo,
+        tenant_id,
+        user_id,
+        grant,
+        recipient_binding=recipient_binding,
+        join=join,
+    )
+
+
+async def _claim_grant(
+    repo,
+    tenant_id: UUID,
+    user_id: UUID,
+    grant: ShareGrant,
+    *,
+    recipient_binding: str | None = None,
+    binding_is_hashed: bool = False,
+    invitation: Invitation | None = None,
+    join: bool = False,
+):
     if await repo.get_user(tenant_id, user_id) is None:
         raise TenantScopeError("user is not in tenant scope")
     if grant.recipient_binding and not secrets.compare_digest(
-        grant.recipient_binding, _binding_hash(recipient_binding or "")
+        grant.recipient_binding,
+        recipient_binding if binding_is_hashed else _binding_hash(recipient_binding or ""),
     ):
         raise ShareUnavailable("invitation unavailable")
     if join and not grant.permission_set.get("join"):
@@ -565,17 +635,18 @@ async def claim_share(
         context_entity_id=trip_entity.id,
         created_by_user_id=grant.creator_user_id,
     )
-    invitation = (
-        await repo.session.execute(
-            select(Invitation)
-            .where(
-                Invitation.tenant_id == tenant_id,
-                Invitation.share_grant_id == grant.id,
-                Invitation.status.in_(("pending", "opened")),
+    if invitation is None:
+        invitation = (
+            await repo.session.execute(
+                select(Invitation)
+                .where(
+                    Invitation.tenant_id == tenant_id,
+                    Invitation.share_grant_id == grant.id,
+                    Invitation.status.in_(("pending", "opened")),
+                )
+                .with_for_update()
             )
-            .with_for_update()
-        )
-    ).scalar_one_or_none()
+        ).scalar_one_or_none()
     if invitation is not None:
         invitation.status = "claimed"
         invitation.claimed_at = _now()
@@ -601,12 +672,120 @@ async def claim_share(
     }
 
 
+async def claim_invitation(repo, tenant_id: UUID, user_id: UUID, invitation_id: UUID):
+    person = await ensure_user_person(repo, tenant_id, user_id)
+    invitation = (
+        await repo.session.execute(
+            select(Invitation)
+            .where(
+                Invitation.tenant_id == tenant_id,
+                Invitation.id == invitation_id,
+                Invitation.person_id == person.id,
+                Invitation.status.in_(("pending", "opened")),
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if invitation is None:
+        raise ShareUnavailable("invitation unavailable")
+    grant = (
+        await repo.session.execute(
+            select(ShareGrant)
+            .where(
+                ShareGrant.tenant_id == tenant_id,
+                ShareGrant.id == invitation.share_grant_id,
+            )
+            .with_for_update()
+        )
+    ).scalar_one_or_none()
+    if (
+        grant is None
+        or grant.revoked_at is not None
+        or grant.status != "active"
+        or grant.expires_at <= _now()
+    ):
+        raise ShareUnavailable("invitation unavailable")
+    return await _claim_grant(
+        repo,
+        tenant_id,
+        user_id,
+        grant,
+        recipient_binding=invitation.recipient_binding,
+        binding_is_hashed=True,
+        invitation=invitation,
+    )
+
+
+async def recipient_shares(repo, tenant_id: UUID, user_id: UUID):
+    person = await ensure_user_person(repo, tenant_id, user_id)
+    pending = []
+    for invitation in (
+        await repo.session.execute(
+            select(Invitation)
+            .where(
+                Invitation.tenant_id == tenant_id,
+                Invitation.person_id == person.id,
+                Invitation.status.in_(("pending", "opened")),
+            )
+            .order_by(Invitation.created_at.desc())
+        )
+    ).scalars():
+        grant = await repo.session.get(ShareGrant, invitation.share_grant_id)
+        if grant is None or grant.revoked_at is not None or grant.expires_at <= _now():
+            continue
+        trip = await repo.get_trip(tenant_id, grant.trip_id)
+        owner = await repo.get_user(tenant_id, grant.creator_user_id)
+        if trip and owner:
+            pending.append(
+                {
+                    "invitation_id": invitation.id,
+                    "trip_id": trip.id,
+                    "trip_name": trip.name,
+                    "destination": trip.destination,
+                    "owner_label": owner.display_name,
+                    "permission_set": dict(grant.permission_set),
+                    "expires_at": grant.expires_at,
+                }
+            )
+    return {"pending": pending, "shared": await list_shared_trips(repo, tenant_id, user_id)}
+
+
 async def revoke_share(repo, tenant_id: UUID, owner_user_id: UUID, token: str):
     grant = await _resolve_share(repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True)
     if grant.creator_user_id != owner_user_id:
         raise TenantScopeError("share is not managed by this user")
     grant.revoked_at = _now()
     grant.status = "revoked"
+    for invitation in (
+        await repo.session.execute(
+            select(Invitation).where(
+                Invitation.tenant_id == tenant_id,
+                Invitation.share_grant_id == grant.id,
+                Invitation.status.in_(("pending", "opened")),
+            )
+        )
+    ).scalars():
+        invitation.status = "revoked"
+    for access in (
+        await repo.session.execute(
+            select(TripAccess).where(
+                TripAccess.tenant_id == tenant_id,
+                TripAccess.source_share_grant_id == grant.id,
+                TripAccess.revoked_at.is_(None),
+            )
+        )
+    ).scalars():
+        access.revoked_at = _now()
+        for session in (
+            await repo.session.execute(
+                select(TripAccessSession).where(
+                    TripAccessSession.tenant_id == tenant_id,
+                    TripAccessSession.access_id == access.id,
+                    TripAccessSession.revoked_at.is_(None),
+                )
+            )
+        ).scalars():
+            session.revoked_at = _now()
     await _event(
         repo,
         tenant_id,
@@ -670,6 +849,16 @@ async def revoke_access(repo, tenant_id: UUID, owner_user_id: UUID, trip_id: UUI
     if row is None:
         raise TenantScopeError("trip access is not available")
     row.revoked_at = _now()
+    for session in (
+        await repo.session.execute(
+            select(TripAccessSession).where(
+                TripAccessSession.tenant_id == tenant_id,
+                TripAccessSession.access_id == row.id,
+                TripAccessSession.revoked_at.is_(None),
+            )
+        )
+    ).scalars():
+        session.revoked_at = _now()
     await _event(
         repo,
         tenant_id,
@@ -684,12 +873,21 @@ async def revoke_access(repo, tenant_id: UUID, owner_user_id: UUID, trip_id: UUI
     return {"revoked": True, "user_id": user_id}
 
 
-async def can_view_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID) -> bool:
+async def trip_access(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID, *, required="view"):
+    """The shared authorization decision for itinerary reads, queries, and writes."""
+
     trip = await repo.get_trip(tenant_id, trip_id)
     if trip is None:
-        return False
+        raise TenantScopeError("trip is not available")
+    if await repo.get_user(tenant_id, user_id) is None:
+        raise TenantScopeError("user is not in tenant scope")
     if trip.owner_user_id == user_id:
-        return True
+        return {
+            "trip": trip,
+            "mode": "owner",
+            "access_id": None,
+            "permission_set": {"view": True, "edit": True},
+        }
     member = (
         await repo.session.execute(
             select(TripMember).where(
@@ -699,8 +897,13 @@ async def can_view_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID) -> 
             )
         )
     ).scalar_one_or_none()
-    if member is not None:
-        return True
+    if member is not None and required == "view":
+        return {
+            "trip": trip,
+            "mode": "member",
+            "access_id": None,
+            "permission_set": {"view": True},
+        }
     access = (
         await repo.session.execute(
             select(TripAccess).where(
@@ -711,7 +914,126 @@ async def can_view_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID) -> 
             )
         )
     ).scalar_one_or_none()
-    return bool(access and access.permission_set.get("view"))
+    if access is None or not access.permission_set.get(required):
+        raise TenantScopeError("trip access is not available")
+    return {
+        "trip": trip,
+        "mode": "edit" if access.permission_set.get("edit") else "view",
+        "access_id": access.id,
+        "permission_set": dict(access.permission_set),
+    }
+
+
+async def create_access_session(
+    repo,
+    tenant_id: UUID,
+    user_id: UUID,
+    trip_id: UUID,
+    *,
+    mode: str = "view",
+    expires_in: timedelta = timedelta(days=30),
+):
+    if mode not in {"view", "edit"}:
+        raise ValueError("session mode must be view or edit")
+    if expires_in <= timedelta(0) or expires_in > timedelta(days=90):
+        raise ValueError("session expiration must be between one second and 90 days")
+    decision = await trip_access(repo, tenant_id, user_id, trip_id, required=mode)
+    token = secrets.token_urlsafe(32)
+    session = TripAccessSession(
+        id=uuid4(),
+        tenant_id=tenant_id,
+        trip_id=trip_id,
+        user_id=user_id,
+        access_id=decision["access_id"],
+        token_hash=_token_hash(token),
+        expires_at=_now() + expires_in,
+    )
+    repo.session.add(session)
+    await repo.session.flush()
+    return {
+        "token": token,
+        "session_id": session.id,
+        "expires_at": session.expires_at,
+        "mode": mode,
+    }
+
+
+async def resolve_access_session(repo, token: str, *, required="view"):
+    if not token or len(token) > 100:
+        raise TenantScopeError("session unavailable")
+    session = (
+        await repo.session.execute(
+            select(TripAccessSession).where(
+                TripAccessSession.token_hash == _token_hash(token),
+                TripAccessSession.revoked_at.is_(None),
+            )
+        )
+    ).scalar_one_or_none()
+    if session is None or session.expires_at <= _now():
+        raise TenantScopeError("session unavailable")
+    decision = await trip_access(
+        repo, session.tenant_id, session.user_id, session.trip_id, required=required
+    )
+    if decision["access_id"] != session.access_id:
+        raise TenantScopeError("session unavailable")
+    session.last_used_at = _now()
+    return {
+        "scope": (session.tenant_id, session.user_id, session.trip_id),
+        "mode": decision["mode"],
+        "access_id": decision["access_id"],
+        "session_id": session.id,
+    }
+
+
+async def list_shared_trips(repo, tenant_id: UUID, user_id: UUID):
+    rows = (
+        await repo.session.execute(
+            select(TripAccess)
+            .where(
+                TripAccess.tenant_id == tenant_id,
+                TripAccess.user_id == user_id,
+                TripAccess.revoked_at.is_(None),
+            )
+            .order_by(TripAccess.created_at.desc())
+        )
+    ).scalars()
+    result = []
+    for access in rows:
+        trip = await repo.get_trip(tenant_id, access.trip_id)
+        if trip is None:
+            continue
+        owner = await repo.get_user(tenant_id, trip.owner_user_id)
+        result.append(
+            {
+                "trip_id": trip.id,
+                "name": trip.name,
+                "destination": trip.destination,
+                "starts_on": trip.starts_on,
+                "ends_on": trip.ends_on,
+                "owner_user_id": trip.owner_user_id,
+                "owner_label": owner.display_name if owner else None,
+                "access_id": access.id,
+                "access_mode": "edit" if access.permission_set.get("edit") else "view",
+                "shared_at": access.created_at,
+            }
+        )
+    return result
+
+
+async def can_view_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID) -> bool:
+    try:
+        await trip_access(repo, tenant_id, user_id, trip_id)
+    except TenantScopeError:
+        return False
+    return True
+
+
+async def can_edit_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID) -> bool:
+    try:
+        await trip_access(repo, tenant_id, user_id, trip_id, required="edit")
+    except TenantScopeError:
+        return False
+    return True
 
 
 async def save_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID):

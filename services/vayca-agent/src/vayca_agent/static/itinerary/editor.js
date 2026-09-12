@@ -7,6 +7,87 @@ if (location.hash) {
   history.replaceState(null, '', location.pathname + location.search);
   sessionStorage.setItem(storageKey, token);
 }
+const offlineDbName = 'vayca.itinerary.v1';
+let offlineDbPromise;
+function offlineDb() {
+  if (typeof indexedDB === 'undefined') return Promise.resolve(null);
+  if (!offlineDbPromise)
+    offlineDbPromise = new Promise((resolve, reject) => {
+      const request = indexedDB.open(offlineDbName, 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore('snapshots', { keyPath: 'tripId' });
+        request.result.createObjectStore('mutations', { keyPath: 'requestId' });
+      };
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+  return offlineDbPromise;
+}
+function offlineRequest(store, action) {
+  return new Promise((resolve, reject) => {
+    const request = action(store);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+async function readSnapshot() {
+  const db = await offlineDb();
+  if (!db || !expectedTrip) return null;
+  return offlineRequest(db.transaction('snapshots').objectStore('snapshots'), (store) =>
+    store.get(expectedTrip),
+  );
+}
+async function writeSnapshot(snapshot) {
+  const db = await offlineDb();
+  if (!db || !view?.trip?.id) return;
+  const safeView = {
+    trip: { ...view.trip },
+    items: view.items.map((item) => ({ ...item })),
+    warnings: [...(view.warnings || [])],
+  };
+  await offlineRequest(
+    db.transaction('snapshots', 'readwrite').objectStore('snapshots'),
+    (store) => store.put({ tripId: view.trip.id, savedAt: new Date().toISOString(), view: safeView }),
+  );
+}
+async function queuedMutations() {
+  const db = await offlineDb();
+  if (!db) return [];
+  return offlineRequest(db.transaction('mutations').objectStore('mutations'), (store) => store.getAll());
+}
+async function queueMutation(path, options) {
+  const db = await offlineDb();
+  if (!db) return false;
+  const body = JSON.parse(options.body);
+  await offlineRequest(
+    db.transaction('mutations', 'readwrite').objectStore('mutations'),
+    (store) =>
+      store.put({
+        requestId: body.request_id || body.expected_revision + ':' + path,
+        path,
+        method: options.method,
+        body,
+        baseRevision: body.expected_revision || view.trip.revision,
+        actorUserId: view.trip.actor_user_id || null,
+        accessId: view.trip.access_id || null,
+        status: 'queued',
+        queuedAt: new Date().toISOString(),
+      }),
+  );
+  return true;
+}
+async function removeMutation(requestId) {
+  const db = await offlineDb();
+  if (!db) return;
+  await offlineRequest(
+    db.transaction('mutations', 'readwrite').objectStore('mutations'),
+    (store) => store.delete(requestId),
+  );
+}
+function syncText(text) {
+  const status = $('sync-status');
+  if (status) status.textContent = text;
+}
 // A second WhatsApp link can be a same-document navigation in a reused browser tab.
 addEventListener('hashchange', () => {
   if (location.hash) location.reload();
@@ -99,11 +180,24 @@ function mapsLinks(item, previous) {
   return links.filter((link) => link.url.length <= 2048);
 }
 async function api(path = '', options = {}) {
-  const response = await fetch('/itinerary/api' + path, {
-    ...options,
-    cache: 'no-store',
-    headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
-  });
+  let response;
+  try {
+    response = await fetch('/itinerary/api' + path, {
+      ...options,
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    });
+  } catch (error) {
+    if (options.method && ['/items', '/items/'].some((prefix) => path.startsWith(prefix))) {
+      const queued = await queueMutation(path, options);
+      if (queued) {
+        const offlineError = new Error('Offline. Your VAYCA plan change is queued to sync.');
+        offlineError.queued = true;
+        throw offlineError;
+      }
+    }
+    throw error;
+  }
   const data = await response.json();
   if (!response.ok) {
     if (response.status === 401) {
@@ -117,6 +211,94 @@ async function api(path = '', options = {}) {
     throw new Error(detail || 'Unable to save. Please try again.');
   }
   return data;
+}
+let flushing = false;
+async function updateMutation(row) {
+  const db = await offlineDb();
+  if (!db) return;
+  await offlineRequest(
+    db.transaction('mutations', 'readwrite').objectStore('mutations'),
+    (store) => store.put(row),
+  );
+}
+function conflictChoice(row) {
+  $('message').textContent = 'This offline change conflicts with a newer itinerary version. ';
+  const retry = element('button', 'Keep my change', 'quiet');
+  retry.addEventListener('click', async () => {
+    row.status = 'queued';
+    await updateMutation(row);
+    $('message').textContent = '';
+    await flushMutations();
+  });
+  const discard = element('button', 'Use server version', 'quiet');
+  discard.addEventListener('click', async () => {
+    await removeMutation(row.requestId);
+    $('message').textContent = '';
+    await load();
+  });
+  $('message').append(retry, discard);
+}
+async function flushMutations() {
+  if (flushing || (typeof navigator !== 'undefined' && navigator.onLine === false) || !token) return;
+  flushing = true;
+  let changed = false;
+  try {
+    for (const row of await queuedMutations()) {
+      if (row.status === 'conflict') {
+        conflictChoice(row);
+        break;
+      }
+      try {
+        const response = await fetch('/itinerary/api' + row.path, {
+          method: row.method,
+          cache: 'no-store',
+          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify(row.body),
+        });
+        if (response.status === 409) {
+          row.status = 'conflict';
+          row.conflictAt = new Date().toISOString();
+          await updateMutation(row);
+          conflictChoice(row);
+          break;
+        }
+        if (!response.ok) break;
+        await removeMutation(row.requestId);
+        changed = true;
+      } catch (_error) {
+        break;
+      }
+    }
+    if (changed) await load();
+  } finally {
+    flushing = false;
+  }
+}
+function renderCachedView(cached) {
+  view = cached.view;
+  $('workspace').hidden = false;
+  $('trip-name').textContent = view.trip.destination || view.trip.name;
+  $('dates').textContent =
+    dayText(view.trip.starts_on, { month: 'short', day: 'numeric' }) +
+    (view.trip.ends_on !== view.trip.starts_on
+      ? ' - ' + dayText(view.trip.ends_on, { month: 'short', day: 'numeric' })
+      : '') +
+    ', ' +
+    view.trip.starts_on.slice(0, 4);
+  $('subtitle').textContent = 'Offline copy · changes sync when you reconnect.';
+  $('add').hidden = !view.items.some((item) => item.editable) && view.trip.access_mode === 'view';
+  $('day').replaceChildren(new Option('All days', 'all'));
+  tripDates(view.trip.starts_on, view.trip.ends_on)
+    .concat(view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean))
+    .filter((day, index, days) => days.indexOf(day) === index)
+    .sort()
+    .forEach((day) => $('day').add(new Option(dayText(day), day)));
+  $('day').add(new Option('Unscheduled', 'unscheduled'));
+  $('day').value = 'all';
+  renderDayTabs();
+  $('warnings').replaceChildren(...(view.warnings || []).map((warning) => element('p', warning)));
+  renderRecommendations(null);
+  syncText('Offline · last synced ' + new Date(cached.savedAt).toLocaleString());
 }
 async function load() {
   if (loading || savingDay) return;
@@ -132,6 +314,7 @@ async function load() {
         'This link does not match the loaded trip. Request a fresh link in WhatsApp.',
       );
     }
+    await writeSnapshot(view);
     $('message').textContent = '';
     $('workspace').hidden = false;
     $('trip-name').textContent = view.trip.destination || view.trip.name;
@@ -155,6 +338,8 @@ async function load() {
     ]
       .filter(Boolean)
       .join(' · ');
+    $('add').hidden = view.trip.access_mode === 'view';
+    syncText('Synced just now · live itinerary');
     const current = previousView ? $('day').value : '';
     $('day').replaceChildren(new Option('All days', 'all'));
     const days = [
@@ -173,8 +358,14 @@ async function load() {
     renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
     renderRecommendations(view.recommendations);
+    await flushMutations();
   } catch (error) {
-    $('message').textContent = error.message;
+    const cached = await readSnapshot();
+    if (cached && (!expectedTrip || cached.view?.trip?.id === expectedTrip)) {
+      renderCachedView(cached);
+    } else {
+      $('message').textContent = error.message;
+    }
   } finally {
     loading = false;
   }
@@ -343,7 +534,7 @@ form.addEventListener('submit', async (event) => {
   data.latitude = data.latitude ? Number(data.latitude) : null;
   data.longitude = data.longitude ? Number(data.longitude) : null;
   if (editing?.id) data.expected_revision = editing.revision;
-  else data.request_id = requestId;
+  data.request_id = requestId;
   try {
     await api(editing?.id ? '/items/' + editing.id : '/items', {
       method: editing?.id ? 'PUT' : 'POST',
@@ -353,7 +544,16 @@ form.addEventListener('submit', async (event) => {
     await load();
     $('message').textContent = 'Plan saved.';
   } catch (error) {
-    $('form-error').textContent = error.message;
+    if (error.queued) {
+      applyLocalPlan(data);
+      $('editor').close();
+      await writeSnapshot(view);
+      render();
+      syncText('Offline · local plan change queued to sync.');
+      $('message').textContent = 'Saved on this device. It will sync when you reconnect.';
+    } else {
+      $('form-error').textContent = error.message;
+    }
   } finally {
     $('save').disabled = false;
   }
@@ -416,6 +616,7 @@ function refreshOnReturn() {
 }
 addEventListener('focus', refreshOnReturn);
 document.addEventListener('visibilitychange', refreshOnReturn);
+addEventListener('online', flushMutations);
 function recommendationLocation(option) {
   const location = typeof option.location === 'string' ? option.location.trim() : '';
   return location && location.toLowerCase() !== 'see google maps'
@@ -643,6 +844,37 @@ function dayMap(stops, transport = 'walking') {
 }
 async function saveDay(plans) {
   for (const plan of plans) await api('/items', { method: 'POST', body: JSON.stringify(plan) });
+}
+function applyLocalPlan(data) {
+  const local = {
+    ...(editing || {}),
+    id: editing?.id || 'offline-' + requestId,
+    title: data.title,
+    kind: data.kind,
+    status: data.status,
+    location: data.location,
+    place_id: data.place_id,
+    latitude: data.latitude,
+    longitude: data.longitude,
+    starts_local: data.starts_local,
+    starts_at: null,
+    ends_at: null,
+    ends_local: null,
+    timezone: data.timezone,
+    timezone_label: null,
+    arrival_timezone: data.timezone,
+    arrival_timezone_label: null,
+    duration_minutes: data.duration_minutes,
+    travel_minutes: data.travel_minutes || null,
+    travel_mode: data.travel_mode || null,
+    travel_source: data.travel_source || null,
+    note: data.note,
+    revision: data.expected_revision || view.trip.revision,
+    editable: true,
+  };
+  if (editing?.id) view.items = view.items.map((item) => (item.id === editing.id ? local : item));
+  else view.items = [...view.items, local];
+  view.items.sort((a, b) => (a.starts_local || '').localeCompare(b.starts_local || ''));
 }
 function renderRecommendations(result) {
   view.recommendations = result;

@@ -41,6 +41,7 @@ def allowed(method: str, path: str) -> bool:
             "/itinerary",
             "/itinerary/assets/editor.js",
             "/itinerary/assets/style.css",
+            "/itinerary/sw.js",
             "/itinerary/api",
             "/script.js",
             "/styles.css",

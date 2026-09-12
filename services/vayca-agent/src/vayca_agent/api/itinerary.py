@@ -19,7 +19,7 @@ from vayca_agent.services.plans import (
     PlanCreate,
     PlanEdit,
     agenda,
-    grant_scope,
+    itinerary_scope,
     save_plan,
 )
 from vayca_agent.services.recommendations import RecommendationRequest
@@ -52,6 +52,13 @@ async def asset(name: str):
     return FileResponse(ASSETS / name, headers=HEADERS)
 
 
+@router.get("/sw.js", include_in_schema=False)
+async def service_worker():
+    return FileResponse(
+        ASSETS / "sw.js", headers={**HEADERS, "Cache-Control": "public, max-age=300"}
+    )
+
+
 async def access(request: Request, active=Depends(get_container)):
     token = request.headers.get("authorization", "")
     if not token.startswith("Bearer ") or len(token) > 150:
@@ -59,10 +66,12 @@ async def access(request: Request, active=Depends(get_container)):
     coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
     try:
         async with coordinator._unit_of_work() as uow:
-            scope = await grant_scope(uow.repository, token[7:])
+            scope = (await itinerary_scope(uow.repository, token[7:]))["scope"]
     except TenantScopeError as exc:
         raise HTTPException(
-            401, "This link expired. Request a new one in WhatsApp.", headers=HEADERS
+            401,
+            "This link expired or was revoked. Ask VAYCA for a fresh itinerary link.",
+            headers=HEADERS,
         ) from exc
     return coordinator, scope, token[7:]
 
@@ -71,12 +80,19 @@ async def access(request: Request, active=Depends(get_container)):
 async def get_agenda(auth=Depends(access)):
     coordinator, scope, token = auth
     async with coordinator._unit_of_work() as uow:
-        await grant_scope(uow.repository, token)
+        scope = (await itinerary_scope(uow.repository, token))["scope"]
         result = await agenda(uow.repository, *scope)
         # The configured Places key is intentionally browser-visible for Maps Embed.
         result["maps_embed_key"] = getattr(coordinator, "google_maps_embed_api_key", None)
-        conversation = await uow.repository.session.get(Conversation, UUID(token.split(".")[0]))
-        recent = conversation.metadata_json.get("recommendation_options")
+        conversation = None
+        if "." in token:
+            try:
+                conversation = await uow.repository.session.get(
+                    Conversation, UUID(token.split(".")[0])
+                )
+            except ValueError:
+                conversation = None
+        recent = conversation.metadata_json.get("recommendation_options") if conversation else None
         result["recommendations"] = (
             recent
             if recent
@@ -85,9 +101,13 @@ async def get_agenda(auth=Depends(access)):
             else None
         )
         if result["recommendations"] is None:
-            result["recommendations"] = conversation.metadata_json.get("itinerary_drafts", {}).get(
-                str(scope[2])
+            result["recommendations"] = (
+                conversation.metadata_json.get("itinerary_drafts", {}).get(str(scope[2]))
+                if conversation
+                else None
             )
+        result["last_synced_at"] = datetime.now(UTC).isoformat()
+        result["sync_age_seconds"] = 0
         suggestions = result["recommendations"]
         if suggestions and suggestions.get("itinerary"):
             suggestions = {
@@ -120,7 +140,7 @@ async def add_item(data: PlanCreate, auth=Depends(access)):
 async def recommendations(data: RecommendationRequest, auth=Depends(access)):
     coordinator, _, token = auth
     async with coordinator._unit_of_work() as uow:
-        await grant_scope(uow.repository, token)
+        await itinerary_scope(uow.repository, token)
     raise HTTPException(
         409,
         "Let's plan in WhatsApp. Send ‘Plan my trip’ there to choose what you enjoy, "
@@ -139,8 +159,10 @@ class DraftSubstitution(BaseModel):
 async def substitute(data: DraftSubstitution, auth=Depends(access)):
     coordinator, scope, token = auth
     try:
+        if "." not in token:
+            raise ValueError("Draft substitutions are available from the owner's WhatsApp plan.")
         async with coordinator._unit_of_work() as uow:
-            await grant_scope(uow.repository, token)
+            await itinerary_scope(uow.repository, token, required="edit")
             conversation = await uow.repository.session.scalar(
                 select(Conversation)
                 .where(Conversation.id == UUID(token.split(".")[0]))
@@ -250,7 +272,7 @@ async def write_plan(data, auth, item_id=None):
     try:
         async with coordinator._unit_of_work() as uow:
             # Revalidate within the write transaction; ownership is never taken from the body.
-            await grant_scope(uow.repository, token)
+            await itinerary_scope(uow.repository, token, required="edit")
             item = await save_plan(
                 uow.repository,
                 *scope,

@@ -27,8 +27,9 @@ class WhatsAppLinkRequest(APIRequestModel):
 
 
 class ShareCreateRequest(APIRequestModel):
+    mode: Literal["view", "edit"] = "view"
     permissions: dict[str, bool] = Field(default_factory=dict)
-    expires_in_seconds: int = Field(default=7 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
+    expires_in_seconds: int = Field(default=30 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
     max_claims: int = Field(default=1, ge=1, le=100)
     intended_person_id: UUID | None = None
     recipient_binding: str | None = Field(default=None, max_length=128)
@@ -38,6 +39,11 @@ class ShareCreateRequest(APIRequestModel):
 
 class ShareClaimRequest(APIRequestModel):
     recipient_binding: str | None = Field(default=None, max_length=128)
+
+
+class AccessSessionRequest(APIRequestModel):
+    mode: Literal["view", "edit"] = "view"
+    expires_in_seconds: int = Field(default=30 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
 
 
 class TripCopyRequest(APIRequestModel):
@@ -185,6 +191,7 @@ class AgentLabExportRequest(APIRequestModel):
 
 __all__ = [
     "ApprovalResponse",
+    "AccessSessionRequest",
     "AgentLabApprovalRequest",
     "AgentLabExportRequest",
     "AgentLabFeedbackRequest",

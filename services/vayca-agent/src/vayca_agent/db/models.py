@@ -1875,6 +1875,7 @@ class TripAccess(UUIDMixin, TenantMixin, Base):
 
     __tablename__ = "trip_access"
     __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_trip_access_tenant_id_id"),
         UniqueConstraint("tenant_id", "trip_id", "user_id", name="uq_trip_access_user"),
         ForeignKeyConstraint(
             ["tenant_id", "trip_id"],
@@ -1908,6 +1909,42 @@ class TripAccess(UUIDMixin, TenantMixin, Base):
     source_share_grant_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     permission_set: Mapped[dict[str, bool]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
     granted_by_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class TripAccessSession(UUIDMixin, TenantMixin, Base):
+    """Revocable browser capability backed by current TripAccess permissions."""
+
+    __tablename__ = "trip_access_sessions"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "token_hash", name="uq_trip_access_sessions_token_hash"),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="CASCADE",
+            name="fk_trip_access_sessions_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="CASCADE",
+            name="fk_trip_access_sessions_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "access_id"],
+            ["trip_access.tenant_id", "trip_access.id"],
+            ondelete="CASCADE",
+            name="fk_trip_access_sessions_access_tenant",
+        ),
+        Index("ix_trip_access_sessions_lookup", "tenant_id", "trip_id", "user_id", "revoked_at"),
+    )
+
+    trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    access_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
@@ -2204,6 +2241,7 @@ __all__ = [
     "TravelPolicy",
     "Trip",
     "TripAccess",
+    "TripAccessSession",
     "TripDependency",
     "TripItem",
     "TripItemTraveler",

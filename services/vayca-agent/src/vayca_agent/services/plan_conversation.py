@@ -653,6 +653,222 @@ def agenda_text(view):
     return "\n".join(lines)[:3300]
 
 
+def _share_request(text):
+    match = re.match(
+        r"^\s*share\s+(?:my\s+)?(?:(?P<trip>.+?)\s+)?(?:itinerary|trip|plan)\s+with\s+(?P<contact>.+?)\s*[.!?]*$",
+        text,
+        re.I,
+    )
+    if not match:
+        return None
+    contact = match.group("contact").strip()
+    mode = "edit" if re.search(r"\b(?:edit|editing)\b", contact, re.I) else "view"
+    contact = re.sub(
+        r"\s+(?:for\s+)?(?:edit(?:ing)?|view[- ]only)(?:\s+access)?\s*$", "", contact, flags=re.I
+    )
+    return match.group("trip"), contact.strip(), mode
+
+
+def _shared_query(text):
+    lowered = text.casefold()
+    if "shared with me" in lowered or "trips shared" in lowered:
+        return "list", None
+    match = re.search(r"\btrip\s+(.+?)\s+shared\b", text, re.I)
+    return ("named", match.group(1).strip(" .!?")) if match else None
+
+
+async def _shared_reply(coordinator, repo, envelope, *, clicked=""):
+    from .social import ShareUnavailable, claim_invitation, recipient_shares
+
+    shares = await recipient_shares(repo, envelope.tenant_id, envelope.user_id)
+    invitation_id = None
+    if clicked.startswith("vayca:share:"):
+        parts = clicked.split(":")
+        if len(parts) == 3:
+            try:
+                invitation_id = UUID(parts[2])
+            except ValueError:
+                invitation_id = None
+    elif (
+        re.search(r"\b(?:accept|claim|take)\b", envelope.text, re.I) and len(shares["pending"]) == 1
+    ):
+        invitation_id = shares["pending"][0]["invitation_id"]
+    if invitation_id is not None:
+        try:
+            result = await claim_invitation(
+                repo, envelope.tenant_id, envelope.user_id, invitation_id
+            )
+        except ShareUnavailable:
+            return await queue_reply(
+                coordinator, repo, envelope, "That invitation expired or was revoked."
+            )
+        trip_id = result["trip_id"]
+        session = None
+        if coordinator.itinerary_base_url:
+            from .social import create_access_session
+
+            session = await create_access_session(
+                repo,
+                envelope.tenant_id,
+                envelope.user_id,
+                trip_id,
+                mode="edit" if result["permission_set"].get("edit") else "view",
+            )
+        trip = await agenda(repo, envelope.tenant_id, envelope.user_id, trip_id)
+        text = "Claimed. This is a live view of the owner's itinerary."
+        if session:
+            text += (
+                f"\n{coordinator.itinerary_base_url.rstrip('/')}/itinerary?trip={trip_id}"
+                f"#{session['token']}\n"
+                "Browser access · "
+                + ("shared editing" if result["permission_set"].get("edit") else "view only")
+            )
+        if trip:
+            text += "\n\n" + agenda_text(
+                {
+                    "trip": trip["trip"],
+                    "items": trip["items"],
+                    "warnings": trip.get("warnings", []),
+                }
+            )
+        return await queue_reply(coordinator, repo, envelope, text)
+    query = _shared_query(envelope.text)
+    if query and query[0] == "named":
+        needle = query[1].casefold()
+        matches = [
+            item
+            for item in shares["shared"]
+            if needle in (item.get("owner_label") or "").casefold()
+            or needle in (item.get("name") or "").casefold()
+        ]
+        if len(matches) == 1:
+            trip = await coordinator.get_trip(
+                envelope.tenant_id, envelope.user_id, matches[0]["trip_id"]
+            )
+            if trip:
+                return await queue_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    f"{matches[0]['owner_label']} shared this live itinerary with you.\n\n"
+                    + agenda_text(
+                        {
+                            "trip": trip["trip"],
+                            "items": trip["items"],
+                            "warnings": trip.get("warnings", []),
+                        }
+                    ),
+                )
+        if len(matches) > 1:
+            shares = {"pending": [], "shared": matches}
+    if not shares["pending"] and not shares["shared"]:
+        return await queue_reply(coordinator, repo, envelope, "No trips have been shared with you.")
+    lines = ["Trips shared with you:"]
+    choices = []
+    for pending in shares["pending"]:
+        lines.append(
+            f"• {pending['trip_name']} · shared by {pending['owner_label']} · "
+            f"{pending['permission_set'].get('edit') and 'edit access' or 'view only'}"
+        )
+        choices.append({"id": f"vayca:share:{pending['invitation_id']}:claim", "title": "Accept"})
+    for shared in shares["shared"]:
+        lines.append(
+            f"• {shared['name']} · shared by {shared['owner_label']} · "
+            f"{shared['access_mode']} access"
+        )
+    return await queue_reply(coordinator, repo, envelope, "\n".join(lines), choices=choices or None)
+
+
+async def _owner_share_reply(coordinator, repo, envelope, request):
+    from .social import create_share, resolve_verified_contact
+
+    trip_hint, contact_name, mode = request
+    matches = []
+    if trip_hint:
+        matches = await repo.find_trips_by_clues(
+            envelope.tenant_id, envelope.user_id, trip_query_clues(trip_hint)
+        )
+    if not matches:
+        conversation = await repo.find_conversation_by_thread(
+            envelope.tenant_id,
+            owner_user_id=envelope.user_id,
+            provider=envelope.provider,
+            channel=envelope.channel,
+            external_thread_id=envelope.external_thread_id,
+        )
+        active_id = (
+            (conversation.metadata_json or {}).get("active_trip_id") if conversation else None
+        )
+        if active_id:
+            try:
+                active = await repo.get_trip(envelope.tenant_id, UUID(str(active_id)))
+                if active and active.owner_user_id == envelope.user_id:
+                    matches = [active]
+            except ValueError:
+                pass
+    if len(matches) != 1:
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            "Tell me which one to share by naming one trip; I won't guess between "
+            "multiple itineraries."
+            if len(matches) > 1
+            else "I couldn't find that itinerary. Open or name the trip first.",
+        )
+    contact = await resolve_verified_contact(
+        repo,
+        envelope.tenant_id,
+        envelope.user_id,
+        contact_name,
+        provider=envelope.provider,
+        channel=envelope.channel,
+    )
+    if contact["status"] != "resolved":
+        message = {
+            "ambiguous": (
+                "I found more than one verified contact with that name. Tell me which "
+                "channel contact you mean."
+            ),
+            "unlinked": (
+                "That contact is not linked to a verified VAYCA channel identity yet. "
+                "Ask them to message VAYCA first."
+            ),
+            "not_found": (
+                "I couldn't find a verified channel contact with that name. Sharing "
+                "won't create a friendship automatically."
+            ),
+        }[contact["status"]]
+        return await queue_reply(coordinator, repo, envelope, message)
+    result = await create_share(
+        repo,
+        envelope.tenant_id,
+        envelope.user_id,
+        matches[0].id,
+        permissions={"view": True, "edit": mode == "edit"},
+        expires_in=timedelta(days=30),
+        intended_person_id=contact["person"].id,
+        recipient_binding=contact["identity"].external_identity,
+        channel=str(
+            envelope.channel.value if hasattr(envelope.channel, "value") else envelope.channel
+        ),
+    )
+    link = (
+        f"\n{coordinator.itinerary_base_url.rstrip('/')}/v1/shares/{result['token']}"
+        if coordinator.itinerary_base_url
+        else ""
+    )
+    return await queue_reply(
+        coordinator,
+        repo,
+        envelope,
+        f"Invitation ready for {contact['person'].display_name}: {mode} access, "
+        "claimable for 30 days."
+        f"{link}\nThey can ask VAYCA “show me trips shared with me” to claim it."
+        " Access remains until you revoke it.",
+    )
+
+
 async def plan_reply(coordinator, envelope, *, resolved_intent=None):
     from .runtime import _query_intent
 
@@ -693,6 +909,11 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             )
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
+        share_request = _share_request(envelope.text)
+        if share_request:
+            return await _owner_share_reply(coordinator, repo, envelope, share_request)
+        if clicked.startswith("vayca:share:") or _shared_query(envelope.text):
+            return await _shared_reply(coordinator, repo, envelope, clicked=clicked)
         planning = metadata.get("itinerary_question")
         clues = trip_query_clues(envelope.text)
         named_trip = None

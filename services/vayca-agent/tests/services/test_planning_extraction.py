@@ -141,6 +141,9 @@ def test_deterministic_extraction_does_not_apply_a_button_answer_to_other_questi
 def test_newer_explicit_style_can_replace_an_older_answer():
     from vayca_agent.services.planning_extraction import _deterministic
 
-    assert _deterministic("I prefer spread out stops", "Paris", {"walking_style": "clustered"})[
-        "walking_style"
-    ] == "spread"
+    assert (
+        _deterministic("I prefer spread out stops", "Paris", {"walking_style": "clustered"})[
+            "walking_style"
+        ]
+        == "spread"
+    )

@@ -29,7 +29,9 @@ from vayca_agent.api.dependencies import (
     RequestScope,
     get_container,
 )
+from vayca_agent.api.principal import PrincipalAssertionError, verify_principal_assertion
 from vayca_agent.api.schemas import (
+    AccessSessionRequest,
     AgentLabApprovalRequest,
     AgentLabExportRequest,
     AgentLabFeedbackRequest,
@@ -203,6 +205,31 @@ def _header(request: Request, *names: str) -> str | None:
 
 
 def _scope(request: Request, settings: Any, *, require_user: bool = True) -> RequestScope:
+    if _settings_env(settings) not in {"development", "test"}:
+        assertion_secret = _secret_value(getattr(settings, "internal_principal_secret", None))
+        if not assertion_secret or not assertion_secret.strip():
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="private principal authentication is not configured",
+            )
+        assertion = _header(request, "x-vayca-principal")
+        if not assertion:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="authenticated principal assertion is required",
+            )
+        try:
+            principal = verify_principal_assertion(assertion, secret=assertion_secret)
+        except PrincipalAssertionError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="invalid authenticated principal assertion",
+            ) from exc
+        return RequestScope(
+            tenant_id=principal.tenant_id,
+            user_id=principal.user_id,
+            request_id=_request_id(request),
+        )
     tenant_value = _header(
         request,
         "x-tenant-id",
@@ -1072,7 +1099,10 @@ def create_app(
                     scope.tenant_id,
                     scope.user_id,
                     trip_id,
-                    permissions=body.permissions,
+                    permissions={
+                        **body.permissions,
+                        "edit": body.mode == "edit" or body.permissions.get("edit", False),
+                    },
                     expires_in=timedelta(seconds=body.expires_in_seconds),
                     max_claims=body.max_claims,
                     intended_person_id=body.intended_person_id,
@@ -1085,6 +1115,48 @@ def create_app(
         token = result.pop("token")
         result.pop("grant_id", None)
         result["share_url"] = str(request.base_url).rstrip("/") + f"/v1/shares/{token}"
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/me/shared-trips", tags=["sharing"])
+    async def get_shared_trips(
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import list_shared_trips
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        async with coordinator._unit_of_work() as uow:
+            result = await list_shared_trips(uow.repository, scope.tenant_id, scope.user_id)
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/trips/{trip_id}/access-sessions", tags=["sharing"])
+    async def create_trip_access_session(
+        trip_id: UUID,
+        body: AccessSessionRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> Any:
+        from vayca_agent.services.social import create_access_session
+
+        scope = await _authorize(request, active)
+        coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+        try:
+            async with coordinator._unit_of_work() as uow:
+                result = await create_access_session(
+                    uow.repository,
+                    scope.tenant_id,
+                    scope.user_id,
+                    trip_id,
+                    mode=body.mode,
+                    expires_in=timedelta(seconds=body.expires_in_seconds),
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        token = result.pop("token")
+        result["access_url"] = (
+            str(request.base_url).rstrip("/") + f"/itinerary?trip={trip_id}#{token}"
+        )
         return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
 
     @app.get("/v1/shares/{token}", tags=["sharing"])

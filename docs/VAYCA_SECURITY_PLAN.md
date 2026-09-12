@@ -2,6 +2,8 @@
 
 2026-09-06 · Source baseline `cf449d0c1d17f1d7628033faf7eb82f596aa745d`. Read-only application review; no exploit against live users, credential rotation, migrations, deployment or permission changes performed. Product priority is distinct from vulnerability severity. Findings below are source-validated, not claims of observed compromise.
 
+2026-09-12 plan update · VAYCA v1 is a consumer travel product for ordinary individual users and personal trips. It is not enterprise or corporate travel software at launch. The launch posture is global access with US processing and storage; no EU, India, or other local-residency promise is made. Enterprise support and healthcare/PHI handling are future, separately gated scopes.
+
 ## Release decision
 
 Do not expose generic Python `/v1` endpoints directly to the internet, invite unrelated travelers to an unverified bootstrap account, or publish real camera-roll trips through the current raw-object projection. The narrow local phone-test proxy is a meaningful containment control; the checked-in GKE LoadBalancer does not establish the same boundary.
@@ -11,6 +13,26 @@ Do not expose generic Python `/v1` endpoints directly to the internet, invite un
 Protect private travel dates/locations, identities, phone/email addresses, booking codes, messages/photos, preferences, checkpoint state, external-send authority and provider spend. Ordinary users control text/media and may own another legitimate account; they do not control Meta signing keys or cloud IAM. External documents, sites, model output and tool responses are untrusted evidence, not instructions or authority.
 
 Four separate entry boundaries need independent proof: Fastify bearer sessions; Python private service callers; HMAC-authenticated WhatsApp plus sender-to-user mapping; expiring itinerary editor capabilities. SQL tenant predicates cannot repair an unauthenticated identity. A document name is not permission to read its storage object. A phone sender is not proof of ownership of a pre-existing account.
+
+## Product and compliance scope
+
+VAYCA v1 protects consumer travel data: photos, EXIF/GPS metadata, dates, itineraries, messages, contact details, preferences, booking references and private-share capabilities. Consumer scope does not reduce the security requirement; it changes the customer and control model. Do not add enterprise administration, SSO/SCIM, organizational retention overrides or enterprise security claims to the v1 product surface.
+
+Global access means that the default data plane, backups, logs, support access and model/provider processing are US-based and disclosed as such. A future `data_region` boundary may support regional planes, but VAYCA must reject a residency-dependent customer or contract until the complete regional stack is independently verified.
+
+Build toward SOC 2 Type II readiness as an operational trust program, but do not call VAYCA SOC 2 certified or compliant before an independent report. Scope and claim language must be reviewed with the auditor. Use GDPR/UK GDPR, CCPA/CPRA, India DPDP and other applicable privacy requirements as the legal control matrix for global availability; these are obligations, not blanket certifications.
+
+HIPAA, PHI, payment-card data and healthcare workflows are out of scope for v1. Do not market HIPAA compliance. A future healthcare release requires a separate product/data boundary, eligible vendors, business-associate agreements, risk analysis, access auditing and breach procedures. Enterprise travel is likewise a future expansion that requires both product security and enterprise controls before acceptance or marketing.
+
+The engineering reference model is [Meta's Muse approach](https://research.meta.ai/blog/security-and-safety-for-ai-agents-our-approach-with-muse): untrusted model, deterministic policy authority, isolated credentials, bounded egress, provenance and human approval. VAYCA v1 has no shell, browser, booking, payment or autonomous irreversible side-effect capability, so a VM/eBPF sandbox is a future trigger—not a day-one dependency.
+
+## AI data-improvement policy
+
+Production consumer content is used for service delivery only by default. Content-free aggregate telemetry, structured quality outcomes, safety evaluations and explicit user feedback may support product improvement. Raw photos, messages, precise locations and identifiable itineraries are not used for model training or general product improvement by default.
+
+Content improvement requires a separate, revocable user opt-in recorded with purpose, consent version and timestamp. A consented example must pass redaction/pseudonymization and human review before leaving the private quarantine path. Withdrawal removes pending examples and prevents future eligibility. If enterprise support is added later, both the customer tenant policy and the individual opt-in must allow the use.
+
+Model/provider contracts and settings must disable unrelated provider training and retention for production content. `training_eligible` remains false unless the consent and redaction gates both pass. This is the production-learning path: improve from aggregate failures and deliberately curated examples, not silent reuse of private consumer travel data.
 
 ## Source-validated findings
 
@@ -106,7 +128,7 @@ Four separate entry boundaries need independent proof: Fastify bearer sessions; 
 | Transport/browser       | HTTPS deployment, no direct private origin, CSP, safe text/URLs, minimal CORS                                                   | Actual deployed headers/routes tested; no untrusted HTML injection; bearer grants never in logs/referrers                              |
 | Incident response       | Kill switch for sends/extraction; credential revoke; scope audit; user notification process                                     | Tabletop compromised token and accidental share; document containment and recovery owner                                               |
 
-No confirmed secret value was exposed by this audit. Tracked environment files are examples. Narrow current-source secret-pattern search found no matching filenames, but gitleaks is not installed locally and history-wide secret scanning was not completed. Do not infer that historical credentials are absent; run a redacted history scan before release and rotate confirmed exposures without placing values in tickets. The CI gitleaks step currently has `continue-on-error: true` (`.github/workflows/ci.yml`).
+No confirmed secret value was exposed by this audit. Tracked environment files are examples. Narrow current-source secret-pattern search found no matching filenames, but gitleaks is not installed locally and history-wide secret scanning was not completed. Do not infer that historical credentials are absent; run a redacted history scan before release and rotate confirmed exposures without placing values in tickets. CI includes a gitleaks action; verify its failure semantics and run a history-wide scan before release.
 
 No confirmed SQL injection/XSS/CSRF exploit was established. Queries reviewed use bound values; editor uses bearer capabilities and textContent, reducing cookie-CSRF/HTML risks. This is not exhaustive proof for every route/dependency. Live IAM, DB roles/TLS/RLS, backups, cloud ingress, account approvals and production traffic were not inspected.
 

@@ -7,8 +7,8 @@ thread ID when doing so.  The production implementation is loaded lazily from
 ``vayca_agent.services.runtime`` by :mod:`vayca_agent.main`.
 
 In development and tests, requests without identity headers use the two
-documented fixture UUIDs below.  Production callers must send both
-``X-Tenant-ID`` and ``X-User-ID`` (or their authenticated aliases).
+documented fixture UUIDs below. Production callers must send a short-lived
+``X-Vayca-Principal`` assertion issued by the trusted gateway.
 """
 
 from __future__ import annotations
@@ -118,7 +118,7 @@ class ApplicationCoordinator(Protocol):
 
 @dataclass(frozen=True, slots=True)
 class RequestScope:
-    """Trusted request identity extracted from headers, never request bodies."""
+    """Trusted request identity extracted from a verified assertion or test fixture."""
 
     tenant_id: UUID
     user_id: UUID

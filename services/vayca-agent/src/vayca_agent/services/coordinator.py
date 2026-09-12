@@ -1819,28 +1819,15 @@ class ApplicationCoordinator:
     ) -> dict[str, object] | None:
         """Return a tenant- and membership-scoped trip projection."""
 
-        request = GraphRequest(
-            request_id=f"trip:{trip_id}",
-            tenant_id=str(tenant_id),
-            user_id=str(user_id),
-            trip_id=str(trip_id),
-        )
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
             trip = await repo.get_trip(tenant_id, trip_id)
             if trip is None:
                 return None
-            shared_view = False
-            if trip.owner_user_id != user_id:
-                members = await repo.list_trip_members(tenant_id, trip_id)
-                shared_view = not any(member.user_id == user_id for member in members)
-            try:
-                await self._assert_user_access(repo, request, trip)
-            except TenantScopeError:
-                from .social import can_view_trip
+            shared_view = trip.owner_user_id != user_id
+            from .social import trip_access
 
-                if not await can_view_trip(repo, tenant_id, user_id, trip_id):
-                    raise
+            access = await trip_access(repo, tenant_id, user_id, trip_id)
             items = await repo.list_trip_items(tenant_id, trip_id)
             dependencies = await repo.list_trip_dependencies(tenant_id, trip_id)
             travelers = await repo.list_trip_travelers(tenant_id, trip_id)
@@ -1877,6 +1864,12 @@ class ApplicationCoordinator:
                 )
                 executions = list(execution_result.scalars())
             trip_projection = _trip_projection(trip)
+            owner = await repo.get_user(tenant_id, trip.owner_user_id)
+            trip_projection["access_mode"] = access["mode"]
+            trip_projection["owner_label"] = owner.display_name if shared_view and owner else None
+            trip_projection["revision"] = max(
+                (item.updated_at for item in items), default=trip.updated_at
+            ).isoformat()
             items_projection = [_item_projection(item) for item in items]
             travelers_projection = [_traveler_projection(item) for item in travelers]
             if shared_view:
@@ -2459,6 +2452,9 @@ class ApplicationCoordinator:
     async def get_query_trip(self, envelope: Any) -> dict[str, object] | str | None:
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
+            from .social import list_shared_trips, trip_access
+
+            shared_rows = await list_shared_trips(repo, envelope.tenant_id, envelope.user_id)
             if re.search(
                 r"\b(?:my trips|what trips|list trips|show trips|do you remember)\b",
                 envelope.text,
@@ -2502,8 +2498,9 @@ class ApplicationCoordinator:
                 if selection["conversation_id"] != str(conversation.id):
                     raise TenantScopeError("trip selection belongs to another conversation")
                 chosen = await repo.get_trip(envelope.tenant_id, UUID(selection["trip_id"]))
-                if chosen is None or chosen.owner_user_id != envelope.user_id:
+                if chosen is None:
                     raise TenantScopeError("selected trip is no longer owned by sender")
+                await trip_access(repo, envelope.tenant_id, envelope.user_id, chosen.id)
             elif number is not None:
                 trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
                 if not 1 <= number <= len(trips):
@@ -2516,10 +2513,32 @@ class ApplicationCoordinator:
                     matches = await repo.find_trips_by_clues(
                         envelope.tenant_id, envelope.user_id, clues
                     )
+                    if not matches:
+                        matches = [
+                            trip
+                            for shared in shared_rows
+                            if (trip := await repo.get_trip(envelope.tenant_id, shared["trip_id"]))
+                            and any(
+                                str(value).casefold()
+                                in f"{trip.name} {trip.destination or ''}".casefold()
+                                for _, values in clues
+                                for value in values
+                            )
+                        ]
                     if len(matches) != 1:
                         trips = await repo.list_trips(
                             envelope.tenant_id, owner_user_id=envelope.user_id
                         )
+                        if not trips:
+                            trips = [
+                                trip
+                                for shared in shared_rows
+                                if (
+                                    trip := await repo.get_trip(
+                                        envelope.tenant_id, shared["trip_id"]
+                                    )
+                                )
+                            ]
                         if not trips:
                             return None
                         return (
@@ -2540,10 +2559,13 @@ class ApplicationCoordinator:
                             )
                         except (TypeError, ValueError):
                             candidate_trip = None
-                        if (
-                            candidate_trip is None
-                            or candidate_trip.owner_user_id != envelope.user_id
-                        ):
+                        if candidate_trip is None:
+                            continue
+                        try:
+                            await trip_access(
+                                repo, envelope.tenant_id, envelope.user_id, candidate_trip.id
+                            )
+                        except TenantScopeError:
                             continue
                         chosen = candidate_trip
                         if candidate.id != conversation.id:
@@ -2554,11 +2576,27 @@ class ApplicationCoordinator:
                         envelope.tenant_id, owner_user_id=envelope.user_id, limit=2
                     )
                     if not trips:
+                        trips = [
+                            trip
+                            for shared in shared_rows[:2]
+                            if (trip := await repo.get_trip(envelope.tenant_id, shared["trip_id"]))
+                        ]
+                    if not trips:
                         return None
                     if len(trips) > 1:
                         trips = await repo.list_trips(
                             envelope.tenant_id, owner_user_id=envelope.user_id
                         )
+                        if not trips:
+                            trips = [
+                                trip
+                                for shared in shared_rows
+                                if (
+                                    trip := await repo.get_trip(
+                                        envelope.tenant_id, shared["trip_id"]
+                                    )
+                                )
+                            ]
                         return (
                             "Which trip do you mean?\n"
                             + trip_list(trips)
@@ -2744,11 +2782,9 @@ class ApplicationCoordinator:
             return
         if await repo.get_user(_uuid(request.tenant_id, "tenant_id"), user_id) is None:
             raise TenantScopeError(f"user {user_id} is not in tenant scope")
-        if trip.owner_user_id == user_id:
-            return
-        members = await repo.list_trip_members(_uuid(request.tenant_id, "tenant_id"), trip.id)
-        if not any(member.user_id == user_id for member in members):
-            raise TenantScopeError(f"user {user_id} is not a member of trip {trip.id}")
+        from .social import trip_access
+
+        await trip_access(repo, _uuid(request.tenant_id, "tenant_id"), user_id, trip.id)
 
     async def _apply_simulated_update(
         self, repo: Repository, action: Any, execution_id: UUID

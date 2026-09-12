@@ -519,7 +519,11 @@ def sft_example(run: Mapping[str, Any]) -> dict[str, Any] | None:
     """Build a provider-neutral SFT row only after explicit redaction/consent."""
 
     provenance = run.get("provenance", {})
-    if not provenance.get("training_eligible") or provenance.get("redaction_status") != "redacted":
+    if (
+        not provenance.get("training_eligible")
+        or provenance.get("redaction_status") != "redacted"
+        or not provenance.get("consent_version")
+    ):
         return None
     for step in run.get("steps", []):
         step_provenance = step.get("provenance", {}) if isinstance(step, Mapping) else {}
