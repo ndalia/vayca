@@ -11,7 +11,7 @@ from typing import Any
 from uuid import UUID, uuid4, uuid5
 
 from langgraph.types import Command
-from sqlalchemy import select
+from sqlalchemy import func, select, text
 
 from vayca_agent.db.models import (
     AgentRun,
@@ -29,12 +29,18 @@ from vayca_agent.db.models import (
 from vayca_agent.db.repositories import NotFoundError, TenantScopeError
 from vayca_agent.domain.enums import ApprovalStatus, Channel
 from vayca_agent.domain.messages import IncomingEnvelope
+from vayca_agent.services.cloud_run_jobs import WorkerTriggerError
 
 LAB_TENANT_ID = UUID("00000000-0000-0000-0000-00000000a001")
 LAB_NAMESPACE = UUID("00000000-0000-0000-0000-00000000a002")
 LAB_PROVIDER = "private-api"
 LAB_THREAD_PREFIX = "agent-lab:"
 LAB_MODES = frozenset({"mock", "live"})
+DEFAULT_DAILY_MODEL_BUDGET_USD = Decimal("1.00")
+
+
+class AgentLabBudgetExceeded(ValueError):
+    """The lab's recorded live-model estimate has reached its daily limit."""
 
 
 def _json_safe(value: Any) -> Any:
@@ -56,9 +62,24 @@ def _value(value: Any) -> Any:
 class AgentLab:
     """Operator-facing facade over existing durable VAYCA records."""
 
-    def __init__(self, runtime: Any) -> None:
+    def __init__(
+        self,
+        runtime: Any,
+        *,
+        worker_launcher: Any | None = None,
+        daily_model_budget_usd: Decimal | str | float | None = None,
+    ) -> None:
         self.runtime = runtime
         self.coordinator = getattr(runtime, "coordinator", runtime)
+        self.worker_launcher = worker_launcher
+        configured_budget = daily_model_budget_usd
+        if configured_budget is None:
+            configured_budget = getattr(
+                getattr(runtime, "settings", None),
+                "agent_lab_daily_model_budget_usd",
+                DEFAULT_DAILY_MODEL_BUDGET_USD,
+            )
+        self.daily_model_budget_usd = Decimal(str(configured_budget))
 
     def _uow(self):
         factory = getattr(self.coordinator, "_unit_of_work", None)
@@ -69,6 +90,61 @@ class AgentLab:
     def live_available(self) -> bool:
         router = getattr(self.coordinator, "model_router", None)
         return bool(router is not None and getattr(router, "providers", None))
+
+    async def daily_model_budget(self) -> dict[str, str | bool]:
+        """Return today's lab-only estimate from the existing model-call ledger."""
+
+        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        async with self._uow() as uow:
+            await self._lock_budget(uow)
+            used = await uow.session.scalar(
+                select(func.coalesce(func.sum(ModelCall.estimated_cost), 0)).where(
+                    ModelCall.tenant_id == LAB_TENANT_ID,
+                    ModelCall.requested_at >= day_start,
+                )
+            )
+        used_usd = Decimal(str(used or 0))
+        remaining = max(self.daily_model_budget_usd - used_usd, Decimal("0"))
+        return {
+            "limit_usd": str(self.daily_model_budget_usd),
+            "used_usd": str(used_usd),
+            "remaining_usd": str(remaining),
+            "blocked": used_usd >= self.daily_model_budget_usd,
+        }
+
+    @staticmethod
+    async def _lock_budget(uow) -> None:
+        """Serialize the small admission check on PostgreSQL."""
+
+        bind = uow.session.get_bind()
+        if getattr(getattr(bind, "dialect", None), "name", None) == "postgresql":
+            # ponytail: one lab-wide lock is enough for one operator; shard by tenant if usage
+            # grows.
+            await uow.session.execute(
+                text("SELECT pg_advisory_xact_lock(hashtext('vayca-agent-lab-daily-budget'))")
+            )
+
+    async def _enforce_live_budget(self) -> None:
+        snapshot = await self.daily_model_budget()
+        if bool(snapshot["blocked"]):
+            raise AgentLabBudgetExceeded(
+                "the Agent Lab live-model budget is exhausted for today "
+                f"({snapshot['limit_usd']} USD)"
+            )
+
+    async def _trigger_worker(self) -> dict[str, str]:
+        if self.worker_launcher is None:
+            return {"status": "not_configured"}
+        try:
+            result = await self.worker_launcher()
+        except WorkerTriggerError:
+            return {"status": "failed", "error_code": "WORKER_TRIGGER_FAILED"}
+        return {str(key): str(value) for key, value in result.items()}
+
+    async def trigger_worker(self, session_id: UUID, work_id: UUID) -> dict[str, Any]:
+        await self.job(session_id, work_id)
+        result = await self._trigger_worker()
+        return {**result, "session_id": str(session_id), "work_id": str(work_id)}
 
     @staticmethod
     def _user_id(session_id: UUID) -> UUID:
@@ -167,6 +243,8 @@ class AgentLab:
         _conversation, user_id, mode = await self._session(session_id)
         if mode == "live" and not self.live_available():
             raise ValueError("live mode is unavailable until a model router is configured")
+        if mode == "live":
+            await self._enforce_live_budget()
         request_id = uuid4()
         thread_id = self._thread_id(session_id)
         envelope = IncomingEnvelope(
@@ -189,10 +267,12 @@ class AgentLab:
             },
         )
         result = await self.runtime.process_message(envelope, thread_id)
+        worker_trigger = await self._trigger_worker()
         return {
             **_json_safe(result),
             "status_url": f"/v1/admin/lab/jobs/{result['work_id']}?session_id={session_id}",
             "session_id": str(session_id),
+            "worker_trigger": worker_trigger,
         }
 
     async def job(self, session_id: UUID, work_id: UUID) -> dict[str, Any]:
@@ -232,6 +312,7 @@ class AgentLab:
         work_id = result.get("work_id") if isinstance(result, Mapping) else None
         if work_id:
             result["status_url"] = f"/v1/admin/lab/jobs/{work_id}?session_id={session_id}"
+            result["worker_trigger"] = await self._trigger_worker()
         result["session_id"] = str(session_id)
         return result
 
@@ -467,6 +548,7 @@ class AgentLab:
             "session_id": str(session_id),
             "mode": mode,
             "live_available": self.live_available(),
+            "daily_model_budget": await self.daily_model_budget(),
             "synthetic": True,
             "transcript": transcript,
             "jobs": [

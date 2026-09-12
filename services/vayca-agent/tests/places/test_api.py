@@ -194,3 +194,10 @@ def test_public_channel_only_allows_grant_scoped_places_bridge_paths():
     assert allowed("POST", "/itinerary/api/places/replan")
     assert allowed("GET", plan_path)
     assert not allowed("GET", "/itinerary/api/places/plans/not-a-uuid")
+
+
+def test_public_channel_only_allows_agent_lab_worker_retry_path():
+    from vayca_agent.api.public_routes import allowed
+
+    assert allowed("POST", f"/v1/admin/lab/jobs/{uuid4()}/trigger")
+    assert not allowed("POST", "/v1/admin/lab/jobs/not-a-uuid/trigger")

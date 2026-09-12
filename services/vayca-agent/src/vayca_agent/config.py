@@ -1,5 +1,6 @@
 """Environment-backed service settings."""
 
+from decimal import Decimal
 from functools import lru_cache
 from typing import Any, Literal
 from uuid import UUID
@@ -52,6 +53,34 @@ class Settings(BaseSettings):
     agent_lab_enabled: bool = Field(
         default=False,
         validation_alias=AliasChoices("AGENT_LAB_ENABLED", "VAYCA_AGENT_LAB_ENABLED"),
+    )
+    agent_lab_only: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("AGENT_LAB_ONLY", "VAYCA_AGENT_LAB_ONLY"),
+    )
+    agent_lab_daily_model_budget_usd: Decimal = Field(
+        default=Decimal("1.00"),
+        ge=0,
+        le=1000,
+        validation_alias=AliasChoices(
+            "AGENT_LAB_DAILY_MODEL_BUDGET_USD", "VAYCA_AGENT_LAB_DAILY_MODEL_BUDGET_USD"
+        ),
+    )
+    agent_lab_worker_project_id: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "AGENT_LAB_WORKER_PROJECT_ID", "VAYCA_AGENT_LAB_WORKER_PROJECT_ID"
+        ),
+    )
+    agent_lab_worker_region: str = Field(
+        default="us-west1",
+        validation_alias=AliasChoices("AGENT_LAB_WORKER_REGION", "VAYCA_AGENT_LAB_WORKER_REGION"),
+    )
+    agent_lab_worker_job_name: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices(
+            "AGENT_LAB_WORKER_JOB_NAME", "VAYCA_AGENT_LAB_WORKER_JOB_NAME"
+        ),
     )
     loopmessage_webhook_token: SecretStr | None = Field(default=None)
     loopmessage_api_key: SecretStr | None = Field(default=None)
@@ -229,7 +258,11 @@ def get_settings() -> Settings:
 
 
 def validate_runtime_settings(
-    settings: Any, *, private_api: bool = False, providers: bool = False
+    settings: Any,
+    *,
+    private_api: bool = False,
+    providers: bool = False,
+    lab_only: bool = False,
 ) -> None:
     """Reject implicit development authority before a real process opens resources."""
     if getattr(settings, "app_env", "development") in {"development", "test"}:
@@ -248,11 +281,13 @@ def validate_runtime_settings(
         raise ValueError("DATABASE_URL must identify a PostgreSQL database")
     required = ["internal_api_key"] if private_api else []
     if private_api or providers:
+        lab_only = lab_only and private_api and bool(getattr(settings, "agent_lab_enabled", False))
         flight = getattr(settings, "flight_provider", "fake")
         weather = getattr(settings, "weather_provider", "fake")
-        if flight == "fake" or weather == "fake":
+        if not lab_only and (flight == "fake" or weather == "fake"):
             raise ValueError("Fake flight/weather providers are forbidden outside development/test")
-        required.append(f"{flight}_api_key")
+        if flight != "fake":
+            required.append(f"{flight}_api_key")
         if weather == "weatherapi":
             required.append("weatherapi_api_key")
     for name in required:

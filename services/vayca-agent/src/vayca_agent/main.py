@@ -436,7 +436,11 @@ def _runtime_factory() -> Callable[..., Any] | None:
 async def _default_container(settings: Any) -> AppContainer:
     from vayca_agent.config import validate_runtime_settings
 
-    validate_runtime_settings(settings, private_api=True)
+    validate_runtime_settings(
+        settings,
+        private_api=True,
+        lab_only=bool(getattr(settings, "agent_lab_only", False)),
+    )
     factory = _runtime_factory()
     if factory is None:
         return AppContainer(
@@ -675,6 +679,7 @@ def create_app(
     def _lab_service(request: Request, active: AppContainer):
         _require_agent_lab(request)
         from vayca_agent.services.agent_lab import AgentLab
+        from vayca_agent.services.cloud_run_jobs import CloudRunJobLauncher
 
         persistence = getattr(active.coordinator, "coordinator", active.coordinator)
         if not callable(getattr(persistence, "_unit_of_work", None)):
@@ -682,7 +687,13 @@ def create_app(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="agent lab requires a persistence-backed runtime",
             )
-        return AgentLab(active.coordinator)
+        return AgentLab(
+            active.coordinator,
+            worker_launcher=CloudRunJobLauncher.from_settings(active.settings),
+            daily_model_budget_usd=getattr(
+                active.settings, "agent_lab_daily_model_budget_usd", None
+            ),
+        )
 
     @app.get("/admin/lab", include_in_schema=False)
     async def agent_lab_home(request: Request) -> FileResponse:
@@ -748,10 +759,18 @@ def create_app(
         active: AppContainer = Depends(get_container),
     ) -> JSONResponse:
         lab = _lab_service(request, active)
+        from vayca_agent.services.agent_lab import AgentLabBudgetExceeded
+
         try:
             result = await lab.send_message(session_id, body.text)
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except AgentLabBudgetExceeded as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+                headers={"Retry-After": "3600"},
+            ) from exc
         except ValueError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         location = str(result.get("status_url") or "")
@@ -760,6 +779,20 @@ def create_app(
             status_code=status.HTTP_202_ACCEPTED,
             headers={"Location": location} if location else None,
         )
+
+    @app.post("/v1/admin/lab/jobs/{work_id}/trigger", include_in_schema=False)
+    async def agent_lab_trigger(
+        work_id: UUID,
+        request: Request,
+        session_id: UUID = Query(...),
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.trigger_worker(session_id, work_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab job not found") from exc
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_202_ACCEPTED)
 
     @app.get("/v1/admin/lab/jobs/{work_id}", include_in_schema=False)
     async def agent_lab_job(

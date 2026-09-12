@@ -112,6 +112,28 @@ def test_local_demo_defaults_still_work(tmp_path, environment):
     assert build_channel_registry(settings).get("console") is not None
 
 
+def test_lab_only_runtime_allows_fake_external_providers(tmp_path):
+    settings = configured(
+        tmp_path,
+        app_env="production",
+        agent_lab_enabled=True,
+        agent_lab_only=True,
+        flight_provider="fake",
+        weather_provider="fake",
+    )
+    validate_runtime_settings(settings, private_api=True, lab_only=True)
+
+
+def test_lab_budget_and_worker_settings_accept_environment_aliases(monkeypatch):
+    monkeypatch.setenv("AGENT_LAB_DAILY_MODEL_BUDGET_USD", "1.25")
+    monkeypatch.setenv("AGENT_LAB_WORKER_PROJECT_ID", "project")
+    monkeypatch.setenv("AGENT_LAB_WORKER_JOB_NAME", "worker")
+    settings = Settings(_env_file=None)
+    assert str(settings.agent_lab_daily_model_budget_usd) == "1.25"
+    assert settings.agent_lab_worker_project_id == "project"
+    assert settings.agent_lab_worker_job_name == "worker"
+
+
 def test_worker_validation_does_not_require_private_api_authority(tmp_path):
     settings = configured(tmp_path, internal_api_key=None)
     validate_runtime_settings(settings, providers=True)

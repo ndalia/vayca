@@ -56,6 +56,11 @@ def allowed(method: str, path: str) -> bool:
         ):
             return True
         if re.fullmatch(
+            r"/v1/admin/lab/jobs/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/trigger",
+            path,
+        ):
+            return True
+        if re.fullmatch(
             r"/v1/admin/lab/sessions/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/"
             r"approvals/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
             path,

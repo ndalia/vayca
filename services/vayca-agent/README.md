@@ -137,6 +137,9 @@ uv run python scripts/replay_agent_lab.py --cases ./agent-lab-case.jsonl --json
 Feedback is review input, not truth. The lab does not auto-promote corrections,
 modify prompts, send external messages, or create new persistence tables.
 
+For the scale-to-zero Cloud Run service and one-shot worker deployment, see
+[`docs/VAYCA_AGENT_LAB_HOSTED.md`](../../docs/VAYCA_AGENT_LAB_HOSTED.md).
+
 ## Checks
 
 ```sh

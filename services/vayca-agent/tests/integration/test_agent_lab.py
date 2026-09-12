@@ -1,10 +1,13 @@
 """Durable Agent Lab coverage; skipped when the required Postgres is absent."""
 
+from datetime import UTC, datetime
+from decimal import Decimal
 from uuid import UUID
 
 import pytest
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
+from vayca_agent.db.models import AgentRun, ModelCall
 from vayca_agent.db.session import create_session_factory
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
@@ -47,3 +50,41 @@ async def test_mock_trip_intake_is_durable_scoped_and_model_free(engine):  # noq
     assert reset["session_id"] != str(session_id)
     assert reset_view["transcript"] == []
     assert reset_view["final_state"]["trip_created"] is False
+
+
+@pytest.mark.asyncio
+async def test_daily_live_budget_blocks_after_recorded_model_cost(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime, daily_model_budget_usd=Decimal("1.00"))
+    session = await lab.create_session()
+    session_id = UUID(session["session_id"])
+    user_id = lab._user_id(session_id)
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        run = AgentRun(
+            tenant_id=LAB_TENANT_ID,
+            user_id=user_id,
+            conversation_id=session_id,
+            task_type="agent_lab",
+        )
+        uow.session.add(run)
+        await uow.session.flush()
+        uow.session.add(
+            ModelCall(
+                tenant_id=LAB_TENANT_ID,
+                run_id=run.id,
+                provider="openai",
+                model="gpt-test",
+                model_tier="fast",
+                task_type="agent_lab",
+                requested_at=datetime.now(UTC),
+                estimated_cost=Decimal("1.01"),
+            )
+        )
+
+    budget = await lab.daily_model_budget()
+    assert budget["blocked"] is True
+    assert Decimal(str(budget["used_usd"])) == Decimal("1.01000000")
+    with pytest.raises(ValueError, match="budget is exhausted"):
+        await lab._enforce_live_budget()
