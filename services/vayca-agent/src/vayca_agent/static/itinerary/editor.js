@@ -35,7 +35,8 @@ async function snapshotId() {
   if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
     const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value));
     return (
-      expectedTrip + ':' +
+      expectedTrip +
+      ':' +
       [...new Uint8Array(digest)].map((byte) => byte.toString(16).padStart(2, '0')).join('')
     );
   }
@@ -60,43 +61,41 @@ async function writeSnapshot(snapshot) {
     items: view.items.map((item) => ({ ...item })),
     warnings: [...(view.warnings || [])],
   };
-  await offlineRequest(
-    db.transaction('snapshots', 'readwrite').objectStore('snapshots'),
-    (store) => store.put({ tripId: id, savedAt: new Date().toISOString(), view: safeView }),
+  await offlineRequest(db.transaction('snapshots', 'readwrite').objectStore('snapshots'), (store) =>
+    store.put({ tripId: id, savedAt: new Date().toISOString(), view: safeView }),
   );
 }
 async function queuedMutations() {
   const db = await offlineDb();
   if (!db) return [];
-  return offlineRequest(db.transaction('mutations').objectStore('mutations'), (store) => store.getAll());
+  return offlineRequest(db.transaction('mutations').objectStore('mutations'), (store) =>
+    store.getAll(),
+  );
 }
 async function queueMutation(path, options) {
   const db = await offlineDb();
   if (!db) return false;
   const body = JSON.parse(options.body);
-  await offlineRequest(
-    db.transaction('mutations', 'readwrite').objectStore('mutations'),
-    (store) =>
-      store.put({
-        requestId: body.request_id || body.expected_revision + ':' + path,
-        path,
-        method: options.method,
-        body,
-        baseRevision: body.expected_revision || view.trip.revision,
-        actorUserId: view.trip.actor_user_id || null,
-        accessId: view.trip.access_id || null,
-        status: 'queued',
-        queuedAt: new Date().toISOString(),
-      }),
+  await offlineRequest(db.transaction('mutations', 'readwrite').objectStore('mutations'), (store) =>
+    store.put({
+      requestId: body.request_id || body.expected_revision + ':' + path,
+      path,
+      method: options.method,
+      body,
+      baseRevision: body.expected_revision || view.trip.revision,
+      actorUserId: view.trip.actor_user_id || null,
+      accessId: view.trip.access_id || null,
+      status: 'queued',
+      queuedAt: new Date().toISOString(),
+    }),
   );
   return true;
 }
 async function removeMutation(requestId) {
   const db = await offlineDb();
   if (!db) return;
-  await offlineRequest(
-    db.transaction('mutations', 'readwrite').objectStore('mutations'),
-    (store) => store.delete(requestId),
+  await offlineRequest(db.transaction('mutations', 'readwrite').objectStore('mutations'), (store) =>
+    store.delete(requestId),
   );
 }
 function syncText(text) {
@@ -231,9 +230,8 @@ let flushing = false;
 async function updateMutation(row) {
   const db = await offlineDb();
   if (!db) return;
-  await offlineRequest(
-    db.transaction('mutations', 'readwrite').objectStore('mutations'),
-    (store) => store.put(row),
+  await offlineRequest(db.transaction('mutations', 'readwrite').objectStore('mutations'), (store) =>
+    store.put(row),
   );
 }
 function conflictChoice(row) {
@@ -254,7 +252,8 @@ function conflictChoice(row) {
   $('message').append(retry, discard);
 }
 async function flushMutations() {
-  if (flushing || (typeof navigator !== 'undefined' && navigator.onLine === false) || !token) return;
+  if (flushing || (typeof navigator !== 'undefined' && navigator.onLine === false) || !token)
+    return;
   flushing = true;
   let changed = false;
   try {
