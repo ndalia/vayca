@@ -2219,11 +2219,7 @@ class ApplicationCoordinator:
                     envelope,
                     "Trip updates are on. I'll alert you about material flight changes.",
                 )
-            if (
-                metadata.get("awaiting_reminder_preference")
-                and await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
-                is None
-            ):
+            if metadata.get("awaiting_reminder_preference"):
                 answer = text.casefold().strip().rstrip(".!?")
                 if answer in {"yes", "y", "yeah", "yep", "sure", "please", "yes please"}:
                     metadata.update(

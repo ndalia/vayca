@@ -963,6 +963,80 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
 
 
 @pytest.mark.asyncio
+async def test_reminder_reply_wins_over_pending_trip_assignment(engine):
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("reminder-pending", "Reminder pending")
+        user = await repo.create_user(tenant.id, display_name="Traveler")
+        await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="St Louis",
+            destination="STL",
+            starts_on=date(2026, 9, 24),
+            ends_on=date(2026, 9, 28),
+        )
+        await session.commit()
+
+    coordinator = ApplicationCoordinator(factory)
+    envelope = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="booking-photo",
+        external_thread_id="reminder-pending-thread",
+        sender="15555550123",
+        timestamp=datetime.now(UTC),
+        text="",
+    )
+    row, _ = await coordinator.persist_message(envelope, thread_id=envelope.external_thread_id)
+
+    first_greeting = await coordinator.intake_reply(
+        envelope.model_copy(update={"text": "Hi Vayca", "external_message_id": "greeting-one"})
+    )
+    assert "What's your home airport" in first_greeting
+
+    result = await coordinator.record_attachment_extraction(
+        envelope,
+        row.id,
+        0,
+        MessageAttachment(filename="flight.jpg", content_type="image/jpeg"),
+        ReservationExtraction(
+            kind=TripItemKind.FLIGHT,
+            external_id="DL2635",
+            departure_airport="SEA",
+            arrival_airport="SFO",
+            departure_date=date(2026, 9, 10),
+            starts_at=datetime(2026, 9, 11, 0, 51, tzinfo=UTC),
+            ends_at=datetime(2026, 9, 11, 3, 7, tzinfo=UTC),
+        ),
+    )
+    assert result["needs_confirmation"] is True
+
+    second_greeting = await coordinator.intake_reply(
+        envelope.model_copy(update={"text": "Hi Vayca", "external_message_id": "greeting-two"})
+    )
+    assert "Do you want me to remind you" in second_greeting
+    assert "What's your home airport" not in second_greeting
+
+    reply = await coordinator.intake_reply(
+        envelope.model_copy(update={"text": "yes", "external_message_id": "reminder-yes"})
+    )
+    assert "Got it" in reply
+    assert "Saved YES" not in reply
+
+    async with factory() as session:
+        saved_user = await Repository(session).get_user(tenant.id, user.id)
+        conversation = (await session.execute(select(Conversation))).scalar_one()
+        assert saved_user.home_airport is None
+        assert conversation.metadata_json["reminders_opt_in"] is True
+        assert conversation.metadata_json["reminder_delivery_enabled"] is True
+        assert conversation.metadata_json["awaiting_reminder_preference"] is False
+
+
+@pytest.mark.asyncio
 async def test_personal_memory_and_booking_evidence_are_scoped(engine):
     factory = create_session_factory(engine)
     coordinator = ApplicationCoordinator(factory)
