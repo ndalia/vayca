@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       image:
-        description: "Immutable tested Artifact Registry image digest"
+        description: 'Immutable tested Artifact Registry image digest'
         required: true
         type: string
       operator_email:
-        description: "One Google account allowed through IAP"
+        description: 'One Google account allowed through IAP'
         required: true
         type: string
 
@@ -28,7 +28,7 @@ jobs:
       id-token: write
     env:
       PROJECT_ID: project-d7d262e6-00ab-4204-b27
-      PROJECT_NUMBER: "1040240521852"
+      PROJECT_NUMBER: '1040240521852'
       REGION: us-west1
       IMAGE: ${{ inputs.image }}
       IAP_OPERATOR_EMAIL: ${{ inputs.operator_email }}
