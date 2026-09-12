@@ -55,5 +55,23 @@ export function loadServerEnv(values: NodeJS.ProcessEnv = process.env): ServerEn
   ) {
     throw new Error('OPENAI_API_KEY is required when AI_PROVIDER=openai in production');
   }
+  if (parsed.data.APP_ENV === 'production') {
+    if (parsed.data.DEMO_MODE) throw new Error('DEMO_MODE must be disabled in production');
+    if (parsed.data.AI_PROVIDER === 'mock')
+      throw new Error('AI_PROVIDER=mock is forbidden in production');
+    if (parsed.data.BETTER_AUTH_SECRET === 'local-vayca-demo-secret-change-me')
+      throw new Error('BETTER_AUTH_SECRET must be replaced in production');
+    if (parsed.data.OBJECT_STORAGE_DRIVER !== 's3')
+      throw new Error('OBJECT_STORAGE_DRIVER=s3 is required in production');
+    if (parsed.data.QUEUE_DRIVER !== 'cloud_tasks')
+      throw new Error('QUEUE_DRIVER=cloud_tasks is required in production');
+    if (
+      !parsed.data.PUBLIC_WEB_URL.startsWith('https://') ||
+      !parsed.data.PUBLIC_API_URL.startsWith('https://') ||
+      !parsed.data.BETTER_AUTH_URL.startsWith('https://')
+    ) {
+      throw new Error('HTTPS public and authentication URLs are required in production');
+    }
+  }
   return parsed.data;
 }

@@ -171,6 +171,8 @@ async def agenda(repo, tenant_id, user_id, trip_id):
             "timezone": trip.timezone,
             "access_mode": decision["mode"],
             "owner_label": owner.display_name if decision["mode"] != "owner" and owner else None,
+            "actor_user_id": str(user_id),
+            "access_id": str(decision["access_id"]) if decision["access_id"] else None,
             "revision": max((row.updated_at for row in rows), default=trip.updated_at).isoformat(),
         },
         "items": items,
