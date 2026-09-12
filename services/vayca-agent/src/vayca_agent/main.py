@@ -1539,8 +1539,7 @@ def create_app(
                 "ignored": True,
                 "event": str(payload.get("event") or "unknown"),
             }
-        # Provider authentication is the webhook boundary; the internal API
-        # key is intentionally only required on private /v1 endpoints.
+        # Provider authentication proves delivery; the signed principal binds it to an account.
         scope = _scope(request, active.settings)
         delivery_id = str(
             payload.get("webhook_id")
@@ -1710,8 +1709,7 @@ def create_app(
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST, detail="svix-id is required"
             )
-        # Provider authentication is the webhook boundary; the internal API
-        # key is intentionally only required on private /v1 endpoints.
+        # Provider authentication proves delivery; the signed principal binds it to an account.
         scope = _scope(request, active.settings)
         try:
             envelope = normalize_resend_inbound(

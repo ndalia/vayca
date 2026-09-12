@@ -28,7 +28,10 @@ def test_exports_require_explicit_redaction_and_are_portable_jsonl():
         run, chosen={"text": "PDT"}, rejected={"text": "UTC"}, reason="correct"
     )
     assert sft_example({**run, "provenance": {"training_eligible": False}}) is None
-    assert sft_example(
-        {**run, "provenance": {"training_eligible": True, "redaction_status": "redacted"}}
-    ) is None
+    assert (
+        sft_example(
+            {**run, "provenance": {"training_eligible": True, "redaction_status": "redacted"}}
+        )
+        is None
+    )
     assert jsonl([{"token": 1}]) == '{"token": 1}\n'

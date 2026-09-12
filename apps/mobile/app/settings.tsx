@@ -8,7 +8,6 @@ const rows = [
   ['Photo permissions', 'Manage what VAYCA can see on this device.'],
   ['Private by default', 'New trips never publish automatically.'],
   ['Delete drafts', 'Remove a draft and its private source assets.'],
-  ['Delete account', 'Account deletion and data removal are supported in the hosted app.'],
 ];
 
 export default function SettingsScreen() {

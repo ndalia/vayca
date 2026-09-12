@@ -88,6 +88,10 @@ function visibleProfile(username: string) {
 }
 
 export function buildApp() {
+  if (env.APP_ENV === 'staging' || env.APP_ENV === 'production')
+    throw new Error(
+      'The in-memory Fastify repository is local-only; configure durable auth and persistence before staging or production.',
+    );
   const app = Fastify({
     logger: false,
     genReqId: (raw) =>

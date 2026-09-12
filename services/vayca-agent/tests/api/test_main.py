@@ -548,9 +548,7 @@ async def test_production_service_key_required_but_valid_gateway_request_works(c
             ).status_code == 401
         response = await client.get(
             f"/v1/trips/{uuid4()}",
-            headers=headers(
-                internal_key="test-gateway-key", principal_secret=principal_secret
-            ),
+            headers=headers(internal_key="test-gateway-key", principal_secret=principal_secret),
         )
         assert response.status_code == 200
         assert response.json()["user_id"] == str(USER_ID)

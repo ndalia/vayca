@@ -285,6 +285,28 @@ async def test_attachment_service_rejects_private_dns_destinations(monkeypatch, 
 
 
 @pytest.mark.asyncio
+async def test_attachment_service_rejects_non_allowlisted_host(tmp_path) -> None:
+    client = httpx.AsyncClient(transport=httpx.MockTransport(lambda request: httpx.Response(500)))
+    service = AttachmentService(
+        storage=LocalFilesystemStorage(tmp_path),
+        http_client=client,
+        allowed_download_hosts={"media.example"},
+    )
+    try:
+        with pytest.raises(UnsupportedAttachmentError, match="not allowlisted"):
+            await service.capture(
+                MessageAttachment(
+                    filename="ticket.jpg",
+                    content_type="image/jpeg",
+                    url="https://attacker.example/ticket.jpg",
+                ),
+                storage_key="tenant/message/ticket.jpg",
+            )
+    finally:
+        await client.aclose()
+
+
+@pytest.mark.asyncio
 async def test_reservation_extractor_binds_fake_output_to_source_evidence() -> None:
     class FakeModel:
         async def extract(self, text: str):
