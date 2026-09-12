@@ -5,6 +5,7 @@ from uuid import UUID
 
 from vayca_agent.config import get_settings
 from vayca_agent.logging import run_process
+from vayca_agent.services.agent_lab import AgentLab, LAB_TENANT_ID
 from vayca_agent.services.worker import poll
 
 
@@ -13,6 +14,10 @@ async def run(tenant_id: UUID, once: bool):
 
     container = await _default_container(get_settings())
     try:
+        if getattr(container.settings, "agent_lab_only", False) and tenant_id == LAB_TENANT_ID:
+            lab = AgentLab(container)
+            async with lab._uow() as uow:
+                await lab._ensure_tenant(uow)
         await poll(container, tenant_id, once=once)
     finally:
         await container.aclose()
