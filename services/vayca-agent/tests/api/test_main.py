@@ -15,6 +15,7 @@ from vayca_agent.api.dependencies import (
     DEVELOPMENT_USER_ID,
     AppContainer,
 )
+from vayca_agent.api.principal import create_principal_assertion
 from vayca_agent.api.schemas import MessageRequest
 from vayca_agent.channels.registry import ChannelRegistry
 from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
@@ -117,10 +118,16 @@ class FakeCoordinator:
         return {"accepted": True, "duplicate": len(self.webhooks) > 1}
 
 
-def headers(*, internal_key: str | None = None) -> dict[str, str]:
+def headers(
+    *, internal_key: str | None = None, principal_secret: str | None = None
+) -> dict[str, str]:
     result = {"X-Tenant-ID": str(TENANT_ID), "X-User-ID": str(USER_ID)}
     if internal_key is not None:
         result["X-Internal-API-Key"] = internal_key
+    if principal_secret is not None:
+        result["X-Vayca-Principal"] = create_principal_assertion(
+            tenant_id=TENANT_ID, user_id=USER_ID, secret=principal_secret
+        )
     return result
 
 
@@ -522,9 +529,13 @@ async def test_private_routes_fail_closed_without_service_auth(coordinator, envi
 
 @pytest.mark.asyncio
 async def test_production_service_key_required_but_valid_gateway_request_works(coordinator):
+    principal_secret = "test-principal-secret"
     app = create_app(
         settings=Settings(
-            _env_file=None, app_env="production", internal_api_key="test-gateway-key"
+            _env_file=None,
+            app_env="production",
+            internal_api_key="test-gateway-key",
+            internal_principal_secret=principal_secret,
         ),
         coordinator=coordinator,
     )
@@ -536,7 +547,45 @@ async def test_production_service_key_required_but_valid_gateway_request_works(c
                 await client.get(f"/v1/trips/{uuid4()}", headers=headers(internal_key=key))
             ).status_code == 401
         response = await client.get(
-            f"/v1/trips/{uuid4()}", headers=headers(internal_key="test-gateway-key")
+            f"/v1/trips/{uuid4()}",
+            headers=headers(
+                internal_key="test-gateway-key", principal_secret=principal_secret
+            ),
         )
         assert response.status_code == 200
         assert response.json()["user_id"] == str(USER_ID)
+
+
+@pytest.mark.asyncio
+async def test_production_ignores_forged_identity_headers_without_signed_principal(coordinator):
+    principal_secret = "test-principal-secret"
+    app = create_app(
+        settings=Settings(
+            _env_file=None,
+            app_env="production",
+            internal_api_key="test-gateway-key",
+            internal_principal_secret=principal_secret,
+        ),
+        coordinator=coordinator,
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        forged = await client.get(
+            f"/v1/trips/{uuid4()}", headers=headers(internal_key="test-gateway-key")
+        )
+        valid = await client.get(
+            f"/v1/trips/{uuid4()}",
+            headers={
+                "X-Internal-API-Key": "test-gateway-key",
+                "X-Tenant-ID": str(uuid4()),
+                "X-User-ID": str(uuid4()),
+                "X-Vayca-Principal": create_principal_assertion(
+                    tenant_id=TENANT_ID, user_id=USER_ID, secret=principal_secret
+                ),
+            },
+        )
+    assert forged.status_code == 401
+    assert valid.status_code == 200
+    assert valid.json()["tenant_id"] == str(TENANT_ID)
+    assert valid.json()["user_id"] == str(USER_ID)

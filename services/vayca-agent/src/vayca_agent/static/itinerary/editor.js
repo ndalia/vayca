@@ -1235,5 +1235,7 @@ function renderRecommendations(result) {
     );
   } else result.options.forEach((option) => renderOption(option, $('options')));
 }
+if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator)
+  navigator.serviceWorker.register('/itinerary/sw.js', { scope: '/itinerary/' }).catch(() => {});
 if (token) load();
 else $('message').textContent = 'Send “open itinerary” in WhatsApp for a private link.';
