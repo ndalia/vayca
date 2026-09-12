@@ -1948,6 +1948,7 @@ class TripAccessSession(UUIDMixin, TenantMixin, Base):
     trip_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     access_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    access_mode: Mapped[str] = mapped_column(String(16), default="view", nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

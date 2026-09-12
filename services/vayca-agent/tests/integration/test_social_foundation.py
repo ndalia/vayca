@@ -121,6 +121,12 @@ async def test_recipient_bound_access_sessions_are_mode_aware_and_revocable(engi
         assert (await list_shared_trips(repo, tenant.id, peer.id))[0]["owner_label"] == "Neha"
         access = await session.get(TripAccess, claimed["access_id"])
         assert access is not None and access.permission_set["edit"] is False
+        access.permission_set = {"view": True, "edit": True}
+        await session.flush()
+        with pytest.raises(TenantScopeError):
+            await resolve_access_session(repo, session_view["token"], required="edit")
+        access.permission_set = {"view": True, "edit": False}
+        await session.flush()
         await claim_share(
             repo,
             tenant.id,

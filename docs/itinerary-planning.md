@@ -25,27 +25,38 @@ requested. Expanded rows survive refresh. No images, external fonts or UI depend
 Visual and interaction checks used a synthetic five-item itinerary at a measured 390px CSS width,
 including flight expansion, meal editing, research disclosure and no horizontal overflow.
 
-Short-lived links are issued only for the owned, selected trip in the sender's conversation.
-They expire after two hours. Issuing another link for the conversation revokes the previous one.
-Anyone holding the link can edit that single trip, so do not forward it. The raw token lives in
-the URL fragment until the app removes it and keeps it in tab session storage; the server stores
-only its hash. APIs accept this bearer token, not client-supplied tenant/user IDs. Responses are
-no-store, have no referrer and reject framing. Google Maps iframes are the only third-party
-content allowed; their referrers contain only the website origin.
+The legacy owner link remains a two-hour compatibility path. Friend sharing uses a recipient-bound
+invitation that expires after 30 days; accepting it creates durable `TripAccess` until the owner
+revokes it. Sharing defaults to view-only and only an explicit edit choice grants plan editing.
+Verified channel identities are required for named contacts, and sharing never creates a friendship.
+Friends can ask “show me trips shared with me” or “show me the trip Neha shared” in their own
+conversation; the result is the owner's live canonical itinerary rather than a copied snapshot.
+After claim, VAYCA can issue a revocable browser session. Raw session tokens live in the URL
+fragment until the editor removes them and keeps them in tab session storage; the server stores
+only their hashes. APIs accept these scoped capabilities, not client-supplied tenant/user IDs.
+Responses are no-store, have no referrer and reject framing. Google Maps iframes are the only
+third-party content allowed; their referrers contain only the website origin.
 
 Links include a non-secret `?trip=<id>` to give each trip a distinct browser URL. The fragment
 remains the credential; the trip ID alone grants no access. Tab storage is keyed by trip, and
 the editor refuses to render a different trip than the URL names. New fragments and restored
 browser snapshots trigger a reload so reusing a WhatsApp browser tab cannot retain old trip data.
 Run `node --test services/vayca-agent/tests/editor_navigation.test.cjs` for navigation regressions.
-Saving a plan does not rotate the editor grant: the same valid link reads the updated trip.
+Saving a plan does not rotate the editor grant or claimed access: the same valid link reads the
+updated trip.
 The editor refreshes when it regains focus or becomes visible after WhatsApp, unless an edit
 dialog is open. Refresh remains available manually; an expired or revoked link still needs renewal.
 
-Updates require a matching revision; conflicting edits return 409. Browser creates carry an
-idempotency UUID so retrying an uncertain save does not duplicate it. Imported-flight edits,
+Updates require a matching revision; conflicting edits return 409. Browser creates and edits carry
+an idempotency UUID so retrying an uncertain save does not duplicate it. Imported-flight edits,
 out-of-trip start dates, invalid timezones and ambiguous/nonexistent DST clock times are rejected.
 “Cancelled” is a recoverable local status, not deletion or a cancellation sent to a provider.
+
+The editor service worker caches its shell, while IndexedDB keeps the latest sanitized itinerary
+snapshot and ordered VAYCA-managed plan mutations. Offline views show the last-synced time. A
+reconnect or focus replays queued changes with their base revision and access identity; a 409 keeps
+the local mutation and offers **Keep my change** or **Use server version**. Imported bookings and
+flights remain read-only offline.
 
 `ITINERARY_BASE_URL` controls WhatsApp links. On September 5, the user approved extending the
 temporary Cloudflare tunnel to the editor. The local agent now runs with this variable set to the
