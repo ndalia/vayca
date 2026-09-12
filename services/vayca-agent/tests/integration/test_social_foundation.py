@@ -1,24 +1,104 @@
 import asyncio
-from datetime import date
+from datetime import UTC, date, datetime
 
 import pytest
 from sqlalchemy import select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import ShareGrant
+from vayca_agent.db.models import Invitation, ShareGrant, TripAccess, TripAccessSession
 from vayca_agent.db.repositories import Repository, TenantScopeError
 from vayca_agent.db.session import create_session_factory
-from vayca_agent.domain.enums import TripItemKind
+from vayca_agent.domain.enums import Channel, TripItemKind
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.social import (
     ShareUnavailable,
     can_view_trip,
     claim_share,
+    create_access_session,
     create_share,
+    ensure_user_person,
+    list_shared_trips,
     preview_share,
+    resolve_access_session,
     revoke_access,
     revoke_share,
 )
+
+
+@pytest.mark.asyncio
+async def test_recipient_bound_access_sessions_are_mode_aware_and_revocable(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("durable-share", "Durable share")
+        owner = await repo.create_user(tenant.id, display_name="Neha")
+        peer = await repo.create_user(tenant.id, display_name="VK")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=owner.id,
+            name="Paris itinerary",
+            destination="Paris",
+            starts_on=date(2026, 10, 1),
+            ends_on=date(2026, 10, 3),
+        )
+        identity = await repo.create_channel_identity(
+            tenant.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15550000001",
+            user_id=peer.id,
+            display_name="VK",
+        )
+        person = await ensure_user_person(repo, tenant.id, peer.id)
+        assert identity.user_id == peer.id
+        share = await create_share(
+            repo,
+            tenant.id,
+            owner.id,
+            trip.id,
+            intended_person_id=person.id,
+            recipient_binding=identity.external_identity,
+        )
+        await session.flush()
+        assert len((await session.execute(select(Invitation))).scalars().all()) == 1
+        assert (share["expires_at"] - datetime.now(UTC)).days in {29, 30}
+        await session.commit()
+
+    async with factory() as session:
+        repo = Repository(session)
+        with pytest.raises(ShareUnavailable):
+            await claim_share(
+                repo,
+                tenant.id,
+                peer.id,
+                share["token"],
+                recipient_binding="+15550000002",
+            )
+        claimed = await claim_share(
+            repo,
+            tenant.id,
+            peer.id,
+            share["token"],
+            recipient_binding=identity.external_identity,
+        )
+        session_view = await create_access_session(repo, tenant.id, peer.id, trip.id)
+        assert session_view["token"] not in (
+            await session.scalar(select(TripAccessSession.token_hash))
+        )
+        resolved = await resolve_access_session(repo, session_view["token"])
+        assert resolved["scope"] == (tenant.id, peer.id, trip.id)
+        assert (await list_shared_trips(repo, tenant.id, peer.id))[0]["owner_label"] == "Neha"
+        access = await session.get(TripAccess, claimed["access_id"])
+        assert access is not None and access.permission_set["edit"] is False
+        await session.commit()
+
+    async with factory() as session:
+        repo = Repository(session)
+        await revoke_access(repo, tenant.id, owner.id, trip.id, peer.id)
+        await session.commit()
+    async with factory() as session:
+        with pytest.raises(TenantScopeError):
+            await resolve_access_session(Repository(session), session_view["token"])
 
 
 @pytest.mark.asyncio

@@ -62,6 +62,19 @@ def test_conversational_plan_routes_and_private_button():
     )
 
 
+def test_shared_itinerary_message_defaults_to_view_and_accepts_explicit_editing():
+    from vayca_agent.services.plan_conversation import _share_request, _shared_query
+
+    assert _share_request("Share my Paris itinerary with VK.") == ("Paris", "VK", "view")
+    assert _share_request("Share my Paris itinerary with VK for editing.") == (
+        "Paris",
+        "VK",
+        "edit",
+    )
+    assert _shared_query("Show me trips shared with me") == ("list", None)
+    assert _shared_query("Show me the trip Neha shared") == ("named", "Neha")
+
+
 def test_booking_links_require_independent_public_source_evidence():
     option = Option(
         title="Cafe",
