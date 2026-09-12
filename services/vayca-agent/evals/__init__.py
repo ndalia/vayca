@@ -1,5 +1,6 @@
 """CLI-first deterministic evaluation scenarios for the VAYCA agent."""
 
+from .conversation import replay_case, replay_cases
 from .framework import (
     EvalCase,
     EvalCheck,
@@ -22,4 +23,6 @@ __all__ = [
     "classify_failure",
     "evaluate_case",
     "mine_failures",
+    "replay_case",
+    "replay_cases",
 ]

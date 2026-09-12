@@ -44,6 +44,11 @@ _RULE_CATEGORIES = {
     "budget_max": FailureCategory.CONSTRAINT_FAILURE,
     "preferences": FailureCategory.USER_PREFERENCE_FAILURE,
     "tool_failures": FailureCategory.TOOL_FAILURE,
+    "required_question_keys": FailureCategory.CONTEXT_FAILURE,
+    "no_repeated_questions": FailureCategory.MEMORY_FAILURE,
+    "expected_reply_fragments": FailureCategory.FORMATTING_FAILURE,
+    "final_state_invariants": FailureCategory.CONSTRAINT_FAILURE,
+    "approval_outcomes": FailureCategory.CONSTRAINT_FAILURE,
 }
 
 
@@ -56,6 +61,7 @@ class EvalCase:
     tags: tuple[str, ...]
     input_state: Mapping[str, Any]
     expected: Mapping[str, Any]
+    conversation: tuple[Mapping[str, Any], ...] = ()
     provenance: Mapping[str, Any] = field(default_factory=dict)
     eval_version: str = "eval-v1"
 
@@ -66,6 +72,7 @@ class EvalCase:
             "tags": list(self.tags),
             "input_state": dict(self.input_state),
             "expected": dict(self.expected),
+            "conversation": [dict(message) for message in self.conversation],
             "provenance": dict(self.provenance),
             "eval_version": self.eval_version,
         }
@@ -343,6 +350,125 @@ def _tool_failures(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | N
     )
 
 
+def _conversation_messages(observed: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    values = observed.get("conversation", observed.get("transcript", []))
+    return (
+        [value for value in values if isinstance(value, Mapping)]
+        if isinstance(values, list)
+        else []
+    )
+
+
+def _required_question_keys(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | None:
+    expected = case.expected.get("required_question_keys")
+    if not isinstance(expected, list):
+        return None
+    actual = [
+        str(message.get("question_key"))
+        for message in _conversation_messages(observed)
+        if message.get("role") == "assistant" and message.get("question_key")
+    ]
+    expected_order = [str(value) for value in expected]
+    relevant = [key for key in actual if key in set(expected_order)]
+    missing = [key for key in expected_order if key not in actual]
+    passed = not missing and relevant[: len(expected_order)] == expected_order
+    return _check(
+        "required_question_keys",
+        passed,
+        "required questions were asked in order"
+        if passed
+        else "required question sequence differs",
+        {"expected": expected_order, "observed": actual, "missing": missing},
+    )
+
+
+def _no_repeated_questions(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | None:
+    if case.expected.get("no_repeated_questions") is not True:
+        return None
+    keys = [
+        str(message["question_key"])
+        for message in _conversation_messages(observed)
+        if message.get("role") == "assistant" and message.get("question_key")
+    ]
+    repeated = sorted({key for key in keys if keys.count(key) > 1})
+    return _check(
+        "no_repeated_questions",
+        not repeated,
+        "questions are not repeated" if not repeated else "a question was repeated",
+        {"repeated": repeated},
+    )
+
+
+def _expected_reply_fragments(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | None:
+    expected = case.expected.get("expected_reply_fragments")
+    if not isinstance(expected, (list, Mapping)):
+        return None
+    corpus = "\n".join(
+        str(message.get("text", "")).casefold()
+        for message in _conversation_messages(observed)
+        if message.get("role") == "assistant"
+    )
+    fragments = (
+        [str(value) for value in expected]
+        if isinstance(expected, list)
+        else [str(value) for value in expected.values() if isinstance(value, str)]
+    )
+    missing = [fragment for fragment in fragments if fragment.casefold() not in corpus]
+    return _check(
+        "expected_reply_fragments",
+        not missing,
+        "expected reply fragments are present" if not missing else "reply fragments are missing",
+        {"missing": missing},
+    )
+
+
+def _partial_match(expected: Any, actual: Any) -> bool:
+    if isinstance(expected, Mapping):
+        return isinstance(actual, Mapping) and all(
+            key in actual and _partial_match(value, actual[key]) for key, value in expected.items()
+        )
+    if isinstance(expected, list):
+        return isinstance(actual, list) and expected == actual
+    return expected == actual
+
+
+def _state_check(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | None:
+    expected = case.expected.get("final_state_invariants")
+    if expected is None:
+        expected = case.expected.get("final_trip_state")
+    if not isinstance(expected, Mapping):
+        return None
+    actual = observed.get("final_state", {})
+    mismatches = {
+        str(key): {
+            "expected": value,
+            "observed": actual.get(key) if isinstance(actual, Mapping) else None,
+        }
+        for key, value in expected.items()
+        if not isinstance(actual, Mapping) or not _partial_match(value, actual.get(key))
+    }
+    return _check(
+        "final_state_invariants",
+        not mismatches,
+        "final state invariants hold" if not mismatches else "final state invariant mismatch",
+        {"mismatches": mismatches},
+    )
+
+
+def _approval_outcomes(case: EvalCase, observed: Mapping[str, Any]) -> EvalCheck | None:
+    expected = case.expected.get("approval_outcomes")
+    if not isinstance(expected, Mapping):
+        return None
+    actual = observed.get("approval_outcomes", {})
+    passed = _partial_match(expected, actual)
+    return _check(
+        "approval_outcomes",
+        passed,
+        "approval outcomes match" if passed else "approval outcomes differ",
+        {"expected": expected, "observed": actual},
+    )
+
+
 def evaluate_case(case: EvalCase, observed: Mapping[str, Any]) -> EvalReport:
     """Run all deterministic checks declared by ``case.expected``."""
 
@@ -359,6 +485,11 @@ def evaluate_case(case: EvalCase, observed: Mapping[str, Any]) -> EvalReport:
             _budget(case, observed),
             _preferences(case, observed),
             _tool_failures(case, observed),
+            _required_question_keys(case, observed),
+            _no_repeated_questions(case, observed),
+            _expected_reply_fragments(case, observed),
+            _state_check(case, observed),
+            _approval_outcomes(case, observed),
         )
         if check is not None
     )

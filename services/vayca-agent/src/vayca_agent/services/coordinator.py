@@ -2826,6 +2826,7 @@ class ApplicationCoordinator:
             reply_to_id=str(values.get("reply_to_id")) if values.get("reply_to_id") else None,
             metadata={
                 "idempotency_key": f"response:{request_key}",
+                **({"agent_run_id": values["agent_run_id"]} if values.get("agent_run_id") else {}),
                 **(
                     {"error_code": state["error_code"]}
                     if isinstance(state.get("error_code"), str)

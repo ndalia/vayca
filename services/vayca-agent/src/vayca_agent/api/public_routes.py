@@ -12,6 +12,17 @@ def allowed(method: str, path: str) -> bool:
         r"/v1/admin/runs/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path
     ):
         return True
+    if method == "GET" and (
+        re.fullmatch(
+            r"/v1/admin/lab/sessions/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+            path,
+        )
+        or re.fullmatch(
+            r"/v1/admin/lab/jobs/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+            path,
+        )
+    ):
+        return True
     if method == "GET" and re.fullmatch(
         r"/itinerary/api/places/plans/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
         path,
@@ -24,6 +35,9 @@ def allowed(method: str, path: str) -> bool:
             "/admin",
             "/admin/assets/app.js",
             "/admin/assets/style.css",
+            "/admin/lab",
+            "/admin/lab/assets/app.js",
+            "/admin/lab/assets/style.css",
             "/itinerary",
             "/itinerary/assets/editor.js",
             "/itinerary/assets/style.css",
@@ -33,6 +47,20 @@ def allowed(method: str, path: str) -> bool:
             "/v1/admin/costs",
         } or path.startswith("/assets/")
     if method == "POST":
+        if path == "/v1/admin/lab/sessions":
+            return True
+        if re.fullmatch(
+            r"/v1/admin/lab/sessions/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/"
+            r"(?:reset|messages|feedback|export)",
+            path,
+        ):
+            return True
+        if re.fullmatch(
+            r"/v1/admin/lab/sessions/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/"
+            r"approvals/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+            path,
+        ):
+            return True
         return path in {
             "/itinerary/api/items",
             "/itinerary/api/recommendations",

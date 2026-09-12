@@ -49,6 +49,10 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("ADMIN_PASSWORD", "VAYCA_ADMIN_PASSWORD"),
         repr=False,
     )
+    agent_lab_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("AGENT_LAB_ENABLED", "VAYCA_AGENT_LAB_ENABLED"),
+    )
     loopmessage_webhook_token: SecretStr | None = Field(default=None)
     loopmessage_api_key: SecretStr | None = Field(default=None)
     loopmessage_sender_id: str | None = None

@@ -135,6 +135,30 @@ def settings() -> Settings:
 
 
 @pytest.mark.asyncio
+async def test_agent_lab_is_basic_auth_and_feature_flagged(coordinator):
+    settings = Settings(
+        app_env="test",
+        admin_username="operator",
+        admin_password="secret",
+        agent_lab_enabled=True,
+    )
+    app = create_app(settings=settings, coordinator=coordinator)
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/admin/lab")).status_code == 401
+        assert (await client.get("/admin/lab", auth=("operator", "secret"))).status_code == 200
+        assert (
+            await client.get("/admin/lab/assets/app.js", auth=("operator", "secret"))
+        ).status_code == 200
+    settings.agent_lab_enabled = False
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        assert (await client.get("/admin/lab", auth=("operator", "secret"))).status_code == 404
+
+
+@pytest.mark.asyncio
 async def test_telemetry_requires_operator_key_and_scopes_results(coordinator, settings):
     app = create_app(settings=settings, coordinator=coordinator)
     async with httpx.AsyncClient(

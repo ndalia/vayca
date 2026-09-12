@@ -30,6 +30,11 @@ from vayca_agent.api.dependencies import (
     get_container,
 )
 from vayca_agent.api.schemas import (
+    AgentLabApprovalRequest,
+    AgentLabExportRequest,
+    AgentLabFeedbackRequest,
+    AgentLabMessageRequest,
+    AgentLabSessionRequest,
     ApprovalResponse,
     EventRequest,
     FriendRequestCreate,
@@ -90,6 +95,7 @@ MARKETING_HEADERS = {
     "X-Frame-Options": "DENY",
 }
 ADMIN_DIRECTORY = Path(__file__).resolve().parent / "static" / "admin"
+LAB_DIRECTORY = Path(__file__).resolve().parent / "static" / "lab"
 ADMIN_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; "
@@ -97,6 +103,11 @@ ADMIN_HEADERS = {
     "Referrer-Policy": "no-referrer",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
+}
+LAB_HEADERS = {
+    **ADMIN_HEADERS,
+    "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; "
+    "connect-src 'self'; base-uri 'none'; frame-ancestors 'none'",
 }
 
 
@@ -655,6 +666,181 @@ def create_app(
     async def admin_script(request: Request) -> FileResponse:
         _require_admin(request, settings)
         return FileResponse(ADMIN_DIRECTORY / "app.js", headers=ADMIN_HEADERS)
+
+    def _require_agent_lab(request: Request) -> None:
+        _require_admin(request, settings)
+        if not getattr(settings, "agent_lab_enabled", False):
+            raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
+
+    def _lab_service(request: Request, active: AppContainer):
+        _require_agent_lab(request)
+        from vayca_agent.services.agent_lab import AgentLab
+
+        persistence = getattr(active.coordinator, "coordinator", active.coordinator)
+        if not callable(getattr(persistence, "_unit_of_work", None)):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="agent lab requires a persistence-backed runtime",
+            )
+        return AgentLab(active.coordinator)
+
+    @app.get("/admin/lab", include_in_schema=False)
+    async def agent_lab_home(request: Request) -> FileResponse:
+        _require_agent_lab(request)
+        return FileResponse(LAB_DIRECTORY / "index.html", headers=LAB_HEADERS)
+
+    @app.get("/admin/lab/assets/style.css", include_in_schema=False)
+    async def agent_lab_styles(request: Request) -> FileResponse:
+        _require_agent_lab(request)
+        return FileResponse(LAB_DIRECTORY / "style.css", headers=LAB_HEADERS)
+
+    @app.get("/admin/lab/assets/app.js", include_in_schema=False)
+    async def agent_lab_script(request: Request) -> FileResponse:
+        _require_agent_lab(request)
+        return FileResponse(LAB_DIRECTORY / "app.js", headers=LAB_HEADERS)
+
+    @app.post("/v1/admin/lab/sessions", include_in_schema=False)
+    async def agent_lab_create_session(
+        body: AgentLabSessionRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.create_session(body.mode)
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return JSONResponse(content=result, status_code=status.HTTP_201_CREATED)
+
+    @app.get("/v1/admin/lab/sessions/{session_id}", include_in_schema=False)
+    async def agent_lab_view_session(
+        session_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.view(session_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/admin/lab/sessions/{session_id}/reset", include_in_schema=False)
+    async def agent_lab_reset_session(
+        session_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.reset_session(session_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        return JSONResponse(content=result, status_code=status.HTTP_201_CREATED)
+
+    @app.post("/v1/admin/lab/sessions/{session_id}/messages", include_in_schema=False)
+    async def agent_lab_message(
+        session_id: UUID,
+        body: AgentLabMessageRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.send_message(session_id, body.text)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=503, detail=str(exc)) from exc
+        location = str(result.get("status_url") or "")
+        return JSONResponse(
+            content=_jsonable(result),
+            status_code=status.HTTP_202_ACCEPTED,
+            headers={"Location": location} if location else None,
+        )
+
+    @app.get("/v1/admin/lab/jobs/{work_id}", include_in_schema=False)
+    async def agent_lab_job(
+        work_id: UUID,
+        request: Request,
+        session_id: UUID = Query(...),
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.job(session_id, work_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab job not found") from exc
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post(
+        "/v1/admin/lab/sessions/{session_id}/approvals/{approval_id}",
+        include_in_schema=False,
+    )
+    async def agent_lab_approval(
+        session_id: UUID,
+        approval_id: UUID,
+        body: AgentLabApprovalRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.approve(
+                session_id,
+                approval_id,
+                approved=body.approved,
+                response=body.response,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab approval not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_202_ACCEPTED)
+
+    @app.post("/v1/admin/lab/sessions/{session_id}/feedback", include_in_schema=False)
+    async def agent_lab_feedback(
+        session_id: UUID,
+        body: AgentLabFeedbackRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.feedback(
+                session_id,
+                run_id=body.run_id,
+                helpful=body.helpful,
+                correction=body.correction,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab run not found") from exc
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
+
+    @app.post("/v1/admin/lab/sessions/{session_id}/export", include_in_schema=False)
+    async def agent_lab_export(
+        session_id: UUID,
+        body: AgentLabExportRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.export_case(
+                session_id,
+                expected=body.expected,
+                reviewed=body.reviewed,
+            )
+            jsonl = await lab.export_jsonl(
+                session_id,
+                expected=body.expected,
+                reviewed=body.reviewed,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        return JSONResponse(content={"case": result, "jsonl": jsonl})
 
     @app.get("/v1/admin/costs", include_in_schema=False)
     async def admin_costs(

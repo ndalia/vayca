@@ -147,6 +147,11 @@ async def queue_reply(
                 attachments=attachments,
                 metadata={
                     "idempotency_key": key,
+                    **(
+                        {"agent_run_id": payload["agent_run_id"]}
+                        if payload.get("agent_run_id")
+                        else {}
+                    ),
                     **({"whatsapp_choices": choices} if interactive else {}),
                     **({"whatsapp_cta": cta} if cta else {}),
                     **({"whatsapp_flow": flow} if flow and not attachments else {}),

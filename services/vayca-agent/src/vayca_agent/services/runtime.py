@@ -338,7 +338,8 @@ class Runtime:
         run_id = None
         start_run = getattr(self.coordinator, "start_agent_run", None)
         finish_run = getattr(self.coordinator, "finish_agent_run", None)
-        if callable(start_run) and _is_whatsapp(envelope) and envelope.user_id is not None:
+        instrumented = _is_whatsapp(envelope) or envelope.provider == "private-api"
+        if callable(start_run) and instrumented and envelope.user_id is not None:
             try:
                 run_id = await start_run(
                     envelope,
@@ -360,7 +361,7 @@ class Runtime:
         except Exception:
             if callable(finish_run):
                 await finish_run(envelope, run_id, status="failed", text=None)
-            if callable(record) and _is_whatsapp(envelope):
+            if callable(record) and instrumented:
                 await record(
                     envelope,
                     "query",
@@ -377,7 +378,7 @@ class Runtime:
                 status="completed" if reply is not None else "handed_off",
                 text=reply,
             )
-        if callable(record) and _is_whatsapp(envelope):
+        if callable(record) and instrumented:
             await record(
                 envelope,
                 "query",
@@ -418,12 +419,14 @@ class Runtime:
         if intent is None:
             from .conversation_learning import learning_candidate
 
+            lab_mock = envelope.metadata.get("agent_lab_mode") == "mock"
             learner = getattr(self.coordinator, "learn_from_message", None)
             learning_attempted = bool(
-                getattr(self.coordinator, "learning_model", None)
+                not lab_mock
+                and getattr(self.coordinator, "learning_model", None)
                 and learning_candidate(envelope.text)
             )
-            if callable(learner):
+            if not lab_mock and callable(learner):
                 reply = await learner(envelope)
                 if reply is not None:
                     return reply
@@ -433,7 +436,11 @@ class Runtime:
             ):
                 return None
             if isinstance(self.coordinator, ApplicationCoordinator):
-                intent = None if learning_attempted else await classify(self.coordinator, envelope)
+                intent = (
+                    None
+                    if lab_mock or learning_attempted
+                    else await classify(self.coordinator, envelope)
+                )
                 if intent in {"full_plan", "recommend", "view", "edit", "create"}:
                     reply = await plan_reply(self.coordinator, envelope, resolved_intent=intent)
                     return reply if reply is not None else await clarify(self.coordinator, envelope)

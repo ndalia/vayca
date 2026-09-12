@@ -159,8 +159,37 @@ class ApprovalResponse(APIRequestModel):
         }
 
 
+class AgentLabSessionRequest(APIRequestModel):
+    mode: Literal["mock", "live"] = "mock"
+
+
+class AgentLabMessageRequest(APIRequestModel):
+    text: str = Field(min_length=1, max_length=100_000)
+
+
+class AgentLabApprovalRequest(APIRequestModel):
+    approved: bool
+    response: str = Field(default="", max_length=10_000)
+
+
+class AgentLabFeedbackRequest(APIRequestModel):
+    run_id: UUID
+    helpful: bool
+    correction: str | None = Field(default=None, max_length=10_000)
+
+
+class AgentLabExportRequest(APIRequestModel):
+    expected: dict[str, Any] = Field(default_factory=dict)
+    reviewed: bool = False
+
+
 __all__ = [
     "ApprovalResponse",
+    "AgentLabApprovalRequest",
+    "AgentLabExportRequest",
+    "AgentLabFeedbackRequest",
+    "AgentLabMessageRequest",
+    "AgentLabSessionRequest",
     "EventRequest",
     "FriendRequestCreate",
     "MessageRequest",

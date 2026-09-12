@@ -92,3 +92,68 @@ def test_travel_evaluator_accepts_verified_itinerary() -> None:
 
     assert report.passed
     assert report.overall_score == 1.0
+
+
+def test_conversation_evaluator_checks_question_order_repeats_and_final_state() -> None:
+    case = EvalCase(
+        case_id="agent-lab-intake",
+        title="Trip intake asks each missing field once",
+        tags=("agent-lab",),
+        input_state={"mode": "mock"},
+        conversation=(
+            {"role": "user", "text": "Plan my trip"},
+            {"role": "assistant", "text": "Where are you going?", "question_key": "destination"},
+        ),
+        expected={
+            "required_question_keys": ["destination", "dates"],
+            "no_repeated_questions": True,
+            "expected_reply_fragments": ["Where are you going", "start and end dates"],
+            "final_state_invariants": {"trip_created": True, "destination": "Paris"},
+            "approval_outcomes": {"pending": 0},
+        },
+    )
+    report = evaluate_case(
+        case,
+        {
+            "conversation": [
+                {"role": "user", "text": "Plan my trip"},
+                {
+                    "role": "assistant",
+                    "text": "Where are you going?",
+                    "question_key": "destination",
+                },
+                {"role": "user", "text": "Paris"},
+                {
+                    "role": "assistant",
+                    "text": "What start and end dates should I use?",
+                    "question_key": "dates",
+                },
+            ],
+            "final_state": {"trip_created": True, "destination": "Paris"},
+            "approval_outcomes": {"pending": 0},
+        },
+    )
+
+    assert report.passed
+    assert {check.rule_id for check in report.checks} == {
+        "required_question_keys",
+        "no_repeated_questions",
+        "expected_reply_fragments",
+        "final_state_invariants",
+        "approval_outcomes",
+    }
+
+
+def test_conversation_jsonl_round_trip_retains_messages() -> None:
+    case = RegressionCase(
+        case_id="agent-lab-case",
+        title="Conversation case",
+        tags=("agent-lab",),
+        input_state={},
+        expected={"no_repeated_questions": True},
+        conversation=({"role": "user", "text": "Plan my trip"},),
+    )
+
+    loaded = load_jsonl(jsonl([case]))[0]
+    assert loaded.conversation == case.conversation
+    assert loaded.to_eval_case().conversation == case.conversation

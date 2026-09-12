@@ -1244,6 +1244,11 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         else {},
                     ),
                 )
+        if envelope.metadata.get("agent_lab_mode") == "mock":
+            return (
+                "Mock mode keeps model calls disabled. Try the deterministic trip-intake flow "
+                "or switch this session to live mode."
+            )
         result = None
         try:
             recommendation_kwargs = {
@@ -1440,6 +1445,11 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             else:
                 reply = await editor_reply(coordinator, uow.repository, envelope, view)
             return await queue_reply(coordinator, uow.repository, envelope, reply)
+    if envelope.metadata.get("agent_lab_mode") == "mock":
+        return (
+            "Mock mode keeps model calls disabled. Try the deterministic trip-intake flow "
+            "or switch this session to live mode."
+        )
     if coordinator.planning_model is None:
         return "Text planning isn't configured yet. Use the itinerary editor to add a plan."
     from .trip_dna import load_owned_trip_dna

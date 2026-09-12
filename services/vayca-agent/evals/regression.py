@@ -26,6 +26,7 @@ class RegressionCase:
     tags: tuple[str, ...]
     input_state: Mapping[str, Any]
     expected: Mapping[str, Any]
+    conversation: tuple[Mapping[str, Any], ...] = ()
     source_run_id: str | None = None
     severity: str = "error"
     provenance: Mapping[str, Any] = field(default_factory=dict)
@@ -67,6 +68,7 @@ class RegressionCase:
             tags=self.tags,
             input_state=self.input_state,
             expected=self.expected,
+            conversation=self.conversation,
             provenance=self.provenance,
             eval_version=self.eval_version,
         )
@@ -74,6 +76,7 @@ class RegressionCase:
     def as_dict(self) -> dict[str, Any]:
         value = asdict(self)
         value["tags"] = list(self.tags)
+        value["conversation"] = [dict(message) for message in self.conversation]
         return value
 
 
@@ -99,6 +102,11 @@ def load_jsonl(value: str) -> list[RegressionCase]:
                     tags=tuple(raw.get("tags", [])),
                     input_state=raw.get("input_state", {}),
                     expected=raw.get("expected", {}),
+                    conversation=tuple(
+                        message
+                        for message in raw.get("conversation", [])
+                        if isinstance(message, Mapping)
+                    ),
                     source_run_id=raw.get("source_run_id"),
                     severity=str(raw.get("severity", "error")),
                     provenance=raw.get("provenance", {}),

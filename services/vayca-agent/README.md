@@ -113,6 +113,30 @@ Without `--output`, JSON is written to stdout. The exporter imports
 `vayca_agent.main:app` (and supports the `vayca_agent.api:app` compatibility
 location); it does not invent a document when the app cannot be imported.
 
+## Agent Lab
+
+The private operator Agent Lab exercises the same durable private inbox without
+WhatsApp or email. Enable it alongside the existing admin credentials:
+
+```sh
+AGENT_LAB_ENABLED=true ADMIN_USERNAME=operator ADMIN_PASSWORD='local-only' \
+  uv run python scripts/run_api.py
+uv run python scripts/run_inbox_worker.py --tenant-id 00000000-0000-0000-0000-00000000a001
+```
+
+Open `/admin/lab`, choose deterministic mock mode, and start with `Plan my trip`.
+The lab creates server-owned synthetic identities, polls the durable job, keeps
+actions approval-gated, and exports reviewed JSONL cases. Mock mode skips model
+calls; live mode is available only when the existing model router is configured.
+Replay an exported case with:
+
+```sh
+uv run python scripts/replay_agent_lab.py --cases ./agent-lab-case.jsonl --json
+```
+
+Feedback is review input, not truth. The lab does not auto-promote corrections,
+modify prompts, send external messages, or create new persistence tables.
+
 ## Checks
 
 ```sh
