@@ -92,6 +92,11 @@ _TELEMETRY_FIELDS = {
     "evidence_count",
     "source_ids",
     "run_id",
+    "route",
+    "reason_codes",
+    "pending_question",
+    "selected_trip_id",
+    "superseded",
 }
 
 
@@ -1278,6 +1283,24 @@ class ApplicationCoordinator:
         # Operational telemetry must not turn a successful user reply into a retry.
         try:
             async with self._unit_of_work() as uow:
+                if event == "turn_decision":
+                    run_id = _optional_uuid(details.get("run_id"))
+                    if run_id is not None:
+                        run = await uow.session.scalar(
+                            select(AgentRun).where(
+                                AgentRun.tenant_id == envelope.tenant_id,
+                                AgentRun.id == run_id,
+                                AgentRun.user_id == envelope.user_id,
+                            )
+                        )
+                        if run is not None:
+                            run.routing_decision = {
+                                "route": details.get("route"),
+                                "reason_codes": list(details.get("reason_codes") or []),
+                                "pending_question": details.get("pending_question"),
+                                "selected_trip_id": details.get("selected_trip_id"),
+                                "superseded": bool(details.get("superseded", False)),
+                            }
                 await _repo(uow).create_audit_log(
                     envelope.tenant_id,
                     actor_user_id=envelope.user_id,

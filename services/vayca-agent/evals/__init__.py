@@ -15,9 +15,20 @@ from .regression import RegressionCase
 from .traveler_harness import (
     TravelerCase,
     TravelerReport,
+    TurnObservation,
     load_traveler_cases,
     replay_traveler_case,
     replay_traveler_cases,
+)
+from .traveler_quality import (
+    EvidenceSpan,
+    PairwiseResult,
+    QualityJudgeResult,
+    QualityScores,
+    blind_pairwise,
+    hard_checks,
+    judge_quality,
+    quality_gate,
 )
 
 __all__ = [
@@ -28,6 +39,11 @@ __all__ = [
     "RegressionCase",
     "TravelerCase",
     "TravelerReport",
+    "TurnObservation",
+    "EvidenceSpan",
+    "PairwiseResult",
+    "QualityJudgeResult",
+    "QualityScores",
     "aggregate_reports",
     "classify_failure",
     "evaluate_case",
@@ -37,4 +53,8 @@ __all__ = [
     "load_traveler_cases",
     "replay_traveler_case",
     "replay_traveler_cases",
+    "blind_pairwise",
+    "hard_checks",
+    "judge_quality",
+    "quality_gate",
 ]

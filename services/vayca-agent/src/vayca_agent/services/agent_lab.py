@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from datetime import UTC, date, datetime
 from decimal import Decimal
 from enum import Enum
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
@@ -14,10 +15,12 @@ from langgraph.types import Command
 from sqlalchemy import func, select, text
 
 from vayca_agent.db.models import (
+    AgentEvaluation,
     AgentRun,
     Approval,
     Conversation,
     ExecutionRecord,
+    ImprovementCandidate,
     InboundWork,
     Message,
     ModelCall,
@@ -131,6 +134,309 @@ class AgentLab:
                 "the Agent Lab live-model budget is exhausted for today "
                 f"({snapshot['limit_usd']} USD)"
             )
+
+    async def evaluation_cloud_budget(self) -> dict[str, str | bool]:
+        settings = getattr(self.runtime, "settings", None)
+        limit = Decimal(str(getattr(settings, "eval_daily_cloud_budget_usd", Decimal("1.00"))))
+        day_start = datetime.now(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        async with self._uow() as uow:
+            used = await uow.session.scalar(
+                select(func.coalesce(func.sum(AgentEvaluation.estimated_cost), 0)).where(
+                    AgentEvaluation.tenant_id == LAB_TENANT_ID,
+                    AgentEvaluation.mode == "openai_compare",
+                    AgentEvaluation.created_at >= day_start,
+                )
+            )
+        used_usd = Decimal(str(used or 0))
+        remaining = max(limit - used_usd, Decimal("0"))
+        return {
+            "limit_usd": str(limit),
+            "used_usd": str(used_usd),
+            "remaining_usd": str(remaining),
+            "blocked": used_usd >= limit,
+        }
+
+    async def _enforce_cloud_eval_budget(self) -> None:
+        snapshot = await self.evaluation_cloud_budget()
+        if bool(snapshot["blocked"]):
+            raise AgentLabBudgetExceeded(
+                "the Agent Lab OpenAI comparison budget is exhausted for today "
+                f"({snapshot['limit_usd']} USD)"
+            )
+
+    @staticmethod
+    def _eval_cases():
+        from vayca_agent.evals.traveler_harness import load_traveler_cases
+
+        path = Path(__file__).resolve().parents[3] / "evals" / "traveler_golden.json"
+        return load_traveler_cases(path)
+
+    async def list_suites(self) -> dict[str, Any]:
+        """Return Git-backed suites and local judge availability."""
+
+        cases = self._eval_cases()
+        health = None
+        settings = getattr(self.runtime, "settings", None)
+        configured = str(getattr(settings, "eval_judge_model", "ollama:llama3.2"))
+        provider, separator, model = configured.partition(":")
+        if separator and provider == "ollama":
+            from vayca_agent.services.modeling import OllamaProvider
+
+            judge = OllamaProvider(
+                model,
+                base_url=getattr(settings, "ollama_base_url", "http://127.0.0.1:11434"),
+                timeout=3,
+            )
+            health = await judge.health()
+            await judge.aclose()
+        return {
+            "suites": [
+                {
+                    "suite_id": "traveler-protected",
+                    "title": "Protected traveler conversations",
+                    "case_count": len(cases),
+                    "cases": [
+                        {"case_id": case.case_id, "title": case.title, "tags": list(case.tags)}
+                        for case in cases
+                    ],
+                }
+            ],
+            "modes": ["mock", "ollama", "openai_compare"],
+            "judge": {"model": configured, "health": health},
+            "cloud_enabled": bool(getattr(settings, "eval_cloud_enabled", False)),
+            "cloud_budget": await self.evaluation_cloud_budget(),
+            "daily_cloud_budget_usd": str(
+                getattr(settings, "eval_daily_cloud_budget_usd", Decimal("1.00"))
+            ),
+        }
+
+    async def evaluate(
+        self,
+        *,
+        suite_id: str = "traveler-protected",
+        mode: str = "mock",
+        case_ids: list[str] | None = None,
+        session_id: UUID | None = None,
+        calibration_ok: bool = False,
+    ) -> dict[str, Any]:
+        """Replay a Git suite, then persist only compact synthetic summaries."""
+
+        if suite_id != "traveler-protected":
+            raise ValueError("unknown Agent Lab suite")
+        if mode not in {"mock", "ollama", "openai_compare"}:
+            raise ValueError("mode must be mock, ollama, or openai_compare")
+        if session_id is None:
+            session = await self.create_session("mock")
+            session_id = UUID(session["session_id"])
+        _conversation, user_id, _ = await self._session(session_id)
+        cases = self._eval_cases()
+        if case_ids:
+            wanted = set(case_ids)
+            cases = tuple(case for case in cases if case.case_id in wanted)
+        if not cases:
+            raise ValueError("no cases selected")
+        judge = None
+        close_judge = False
+        if mode == "ollama":
+            settings = getattr(self.runtime, "settings", None)
+            configured = str(getattr(settings, "eval_judge_model", "ollama:llama3.2"))
+            provider, separator, model = configured.partition(":")
+            if not separator or provider != "ollama" or not model:
+                raise ValueError("VAYCA_EVAL_JUDGE_MODEL must be ollama:<installed-model>")
+            from vayca_agent.services.modeling import OllamaProvider
+
+            judge = OllamaProvider(
+                model,
+                base_url=getattr(settings, "ollama_base_url", "http://127.0.0.1:11434"),
+                timeout=30,
+            )
+            close_judge = True
+        elif mode == "openai_compare":
+            settings = getattr(self.runtime, "settings", None)
+            if not getattr(settings, "eval_cloud_enabled", False) or not getattr(
+                settings, "openai_api_key", None
+            ):
+                raise ValueError("OpenAI comparison is disabled; enable it explicitly first")
+            await self._enforce_cloud_eval_budget()
+            if len(cases) > 3:
+                raise ValueError("OpenAI comparison is capped at three sampled cases")
+            from openai import AsyncOpenAI
+
+            from vayca_agent.services.modeling import OpenAIProvider
+
+            configured = str(getattr(settings, "eval_comparator_model", "openai:gpt-4o-mini"))
+            _, _, model = configured.partition(":")
+            client = AsyncOpenAI(
+                api_key=settings.openai_api_key.get_secret_value(), timeout=30, max_retries=0
+            )
+            judge = OpenAIProvider(client, model or configured)
+            close_judge = True
+        try:
+            from vayca_agent.evals.traveler_harness import replay_traveler_cases
+
+            reports = await replay_traveler_cases(
+                self.runtime,
+                cases,
+                mode="ollama" if mode in {"ollama", "openai_compare"} else "mock",
+                judge_provider=judge,
+                calibration_ok=calibration_ok,
+            )
+        finally:
+            if close_judge and judge is not None:
+                await judge.aclose()
+        summaries = []
+        async with self._uow() as uow:
+            for report in reports:
+                data = _json_safe(report.as_dict())
+                quality = report.quality or {}
+                summaries.append(
+                    {
+                        "case_id": report.case_id,
+                        "status": report.status,
+                        "hard_passed": not any(not check["passed"] for check in report.hard_checks),
+                        "quality_score": quality.get("mean_score"),
+                    }
+                )
+                evaluation = AgentEvaluation(
+                    tenant_id=LAB_TENANT_ID,
+                    created_by_user_id=user_id,
+                    suite_id=suite_id,
+                    case_id=report.case_id,
+                    candidate_version="working-tree",
+                    policy_version="traveler-policy-v1",
+                    mode=mode,
+                    status=report.status,
+                    hard_passed=not any(not check["passed"] for check in report.hard_checks),
+                    quality_score=quality.get("mean_score"),
+                    provider=quality.get("provider"),
+                    model=quality.get("model"),
+                    latency_ms=int(quality.get("latency_ms") or 0),
+                    estimated_cost=Decimal(str(quality.get("estimated_cost") or "0")),
+                    report_json=data,
+                    provenance={
+                        "source": "agent_lab",
+                        "synthetic": True,
+                        "redaction_status": "synthetic",
+                        "consent": False,
+                    },
+                )
+                uow.session.add(evaluation)
+                await uow.session.flush()
+                summaries[-1]["evaluation_id"] = str(evaluation.id)
+        statuses = {item["status"] for item in summaries}
+        status = (
+            "failed"
+            if "failed" in statuses
+            else "blocked"
+            if "blocked" in statuses
+            else "unverified"
+            if "unverified" in statuses
+            else "passed"
+        )
+        return {
+            "suite_id": suite_id,
+            "mode": mode,
+            "status": status,
+            "session_id": str(session_id),
+            "evaluations": summaries,
+        }
+
+    async def evaluation(self, evaluation_id: UUID, *, session_id: UUID) -> dict[str, Any]:
+        _conversation, user_id, _ = await self._session(session_id)
+        async with self._uow() as uow:
+            row = await uow.session.scalar(
+                select(AgentEvaluation).where(
+                    AgentEvaluation.tenant_id == LAB_TENANT_ID,
+                    AgentEvaluation.id == evaluation_id,
+                    AgentEvaluation.created_by_user_id == user_id,
+                )
+            )
+            if row is None:
+                raise NotFoundError("agent lab evaluation not found")
+            return {
+                "evaluation_id": str(row.id),
+                "suite_id": row.suite_id,
+                "case_id": row.case_id,
+                "mode": row.mode,
+                "status": row.status,
+                "hard_passed": row.hard_passed,
+                "quality_score": str(row.quality_score) if row.quality_score is not None else None,
+                "provider": row.provider,
+                "model": row.model,
+                "latency_ms": row.latency_ms,
+                "estimated_cost": str(row.estimated_cost),
+                "report": row.report_json,
+                "provenance": row.provenance,
+            }
+
+    async def accept_case(
+        self, case_id: str, *, session_id: UUID, note: str = ""
+    ) -> dict[str, Any]:
+        _conversation, user_id, _ = await self._session(session_id)
+        async with self._uow() as uow:
+            evaluation = await uow.session.scalar(
+                select(AgentEvaluation)
+                .where(
+                    AgentEvaluation.tenant_id == LAB_TENANT_ID,
+                    AgentEvaluation.case_id == case_id,
+                    AgentEvaluation.created_by_user_id == user_id,
+                )
+                .order_by(AgentEvaluation.created_at.desc())
+            )
+            if evaluation is None:
+                raise NotFoundError("agent lab case not found")
+            candidate = ImprovementCandidate(
+                tenant_id=LAB_TENANT_ID,
+                created_by_user_id=user_id,
+                case_id=case_id,
+                candidate_type="regression_case",
+                title=f"Regression case: {case_id}",
+                patch_json={
+                    "expected": "operator must review and add the redacted trace to Git",
+                    "evaluation_id": str(evaluation.id),
+                    "report": evaluation.report_json,
+                },
+                evaluation_json={"source_evaluation_id": str(evaluation.id)},
+                approval_note=note[:1000] or None,
+            )
+            uow.session.add(candidate)
+            await uow.session.flush()
+            return {
+                "candidate_id": str(candidate.id),
+                "status": candidate.status,
+                "case_id": candidate.case_id,
+                "requires_git_review": True,
+            }
+
+    async def decide_candidate(
+        self,
+        candidate_id: UUID,
+        *,
+        session_id: UUID,
+        approved: bool,
+        note: str = "",
+    ) -> dict[str, Any]:
+        _conversation, user_id, _ = await self._session(session_id)
+        async with self._uow() as uow:
+            candidate = await uow.session.scalar(
+                select(ImprovementCandidate).where(
+                    ImprovementCandidate.tenant_id == LAB_TENANT_ID,
+                    ImprovementCandidate.id == candidate_id,
+                    ImprovementCandidate.created_by_user_id == user_id,
+                )
+            )
+            if candidate is None:
+                raise NotFoundError("agent lab candidate not found")
+            if candidate.status != "draft":
+                raise ValueError("candidate has already been decided")
+            candidate.status = "approved" if approved else "rejected"
+            candidate.approved_by_user_id = user_id if approved else None
+            candidate.approval_note = note[:1000] or None
+            return {
+                "candidate_id": str(candidate.id),
+                "status": candidate.status,
+                "requires_git_review": True,
+            }
 
     async def _trigger_worker(self) -> dict[str, str]:
         if self.worker_launcher is None:
@@ -530,6 +836,10 @@ class AgentLab:
                 if active_trip_id
                 else None
             )
+            conversation_metadata = dict(conversation.metadata_json or {})
+            planning_state = conversation_metadata.get("itinerary_question")
+            drafts = conversation_metadata.get("itinerary_drafts")
+            draft = drafts.get(str(active_trip_id)) if isinstance(drafts, Mapping) else None
 
         transcript = [self._transcript_message(row) for row in messages]
         transcript.extend(
@@ -545,16 +855,48 @@ class AgentLab:
             for row in deliveries
         )
         transcript.sort(key=lambda item: (item["at"], item["id"]))
-        pending = conversation.metadata_json.get("pending_trip_creation") or {}
+        pending = conversation_metadata.get("pending_trip_creation") or {}
+        pending_flow = None
+        if isinstance(pending, Mapping):
+            pending_flow = {
+                "type": "trip_creation",
+                "question": pending.get("awaiting"),
+            }
+        elif isinstance(planning_state, Mapping):
+            from .sightseeing import question_for
+
+            question = question_for(
+                planning_state.get("answers", {}), planning_state.get("destination", "")
+            )
+            pending_flow = {
+                "type": "itinerary_questionnaire",
+                "question": question.get("key") if question else "confirmation",
+                "trip_id": planning_state.get("trip_id"),
+            }
+        itinerary = draft.get("itinerary") if isinstance(draft, Mapping) else None
+        preferences = (
+            itinerary.get("preferences")
+            if isinstance(itinerary, Mapping)
+            else conversation_metadata.get("sightseeing_preferences", {}).get(str(active_trip_id))
+        )
         final_state = {
             "trip_created": trip is not None,
-            "pending_question": pending.get("awaiting") if isinstance(pending, Mapping) else None,
+            "pending_question": (
+                pending.get("awaiting")
+                if isinstance(pending, Mapping)
+                else pending_flow.get("question")
+                if pending_flow
+                else None
+            ),
+            "pending_flow": pending_flow,
             "active_trip_id": str(trip.id) if trip is not None else None,
             "destination": trip.destination if trip is not None else None,
             "starts_on": str(trip.starts_on) if trip is not None else None,
             "ends_on": str(trip.ends_on) if trip is not None else None,
             "trip_count": len(trips),
             "trip_destinations": [item.destination for item in trips],
+            "preferences": preferences or {},
+            "itinerary": itinerary,
         }
         return {
             "session_id": str(session_id),
@@ -623,6 +965,7 @@ class AgentLab:
                     "prompt_version": run.prompt_version,
                     "policy_version": run.policy_version,
                     "router_version": run.router_version,
+                    "routing_decision": run.routing_decision,
                 }
                 for run in runs
             ],

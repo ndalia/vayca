@@ -134,6 +134,21 @@ Replay an exported case with:
 uv run python scripts/replay_agent_lab.py --cases ./agent-lab-case.jsonl --json
 ```
 
+Run the protected traveler suite directly against the same durable harness:
+
+```sh
+VAYCA_EVAL_JUDGE_MODEL=ollama:llama3.2 \
+uv run python scripts/run_traveler_eval.py --mode mock --json
+uv run python scripts/run_traveler_eval.py --mode ollama --calibration-ok --json
+```
+
+Mock mode is the pull-request gate and makes zero model calls. Ollama mode is
+local and reports `blocked` when Ollama is unavailable; semantic results remain
+`unverified` until the operator calibration set is accepted. OpenAI comparison
+requires `VAYCA_EVAL_CLOUD_ENABLED=true`, is capped at three cases, and is never
+an automatic fallback. Set `VAYCA_EVAL_DAILY_CLOUD_BUDGET_USD` to its hard daily
+estimate cap.
+
 Feedback is review input, not truth. The lab does not auto-promote corrections,
 modify prompts, send external messages, or create new persistence tables.
 

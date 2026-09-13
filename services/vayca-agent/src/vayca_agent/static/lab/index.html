@@ -33,6 +33,14 @@
               <option value="live">Live / routed model</option>
             </select></label
           >
+          <label
+            >Judge
+            <select id="eval-mode">
+              <option value="mock">Mock hard checks</option>
+              <option value="ollama">Local Ollama judge</option>
+              <option value="openai_compare">OpenAI comparator (capped)</option>
+            </select></label
+          >
           <button class="button" id="new-session" type="button">New session</button>
           <button class="button quiet" id="reset-session" type="button" disabled>Reset</button>
         </div>
@@ -41,6 +49,21 @@
         Create a synthetic session to begin.
       </p>
       <p class="panel-note" id="budget">Live-model budget: —</p>
+      <section class="panel eval-panel">
+        <div class="panel-heading">
+          <div>
+            <p class="eyebrow">EVALUATION</p>
+            <h2>Protected traveler suite</h2>
+          </div>
+          <button class="button" id="run-evaluation" type="button">Run suite</button>
+        </div>
+        <p class="panel-note" id="suite-health">Loading suite and judge health…</p>
+        <label class="check"
+          ><input id="calibrated" type="checkbox" /> I accepted the local judge calibration</label
+        >
+        <pre id="evaluation">No evaluation run yet.</pre>
+        <div id="evaluation-actions" class="stack"></div>
+      </section>
       <section class="lab-grid">
         <article class="panel conversation-panel">
           <div class="panel-heading">

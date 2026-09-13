@@ -44,6 +44,8 @@ def test_application_metadata_contains_required_tables_and_no_checkpoints() -> N
         "place_scores",
         "vision_boards",
         "vision_board_items",
+        "agent_evaluations",
+        "improvement_candidates",
     }
     assert required <= set(Base.metadata.tables)
     assert not any(name.startswith("checkpoint") for name in Base.metadata.tables)
@@ -206,6 +208,25 @@ def test_vision_boards_are_owner_scoped_and_undated() -> None:
     }
     columns = {column.name for column in boards.columns} | {column.name for column in items.columns}
     assert not {"starts_on", "ends_on", "starts_at", "ends_at"} & columns
+
+
+def test_agent_lab_records_are_tenant_scoped_and_reviewable() -> None:
+    evaluations = Base.metadata.tables["agent_evaluations"]
+    candidates = Base.metadata.tables["improvement_candidates"]
+    assert evaluations.c.report_json.nullable is False
+    assert evaluations.c.provenance.nullable is False
+    assert any(
+        constraint.name == "fk_agent_evaluations_creator_tenant"
+        for constraint in evaluations.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_improvement_candidates_creator_tenant"
+        for constraint in candidates.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_improvement_candidates_approver_tenant"
+        for constraint in candidates.foreign_key_constraints
+    )
 
 
 def test_database_url_normalization_accepts_standard_urls() -> None:

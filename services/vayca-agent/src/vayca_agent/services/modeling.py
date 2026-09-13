@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import json
 from base64 import b64encode
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -15,6 +16,8 @@ from decimal import Decimal
 from enum import StrEnum
 from time import monotonic
 from typing import Any, Protocol
+
+import httpx
 
 
 class ModelTier(StrEnum):
@@ -260,6 +263,161 @@ class LangChainProvider:
             result = close()
             if inspect.isawaitable(result):
                 await result
+
+
+class OllamaProvider:
+    """Small local Ollama adapter; it never sends data off the host."""
+
+    name = "ollama"
+
+    def __init__(
+        self,
+        model: str,
+        *,
+        base_url: str = "http://127.0.0.1:11434",
+        timeout: float = 20,
+        client: httpx.AsyncClient | None = None,
+    ) -> None:
+        self.model = model
+        self.base_url = base_url.rstrip("/")
+        self.timeout = timeout
+        self.client = client or httpx.AsyncClient(timeout=timeout)
+        self._owns_client = client is None
+
+    @staticmethod
+    def _messages(messages: Any) -> list[dict[str, str]]:
+        values = (
+            messages
+            if isinstance(messages, Sequence) and not isinstance(messages, (str, bytes))
+            else [messages]
+        )
+        result = []
+        for value in values:
+            if isinstance(value, Mapping):
+                role = value.get("role", "user")
+                content = value.get("content", "")
+            elif isinstance(value, (tuple, list)) and len(value) == 2:
+                role, content = value
+            else:
+                role, content = "user", value
+            result.append(
+                {
+                    "role": {"human": "user", "ai": "assistant"}.get(str(role), str(role)),
+                    "content": _content(content),
+                }
+            )
+        return result
+
+    async def _request(self, request: ModelRequest, *, schema: Any | None = None) -> ModelResponse:
+        started = monotonic()
+        payload: dict[str, Any] = {
+            "model": self.model,
+            "messages": self._messages(request.messages),
+            "stream": False,
+            "options": {"temperature": 0},
+        }
+        if request.max_output_tokens is not None:
+            payload["options"]["num_predict"] = request.max_output_tokens
+        if schema is not None:
+            payload["format"] = schema.model_json_schema()
+        try:
+            response = await self.client.post(f"{self.base_url}/api/chat", json=payload)
+            response.raise_for_status()
+            body = response.json()
+        except Exception as exc:
+            return ModelResponse(
+                provider=self.name,
+                model=self.model,
+                tier=ModelTier.FAST,
+                latency_ms=round((monotonic() - started) * 1000),
+                error=f"ollama_unavailable: {type(exc).__name__}",
+            )
+        message = body.get("message", {}) if isinstance(body, Mapping) else {}
+        text = str(message.get("content") or "") if isinstance(message, Mapping) else ""
+        input_tokens = int(body.get("prompt_eval_count") or 0) if isinstance(body, Mapping) else 0
+        output_tokens = int(body.get("eval_count") or 0) if isinstance(body, Mapping) else 0
+        result = ModelResponse(
+            provider=self.name,
+            model=self.model,
+            tier=ModelTier.FAST,
+            text=text,
+            input_tokens=max(input_tokens, 0),
+            output_tokens=max(output_tokens, 0),
+            latency_ms=round((monotonic() - started) * 1000),
+            provider_request_id=str(body.get("created_at") or "") or None
+            if isinstance(body, Mapping)
+            else None,
+            provider_metadata={"local": True, "base_url": self.base_url},
+        )
+        if schema is not None:
+            try:
+                value = text.strip()
+                if value.startswith("```"):
+                    value = value.strip("`").removeprefix("json").strip()
+                result.structured_output = schema.model_validate(json.loads(value))
+            except Exception as exc:
+                result.error = f"ollama_invalid_structured_output: {type(exc).__name__}"
+        return result
+
+    async def generate(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
+        result = await self._request(request)
+        result.tier = tier
+        return result
+
+    async def generate_structured(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
+        if request.response_schema is None:
+            raise ValueError("structured model requests require response_schema")
+        result = await self._request(request, schema=request.response_schema)
+        result.tier = tier
+        return result
+
+    async def stream(
+        self, request: ModelRequest, *, tier: ModelTier
+    ) -> AsyncIterator[ModelResponse]:
+        yield await self.generate(request, tier=tier)
+
+    def get_usage(self, response: ModelResponse) -> Mapping[str, int]:
+        return _normalized_usage(response)
+
+    def normalize_response(self, response: ModelResponse, *, tier: ModelTier) -> ModelResponse:
+        response.tier = tier
+        return response
+
+    def supports_tools(self) -> bool:
+        return False
+
+    def supports_reasoning(self) -> bool:
+        return False
+
+    def capabilities(self) -> Mapping[str, bool]:
+        return {"tools": False, "structured_output": True, "reasoning": False}
+
+    async def health(self) -> dict[str, Any]:
+        try:
+            response = await self.client.get(f"{self.base_url}/api/tags")
+            response.raise_for_status()
+            body = response.json()
+            models = body.get("models", []) if isinstance(body, Mapping) else []
+            names = [str(item.get("name")) for item in models if isinstance(item, Mapping)]
+            model_available = any(
+                name == self.model or name.split(":", 1)[0] == self.model for name in names
+            )
+            return {
+                "available": True,
+                "model": self.model,
+                "model_available": model_available,
+                "models": names,
+            }
+        except Exception as exc:
+            return {
+                "available": False,
+                "model": self.model,
+                "error": f"{type(exc).__name__}",
+            }
+
+    async def aclose(self) -> None:
+        if self._owns_client:
+            await self.client.aclose()
 
 
 class OpenAIProvider:

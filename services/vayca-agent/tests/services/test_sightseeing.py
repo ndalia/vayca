@@ -201,6 +201,59 @@ def test_day_trip_options_are_opt_in_and_use_a_full_day_block():
     assert includes_day_trip["days"][0]["schedule"][0]["visit_minutes"] == 300
 
 
+def test_requested_meals_are_separate_items_and_breakfast_can_start_before_activities():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-01"
+    options = example_options()[:2]
+    options.extend(
+        {
+            **example_options()[index],
+            "kind": "dining",
+            "title": f"Restaurant {index}",
+            "place_id": f"restaurant-{index}",
+            "categories": ["restaurant"],
+        }
+        for index in range(2, 5)
+    )
+    draft = build_day_draft(
+        options,
+        view,
+        SightseeingPreferences(
+            famous_share=1,
+            stops_per_day=2,
+            food_preferences="local food",
+            meal_slots=["breakfast", "lunch", "dinner"],
+        ),
+    )
+
+    day = draft["days"][0]
+    meals = [item for item in day["schedule"] if item.get("meal")]
+    assert day["anchor_count"] == 2
+    assert day["meal_count"] == 3
+    assert [item["meal"] for item in meals] == ["breakfast", "lunch", "dinner"]
+    assert meals[0]["starts_local"].endswith("T07:30")
+    assert not day["open_meal_windows"]
+
+
+def test_missing_meal_sources_leave_explicit_open_windows():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-01"
+    draft = build_day_draft(
+        [],
+        view,
+        SightseeingPreferences(
+            famous_share=1,
+            stops_per_day=2,
+            food_preferences="local food",
+            meal_slots=["lunch", "dinner"],
+        ),
+    )
+
+    day = draft["days"][0]
+    assert [item["meal"] for item in day["open_meal_windows"]] == ["lunch", "dinner"]
+    assert day["unfilled_stops"] == 4
+
+
 def test_scheduler_relaxes_cluster_only_after_the_day_has_no_local_fit():
     view = example_view()
     view["trip"]["ends_on"] = "2026-10-01"
@@ -458,6 +511,7 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
         "food_preferences",
         "vegetarian_scope",
         "local_cuisine",
+        "meal_location_preference",
         "transport_mode",
         "must_see",
         "plan_description",
@@ -471,6 +525,9 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
     dynamic = {question["key"]: question for question in vegetarian}
     assert parse_answer(dynamic["vegetarian_scope"], "Pure vegetarian/vegan only") == "strict"
     assert parse_answer(dynamic["local_cuisine"], "Yes, local cuisine") == "local"
+    assert parse_answer(dynamic["meal_location_preference"], "Destination picks") == (
+        "destination_restaurants"
+    )
     assert parse_answer(dynamic["walking_style"], "One walkable cluster") == "clustered"
     assert parse_answer(dynamic["max_walk_minutes"], "Up to 20 minutes") == 20
     assert parse_answer(dynamic["metro_preference"], "Whenever it saves time") == "time_saver"

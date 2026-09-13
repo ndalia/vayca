@@ -394,6 +394,7 @@ class Runtime:
 
         from .booking_evidence import evidence_query
         from .conversation_intent import INTENT_CHOICES, clarify, classify
+        from .conversation_state import decide_turn
 
         choice = INTENT_CHOICES.get(str(envelope.metadata.get("interactive_reply_id") or ""))
         if choice:
@@ -405,12 +406,41 @@ class Runtime:
             not _is_whatsapp(envelope) and envelope.provider != "private-api"
         ) or envelope.user_id is None:
             return None
+        decision_metadata = await self._turn_state_metadata(envelope)
+        decision = decide_turn(envelope.text, decision_metadata)
+        record = getattr(self.coordinator, "record_telemetry", None)
+        if callable(record):
+            await record(
+                envelope,
+                "turn_decision",
+                route=decision.route,
+                reason_codes=list(decision.reason_codes),
+                pending_question=decision.pending_question,
+                selected_trip_id=decision.selected_trip_id,
+                superseded=decision.superseded,
+                run_id=envelope.metadata.get("agent_run_id"),
+            )
+        planning_first = decision.route in {
+            "new_trip",
+            "trip_creation_answer",
+            "planning",
+            "planning_or_clarify",
+            "pending_answer_candidate",
+        }
+        plan_attempted = False
+        if planning_first and isinstance(self.coordinator, ApplicationCoordinator):
+            from .plan_conversation import plan_reply
+
+            plan_attempted = True
+            reply = await plan_reply(self.coordinator, envelope)
+            if reply is not None:
+                return reply
         intake = getattr(self.coordinator, "intake_reply", None)
         if callable(intake):
             reply = await intake(envelope)
             if reply is not None:
                 return reply
-        if isinstance(self.coordinator, ApplicationCoordinator):
+        if isinstance(self.coordinator, ApplicationCoordinator) and not plan_attempted:
             from .plan_conversation import plan_reply
 
             reply = await plan_reply(self.coordinator, envelope)
@@ -499,6 +529,41 @@ class Runtime:
         if intent == "weather":
             return await self._weather_reply(envelope.text, trip)
         return await self._flight_status_reply(envelope.text, trip)
+
+    async def _turn_state_metadata(self, envelope: IncomingEnvelope) -> Mapping[str, Any]:
+        """Read the scoped durable flow state before selecting a route."""
+
+        metadata = dict(envelope.metadata or {})
+        if not isinstance(self.coordinator, ApplicationCoordinator):
+            return metadata
+        conversation_id = None
+        if metadata.get("conversation_id"):
+            try:
+                conversation_id = UUID(str(metadata["conversation_id"]))
+            except (TypeError, ValueError):
+                conversation_id = None
+        async with self.coordinator._unit_of_work() as uow:
+            repo = uow.repository
+            conversation = await repo.find_conversation_for_message(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                conversation_id=conversation_id,
+                external_thread_id=envelope.external_thread_id,
+                reply_to_id=(str(metadata["reply_to_id"]) if metadata.get("reply_to_id") else None),
+            )
+            if conversation is not None and conversation.owner_user_id == envelope.user_id:
+                state = dict(conversation.metadata_json or {})
+                for key in ("pending_trip_creation", "itinerary_question", "active_trip_id"):
+                    if key in state:
+                        metadata[key] = state[key]
+            pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+            if pending is not None:
+                assignment = (pending.metadata_json or {}).get("pending_trip_assignment")
+                if assignment is not None:
+                    metadata["pending_trip_assignment"] = assignment
+        return metadata
 
     async def _flight_status_reply(self, text: str, trip: Mapping[str, object]) -> str:
         raw_items = trip.get("items")
@@ -1032,11 +1097,14 @@ def create_runtime(
 
         coordinator.routing_provider = GoogleRoutesProvider(places_key.get_secret_value())
     model = None
-    if getattr(settings, "openai_api_key", None):
-        from openai import AsyncOpenAI
+    from vayca_agent.config import ModelFactory
 
-        from vayca_agent.config import ModelFactory
-
+    has_openai = bool(getattr(settings, "openai_api_key", None))
+    configured_roles = ("fast", "balanced", "reasoning")
+    has_ollama = any(
+        str(settings.model_for(role)).partition(":")[0] == "ollama" for role in configured_roles
+    )
+    if has_openai or has_ollama:
         from .modeling import (
             LangChainProvider,
             ModelRouter,
@@ -1045,43 +1113,63 @@ def create_runtime(
             RoutedVisionTextModel,
         )
 
-        recommendation_client = AsyncOpenAI(
-            api_key=settings.openai_api_key.get_secret_value(), timeout=25, max_retries=0
-        )
-        coordinator.recommendation_client = recommendation_client
-        coordinator.recommendation_provider = OpenAIProvider(
-            recommendation_client, getattr(settings, "recommendation_model", "gpt-4.1-mini")
-        )
-        coordinator.recommendation_model = getattr(settings, "recommendation_model", "gpt-4.1-mini")
+        if has_openai:
+            from openai import AsyncOpenAI
+
+            recommendation_client = AsyncOpenAI(
+                api_key=settings.openai_api_key.get_secret_value(), timeout=25, max_retries=0
+            )
+            coordinator.recommendation_client = recommendation_client
+            coordinator.recommendation_provider = OpenAIProvider(
+                recommendation_client, getattr(settings, "recommendation_model", "gpt-4.1-mini")
+            )
+            coordinator.recommendation_model = getattr(
+                settings, "recommendation_model", "gpt-4.1-mini"
+            )
         factory = ModelFactory(settings)
-        fast_model = coordinator.planning_model or factory.create(
+
+        def role_model(role, **options):
+            configured = str(settings.model_for(role))
+            if configured.partition(":")[0] == "ollama" or has_openai:
+                return factory.create(role, **options)
+            return None
+
+        fast_model = coordinator.planning_model or role_model(
             "fast", max_tokens=800, max_retries=0, timeout=20
         )
-        balanced_model = factory.create("balanced", max_tokens=1000, max_retries=0, timeout=25)
-        reasoning_model = factory.create("reasoning", max_tokens=1400, max_retries=0, timeout=35)
+        balanced_model = role_model("balanced", max_tokens=1000, max_retries=0, timeout=25)
+        reasoning_model = role_model("reasoning", max_tokens=1400, max_retries=0, timeout=35)
         coordinator.planning_model = fast_model
-        coordinator.learning_model = coordinator.learning_model or factory.create(
+        coordinator.learning_model = coordinator.learning_model or role_model(
             "fast", max_tokens=250, max_retries=0, timeout=15
         )
-        coordinator.model_router = ModelRouter(
-            {
-                ModelTier.FAST: LangChainProvider(
-                    fast_model, name="openai", model_id=settings.model_for_tier("fast")
-                ),
-                ModelTier.BALANCED: LangChainProvider(
-                    balanced_model, name="openai", model_id=settings.model_for_tier("balanced")
-                ),
-                ModelTier.REASONING: LangChainProvider(
-                    reasoning_model, name="openai", model_id=settings.model_for_tier("reasoning")
-                ),
-            },
-            observer=coordinator.record_model_call,
-        )
-    if getattr(settings, "openai_api_key", None) and getattr(
-        settings, "openai_extraction_fallback", True
-    ):
-        from vayca_agent.config import ModelFactory
 
+        def provider_for(model_value, configured):
+            if model_value is None:
+                return None
+            if hasattr(model_value, "generate_structured"):
+                return model_value
+            return LangChainProvider(
+                model_value,
+                name=configured.partition(":")[0] or "openai",
+                model_id=configured,
+            )
+
+        providers = {
+            tier: provider
+            for tier, model_value, configured in (
+                (ModelTier.FAST, fast_model, settings.model_for_tier("fast")),
+                (ModelTier.BALANCED, balanced_model, settings.model_for_tier("balanced")),
+                (ModelTier.REASONING, reasoning_model, settings.model_for_tier("reasoning")),
+            )
+            if (provider := provider_for(model_value, configured)) is not None
+        }
+        if providers:
+            coordinator.model_router = ModelRouter(
+                providers,
+                observer=coordinator.record_model_call,
+            )
+    if has_openai and getattr(settings, "openai_extraction_fallback", True):
         model = ModelFactory(settings).create("extractor")
     document_parser = AnyDocTextModel()
     fallback_vision_model = (
@@ -1188,6 +1276,7 @@ def _query_intent(text: str) -> str | None:
         return "trip"
     if disruption_signal and not question:
         return None
+
     if re.search(r"\b(?:weather|forecast|rain(?:y|ing)?|temperatures?|snow(?:y|ing)?)\b", lowered):
         return "weather"
     if any(word in lowered for word in ("traveler", "travellers", "passenger", "who is")):

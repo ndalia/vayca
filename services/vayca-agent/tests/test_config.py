@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from typing import Any
 
+import pytest
+
 from vayca_agent.config import ModelFactory, Settings
 
 
@@ -29,6 +31,22 @@ def test_model_tiers_are_configurable_independently() -> None:
     assert settings.model_for_tier("fast") == "openai:fast"
     assert settings.model_for_tier("balanced") == "openai:balanced"
     assert settings.model_for_tier("reasoning") == "anthropic:reasoning"
+
+
+@pytest.mark.asyncio
+async def test_model_factory_builds_local_ollama_adapter_without_openai_credentials():
+    settings = Settings(
+        VAYCA_MODEL_FAST="ollama:llama3.2",
+        VAYCA_OLLAMA_BASE_URL="http://ollama.test",
+        OPENAI_API_KEY=None,
+    )
+
+    model = ModelFactory(settings).create("fast")
+
+    assert model.name == "ollama"
+    assert model.model == "llama3.2"
+    assert model.base_url == "http://ollama.test"
+    await model.aclose()
 
 
 def test_google_api_key_alias_configures_places():

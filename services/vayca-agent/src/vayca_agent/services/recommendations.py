@@ -657,7 +657,7 @@ async def recommend(
     if sightseeing:
         requested_limit = min(
             180,
-            len(trip_days(view)) * (sightseeing.stops_per_day + int(sightseeing.include_meals)) * 2,
+            len(trip_days(view)) * (sightseeing.stops_per_day + len(sightseeing.meal_slots)) * 2,
         )
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,

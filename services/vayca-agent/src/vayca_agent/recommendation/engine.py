@@ -545,7 +545,7 @@ class RecommendationEngine:
             # Keep enough sourced meal alternatives for the trip without letting them crowd out
             # the activity set that the day planner needs.
             max_dining = max(
-                request.planning_days + 1
+                request.planning_days * len(request.sightseeing.meal_slots) + 1
                 if request.planning_days is not None
                 else request.limit // (request.sightseeing.stops_per_day + 1) // 2 + 1,
                 1,

@@ -322,6 +322,12 @@ class SightseeingPreferences(DomainModel):
     )
 
     food_preferences: str = Field(default="", max_length=200)
+    meal_slots: list[Literal["breakfast", "lunch", "dinner", "coffee"]] = Field(
+        default_factory=lambda: ["lunch"], max_length=4
+    )
+    meal_location_preference: Literal["near_activities", "destination_restaurants"] = (
+        "near_activities"
+    )
     vegetarian_scope: Literal["strict", "options"] | None = None
     local_cuisine: Literal["local", "open", "none"] | None = None
     plan_description: str = Field(default="", max_length=500)
@@ -341,9 +347,16 @@ class SightseeingPreferences(DomainModel):
             raise ValueError("Name up to eight places, each under 100 characters")
         return list(dict.fromkeys(name.strip() for name in value))
 
+    @field_validator("meal_slots")
+    @classmethod
+    def unique_meal_slots(cls, value):
+        return list(dict.fromkeys(value))
+
     @property
     def include_meals(self):
-        return bool(self.food_preferences and self.food_preferences != "skip meal stops")
+        return bool(
+            self.food_preferences and self.food_preferences != "skip meal stops" and self.meal_slots
+        )
 
     @field_validator("interests")
     @classmethod

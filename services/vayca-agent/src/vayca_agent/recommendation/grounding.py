@@ -78,12 +78,12 @@ class GoogleGroundingProvider:
                     )
                     if part
                 )
+                meal_words = ", ".join(preferences.meal_slots) or "lunch and dinner"
                 queries.append(
                     (
                         "restaurant",
-                        f"Find {count} {food} {dining_style} lunch restaurants and cafes "
-                        f"in {destination}, "
-                        "with short descriptions.",
+                        f"Find {count} {food} {dining_style} {meal_words} restaurants and cafes "
+                        f"in {destination}, with short descriptions.",
                     )
                 )
         else:

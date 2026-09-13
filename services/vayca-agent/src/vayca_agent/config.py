@@ -73,6 +73,30 @@ class Settings(BaseSettings):
             "AGENT_LAB_DAILY_MODEL_BUDGET_USD", "VAYCA_AGENT_LAB_DAILY_MODEL_BUDGET_USD"
         ),
     )
+    eval_judge_model: str = Field(
+        default="ollama:llama3.2",
+        validation_alias=AliasChoices("VAYCA_EVAL_JUDGE_MODEL", "EVAL_JUDGE_MODEL"),
+    )
+    eval_comparator_model: str = Field(
+        default="openai:gpt-4o-mini",
+        validation_alias=AliasChoices("VAYCA_EVAL_COMPARATOR_MODEL", "EVAL_COMPARATOR_MODEL"),
+    )
+    eval_cloud_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices("VAYCA_EVAL_CLOUD_ENABLED", "EVAL_CLOUD_ENABLED"),
+    )
+    eval_daily_cloud_budget_usd: Decimal = Field(
+        default=Decimal("1.00"),
+        ge=0,
+        le=1000,
+        validation_alias=AliasChoices(
+            "VAYCA_EVAL_DAILY_CLOUD_BUDGET_USD", "EVAL_DAILY_CLOUD_BUDGET_USD"
+        ),
+    )
+    ollama_base_url: str = Field(
+        default="http://127.0.0.1:11434",
+        validation_alias=AliasChoices("VAYCA_OLLAMA_BASE_URL", "OLLAMA_BASE_URL"),
+    )
     agent_lab_worker_project_id: str | None = Field(
         default=None,
         validation_alias=AliasChoices(
@@ -325,6 +349,17 @@ class ModelFactory:
         provider, separator, model = configured.partition(":")
         if not separator:
             provider, model = "openai", configured
+        if provider == "ollama":
+            from vayca_agent.services.modeling import OllamaProvider
+
+            timeout = float(model_options.pop("timeout", 20))
+            model_options.pop("max_tokens", None)
+            model_options.pop("max_retries", None)
+            return OllamaProvider(
+                model,
+                base_url=self.settings.ollama_base_url,
+                timeout=timeout,
+            )
         kwargs: dict[str, Any] = {}
         if provider == "openai" and self.settings.openai_api_key:
             kwargs["api_key"] = self.settings.openai_api_key.get_secret_value()

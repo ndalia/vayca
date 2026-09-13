@@ -33,6 +33,8 @@ from vayca_agent.api.principal import PrincipalAssertionError, verify_principal_
 from vayca_agent.api.schemas import (
     AccessSessionRequest,
     AgentLabApprovalRequest,
+    AgentLabCandidateDecisionRequest,
+    AgentLabEvaluationRequest,
     AgentLabExportRequest,
     AgentLabFeedbackRequest,
     AgentLabMessageRequest,
@@ -901,6 +903,116 @@ def create_app(
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
         return JSONResponse(content={"case": result, "jsonl": jsonl})
+
+    @app.get("/v1/admin/lab/suites", include_in_schema=False)
+    async def agent_lab_suites(
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        return JSONResponse(
+            content=_jsonable(await lab.list_suites()),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/admin/lab/evaluations", include_in_schema=False)
+    async def agent_lab_evaluation(
+        body: AgentLabEvaluationRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        from vayca_agent.services.agent_lab import AgentLabBudgetExceeded
+
+        try:
+            result = await lab.evaluate(
+                suite_id=body.suite_id,
+                mode=body.mode,
+                case_ids=body.case_ids,
+                session_id=body.session_id,
+                calibration_ok=body.calibration_ok,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except AgentLabBudgetExceeded as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+                headers={"Retry-After": "3600"},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
+
+    @app.get("/v1/admin/lab/evaluations/{evaluation_id}", include_in_schema=False)
+    async def agent_lab_evaluation_detail(
+        evaluation_id: UUID,
+        request: Request,
+        session_id: UUID = Query(...),
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.evaluation(evaluation_id, session_id=session_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab evaluation not found") from exc
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/admin/lab/cases/{case_id}/accept", include_in_schema=False)
+    async def agent_lab_accept_case(
+        case_id: str,
+        body: AgentLabCandidateDecisionRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.accept_case(case_id, session_id=body.session_id, note=body.note)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab case not found") from exc
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
+
+    @app.post("/v1/admin/lab/candidates/{candidate_id}/approve", include_in_schema=False)
+    async def agent_lab_approve_candidate(
+        candidate_id: UUID,
+        body: AgentLabCandidateDecisionRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.decide_candidate(
+                candidate_id,
+                session_id=body.session_id,
+                approved=True,
+                note=body.note,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab candidate not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(content=_jsonable(result))
+
+    @app.post("/v1/admin/lab/candidates/{candidate_id}/reject", include_in_schema=False)
+    async def agent_lab_reject_candidate(
+        candidate_id: UUID,
+        body: AgentLabCandidateDecisionRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.decide_candidate(
+                candidate_id,
+                session_id=body.session_id,
+                approved=False,
+                note=body.note,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab candidate not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(content=_jsonable(result))
 
     @app.get("/v1/admin/costs", include_in_schema=False)
     async def admin_costs(

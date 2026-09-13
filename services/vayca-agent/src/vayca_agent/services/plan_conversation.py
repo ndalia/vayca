@@ -17,7 +17,13 @@ from vayca_agent.recommendation.intent import is_trip_planning_request
 from .outbox import queue_reply
 from .planning_extraction import extract_planning_answers
 from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
-from .sightseeing import parse_answer, planning_questions, question_for, trip_days
+from .sightseeing import (
+    meal_slots_from_text,
+    parse_answer,
+    planning_questions,
+    question_for,
+    trip_days,
+)
 from .trip_creation import (
     TripCreation,
     is_trip_creation_request,
@@ -40,6 +46,17 @@ def planning_confirmation(answers):
         f"• Interests: {', '.join(answers['interests'])}",
         f"• Food: {answers['food_preferences']}",
     ]
+    if answers.get("meal_slots"):
+        details.append("• Meal stops: " + ", ".join(answers["meal_slots"]))
+    if answers.get("meal_location_preference"):
+        details.append(
+            "• Meal location: "
+            + (
+                "near the day's activities"
+                if answers["meal_location_preference"] == "near_activities"
+                else "destination restaurants"
+            )
+        )
     if answers.get("vegetarian_scope"):
         details.append(
             "• Vegetarian dining: "
@@ -130,6 +147,7 @@ def _planning_answer_acknowledgement(answers):
     labels = {
         "interests": "your interests",
         "food_preferences": "your food preferences",
+        "meal_location_preference": "where to place meals",
         "local_cuisine": "local cuisine",
         "walking_style": "nearby stops",
         "neighborhood_strategy": "your neighborhood preference",
@@ -140,6 +158,18 @@ def _planning_answer_acknowledgement(answers):
     }
     found = [labels[key] for key in answers if key in labels]
     return ", ".join(dict.fromkeys(found))
+
+
+def _finalize_planning_answers(answers):
+    """Persist an explicit meal policy so drafts do not fall back to one lunch."""
+
+    result = dict(answers)
+    if "meal_slots" not in result:
+        food = str(result.get("food_preferences") or "")
+        result["meal_slots"] = (
+            [] if food == "skip meal stops" else meal_slots_from_text(food, default=True)
+        )
+    return result
 
 
 async def _planning_context(repo, conversation, planning, envelope):
@@ -1122,7 +1152,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         return await queue_reply(
                             coordinator, repo, envelope, prompt, choices=choices
                         )
-                    planning_answers = planning["answers"]
+                    planning_answers = _finalize_planning_answers(planning["answers"])
                     metadata = {
                         **metadata,
                         "itinerary_question": None,
@@ -1779,6 +1809,11 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 for day in draft["days"][:3]:
                     names = [result["options"][i]["title"][:35] for i in day["option_indices"]]
                     lines.append(f"\n{day['date'][5:]} · " + (" → ".join(names) or "Open time"))
+                    open_meals = day.get("open_meal_windows") or []
+                    if open_meals:
+                        lines.append(
+                            "Open meal windows: " + ", ".join(item["meal"] for item in open_meals)
+                        )
                 if len(draft["days"]) > 3:
                     lines.append(f"\nAll {len(draft['days'])} days are in your plan link.")
                 lines.append(
@@ -1907,15 +1942,16 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
         if router is None:
             if coordinator.planning_model is None:
                 raise ValueError("planning model is not configured")
-            router = ModelRouter(
-                {
-                    ModelTier.BALANCED: LangChainProvider(
-                        coordinator.planning_model,
-                        name="configured",
-                        model_id="configured",
-                    )
-                }
+            configured_provider = (
+                coordinator.planning_model
+                if hasattr(coordinator.planning_model, "generate_structured")
+                else LangChainProvider(
+                    coordinator.planning_model,
+                    name="configured",
+                    model_id="configured",
+                )
             )
+            router = ModelRouter({ModelTier.BALANCED: configured_provider})
         routed = await router.generate_structured(
             ModelRequest(
                 messages=[("system", PROMPT), ("human", json.dumps(context))],

@@ -34,8 +34,9 @@ QUESTIONS = (
     {
         "key": "food_preferences",
         "text": "What food would you enjoy? Name cuisines and dietary needs "
-        "(up to 200 characters). "
-        "I'll include a nearby lunch stop, unless you skip meals. "
+        "and tell me which meal stops you want: breakfast, lunch, dinner, or coffee "
+        "(up to 200 characters). If you don't specify, I'll include lunch and dinner. "
+        "Say skip meals if you want to keep food open. "
         "Confirm allergies with each venue.",
         "options": ["Local food", "Vegetarian", "Skip meal stops"],
         "values": ["local food", "vegetarian", "skip meal stops"],
@@ -116,6 +117,16 @@ QUESTIONS = (
     },
 )
 
+MEAL_LOCATION_QUESTION = {
+    "key": "meal_location_preference",
+    "text": (
+        "Should meal stops stay close to that day's activities, or should I prioritize "
+        "destination restaurants even when they require a detour?"
+    ),
+    "options": ["Near activities", "Destination picks"],
+    "values": ["near_activities", "destination_restaurants"],
+}
+
 CONVERSATIONAL_QUESTION = {
     "key": "plan_description",
     "text": (
@@ -189,6 +200,8 @@ def planning_questions(destination="", answers=None):
                 else [VEGETARIAN_QUESTIONS[1]]
             )
             questions[insert_at:insert_at] = [dict(question) for question in follow_ups]
+            insert_at += len(follow_ups)
+            questions[insert_at:insert_at] = [dict(MEAL_LOCATION_QUESTION)]
     style_index = next(
         index for index, question in enumerate(questions) if question["key"] == "walking_style"
     )
@@ -238,7 +251,15 @@ def parse_answer(question, text, choice=None):
             "no": "pause",
         }.get(text)
     if question["key"] == "food_preferences":
-        if text in {"no", "none", "skip", "no food", "no meals", "no meal stops"}:
+        if text in {
+            "no",
+            "none",
+            "skip",
+            "skip meals",
+            "no food",
+            "no meals",
+            "no meal stops",
+        }:
             return "skip meal stops"
         return original if 1 <= len(original) <= 200 else None
     if question["key"] == "shopping_interests":
@@ -250,6 +271,12 @@ def parse_answer(question, text, choice=None):
             return "stay_local"
         if re.search(r"\b(?:day trips?|outside|nearby towns?|elsewhere)\b", text):
             return "include_day_trips"
+        return None
+    if question["key"] == "meal_location_preference":
+        if re.search(r"near|close|activity|activities", text):
+            return "near_activities"
+        if re.search(r"destination|detour|citywide|anywhere", text):
+            return "destination_restaurants"
         return None
     if question["key"] == "vegetarian_scope":
         if _is_vegetarian_food(text) and re.search(r"\b(?:pure|strict|only|fully)\b", text):
@@ -375,6 +402,27 @@ def parse_answer(question, text, choice=None):
     return None
 
 
+def meal_slots_from_text(text: str, *, default: bool = True) -> list[str]:
+    """Extract meal coverage without treating a venue suggestion as a commitment."""
+
+    lowered = text.casefold()
+    if re.search(r"\b(?:skip|no|without)\s+(?:meal|meals|food|meal stops?)\b", lowered):
+        return []
+    slots = [
+        slot
+        for slot, pattern in (
+            ("breakfast", r"\bbreakfast\b"),
+            ("lunch", r"\blunch\b"),
+            ("dinner", r"\bdinner\b"),
+            ("coffee", r"\b(?:coffee|cafe|café)\b"),
+        )
+        if re.search(pattern, lowered)
+    ]
+    if slots:
+        return slots
+    return ["lunch", "dinner"] if default else ["lunch"]
+
+
 def trip_days(view):
     start = date.fromisoformat(view["trip"]["starts_on"])
     end = date.fromisoformat(view["trip"]["ends_on"])
@@ -444,7 +492,32 @@ def _visit_minutes(option):
     return 60
 
 
-def _busy_windows(existing, day, timezone, include_meals=False):
+def _meal_window(slot):
+    return {
+        "breakfast": (450, 570),
+        "lunch": (720, 840),
+        "coffee": (900, 990),
+        "dinner": (1110, 1290),
+    }[slot]
+
+
+def _open_meal_window(day, slot):
+    start, end = _meal_window(slot)
+    return {
+        "kind": "dining",
+        "meal": slot,
+        "title": f"Open {slot} window",
+        "starts_local": f"{day}T{start // 60:02d}:{start % 60:02d}",
+        "ends_local": f"{day}T{end // 60:02d}:{end % 60:02d}",
+        "visit_minutes": end - start,
+        "travel_minutes": None,
+        "travel_source": "unknown_transfer",
+        "travel_mode": None,
+        "open_window": True,
+    }
+
+
+def _busy_windows(existing, day, timezone, include_meals=False, meal_slots=None):
     midnight = datetime.fromisoformat(day)
     fixed, busy, warnings = [], [], []
     for item in existing:
@@ -479,24 +552,28 @@ def _busy_windows(existing, day, timezone, include_meals=False):
     if fixed:
         warnings.append("Travel to existing bookings is unknown; buffers are estimates.")
     if not any(i.get("kind") == "dining" for i in fixed):
-        busy.append(
-            (720, 840) if include_meals else (750, 810)
-        )  # Keep a lunch break unless a meal is already planned.
+        slots = meal_slots or (["lunch"] if include_meals else [])
+        if slots:
+            busy.extend(
+                _meal_window(slot) for slot in slots if slot in {"breakfast", "lunch", "coffee"}
+            )
+        else:
+            busy.append((750, 810))  # Keep the legacy midday breathing room.
     return fixed, sorted(busy), warnings
 
 
-def _fit_stop(option, day, earliest, busy):
+def _fit_stop(option, day, earliest, busy, *, latest=1080, day_start=540):
     windows, status = _opening_windows(option, day)
     duration = _visit_minutes(option)
     if option.get("day_trip") is True:
         # A day trip is one full-day block; its meal break happens within the outing.
         busy = [window for window in busy if window not in {(720, 840), (750, 810)}]
     for opened, closed in windows:
-        start = max(540, earliest, opened)
+        start = max(day_start, earliest, opened)
         for lower, upper in busy:
             if start < upper and start + duration > lower:
                 start = upper
-        if start + duration <= min(1080, closed):
+        if start + duration <= min(latest, closed):
             return int(start), duration, status
     return None
 
@@ -666,14 +743,14 @@ def _cluster_transfers(schedule):
     ]
 
 
-def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
+def fit_meal(options, meals, schedule, day, fixed, timezone, preferences, slot):
     from vayca_agent.recommendation.intent import parse_recommendation_query
 
     _, dietary = parse_recommendation_query(preferences.food_preferences)
-    _, busy, _ = _busy_windows(fixed, day, timezone)
-    # Remove the synthetic meal break; scheduled attractions and actual commitments stay blocked.
-    if not any(i.get("kind") == "dining" for i in fixed):
-        busy.remove((750, 810))
+    _, busy, _ = _busy_windows(fixed, day, timezone, meal_slots=[slot])
+    meal_window = _meal_window(slot)
+    # Remove the synthetic meal window; scheduled attractions and commitments stay blocked.
+    busy = [window for window in busy if window != meal_window]
 
     def minute(value):
         return int(value[11:13]) * 60 + int(value[14:16])
@@ -684,7 +761,11 @@ def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
         if not set(dietary.dietary_required).issubset(option.get("dietary_features", [])):
             continue
         distances = [_distance(option, options[stop["option_index"]]) for stop in schedule]
-        if distances and min(distances) > 3:
+        if (
+            preferences.meal_location_preference == "near_activities"
+            and distances
+            and min(distances) > 3
+        ):
             continue
         protected = list(busy)
         for stop in schedule:
@@ -693,8 +774,15 @@ def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
             protected.append(
                 (minute(stop["starts_local"]) - transfer, minute(stop["ends_local"]) + transfer)
             )
-        fit = _fit_stop(option, day, 720, sorted(protected))
-        if fit and fit[0] + fit[1] <= 840:
+        fit = _fit_stop(
+            option,
+            day,
+            meal_window[0],
+            sorted(protected),
+            latest=meal_window[1],
+            day_start=0,
+        )
+        if fit:
             choices.append((min(distances, default=0), index, fit))
     if not choices:
         return None
@@ -708,8 +796,14 @@ def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
         "travel_source": "unknown_transfer",
         "travel_mode": preferences.transport_mode,
         "hours_status": hours,
-        "meal": "lunch",
+        "meal": slot,
     }
+
+
+def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
+    """Backward-compatible lunch helper for existing draft callers."""
+
+    return fit_meal(options, meals, schedule, day, fixed, timezone, preferences, "lunch")
 
 
 def build_day_draft(
@@ -726,7 +820,11 @@ def build_day_draft(
     capacities = []
     for day in days:
         fixed, busy, warnings = _busy_windows(
-            existing, day, view["trip"].get("timezone"), preferences.include_meals
+            existing,
+            day,
+            view["trip"].get("timezone"),
+            preferences.include_meals,
+            preferences.meal_slots if preferences.include_meals else None,
         )
         occupied = sum(
             i.get("kind")
@@ -741,6 +839,7 @@ def build_day_draft(
             (day, fixed, max(0, preferences.stops_per_day - occupied), busy, warnings)
         )
     target = sum(capacity for _, _, capacity, _, _ in capacities)
+    meal_target = 0
     known_titles = {i["title"].casefold().strip() for i in existing}
     candidates, meals, seen = [], [], set()
     for index, option in enumerate(options):
@@ -877,14 +976,26 @@ def build_day_draft(
                 }
             )
         open_activities = capacity - len(stops)
-        meal_needed = (
-            preferences.include_meals
+        requested_meals = (
+            list(preferences.meal_slots)
+            if preferences.include_meals
             and not any(i.get("kind") == "dining" for i in fixed)
             and not any(options[index].get("day_trip") is True for index in stops)
+            else []
         )
-        if meal_needed:
-            meal = fit_lunch(
-                options, meals, schedule, day, fixed, view["trip"].get("timezone"), preferences
+        meal_target += len(requested_meals)
+        missing_meals = 0
+        open_meals = []
+        for meal_slot in requested_meals:
+            meal = fit_meal(
+                options,
+                meals,
+                schedule,
+                day,
+                fixed,
+                view["trip"].get("timezone"),
+                preferences,
+                meal_slot,
             )
             if meal:
                 schedule.append(meal)
@@ -911,10 +1022,12 @@ def build_day_draft(
                             route_matrix,
                         )
             else:
+                missing_meals += 1
+                open_meals.append(_open_meal_window(day, meal_slot))
                 warnings.append(
-                    "Lunch left open: no nearby food option fits your preferences and time."
+                    f"{meal_slot.title()} left open: no sourced food option fits your "
+                    "preferences and time."
                 )
-            target += 1
         if spread_fallback:
             warnings.append("Some stops are farther apart than your preferred daily cluster.")
         if any(s["hours_status"] == "unknown" for s in schedule):
@@ -944,8 +1057,11 @@ def build_day_draft(
                 "date": day,
                 "option_indices": stops,
                 "existing_item_ids": [i["id"] for i in fixed],
-                "unfilled_stops": open_activities
-                + int(meal_needed and not any(options[i].get("kind") == "dining" for i in stops)),
+                "anchor_count": sum(options[i].get("kind") != "dining" for i in stops),
+                "meal_count": sum(options[i].get("kind") == "dining" for i in stops),
+                "requested_meal_slots": requested_meals,
+                "open_meal_windows": open_meals,
+                "unfilled_stops": open_activities + missing_meals,
                 "schedule": schedule,
                 "transfers": _cluster_transfers(schedule),
                 "cluster_id": f"day-{day_index + 1}",
@@ -977,13 +1093,17 @@ def build_day_draft(
         "food_summary": preferences.food_preferences
         if preferences.include_meals
         else "Meals left open",
+        "meal_slots": list(preferences.meal_slots) if preferences.include_meals else [],
+        "meal_target": meal_target,
         "shopping_summary": preferences.shopping_interests or "No shopping goals",
         "transport_mode": preferences.transport_mode,
         "passive_signals": passive_signals or {},
-        "target_count": target,
+        "target_count": target + meal_target,
         "planned_count": len(selected),
         "famous_count": sum(options[i].get("discovery_lane") == "famous" for i in selected),
-        "notice": "Provisional 9am–6pm plan in the trip's timezone, with a meal break. "
+        "notice": "Provisional day plan in the trip's timezone. Activities are separate from "
+        "sourced meal stops; an unavailable meal remains an open window rather than an invented "
+        "venue. "
         "Stops are clustered before timing; travel times are verified only when a bounded route "
         "check is available, otherwise they are estimates. "
         "Regular opening hours are checked when "

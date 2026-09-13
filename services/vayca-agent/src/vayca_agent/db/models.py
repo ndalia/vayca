@@ -1071,6 +1071,73 @@ class UserFeedback(UUIDMixin, TenantMixin, Base):
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
 
 
+class AgentEvaluation(UUIDMixin, TenantMixin, Base):
+    """Redacted, tenant-scoped evaluation summary; raw traces stay in Git artifacts."""
+
+    __tablename__ = "agent_evaluations"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_agent_evaluations_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "created_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_agent_evaluations_creator_tenant",
+        ),
+        Index("ix_agent_evaluations_suite_created", "tenant_id", "suite_id", "created_at"),
+        Index("ix_agent_evaluations_case_created", "tenant_id", "case_id", "created_at"),
+    )
+
+    created_by_user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    suite_id: Mapped[str] = mapped_column(String(120), nullable=False)
+    case_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    candidate_version: Mapped[str] = mapped_column(String(200), nullable=False)
+    policy_version: Mapped[str] = mapped_column(String(120), nullable=False)
+    mode: Mapped[str] = mapped_column(String(32), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    hard_passed: Mapped[bool] = mapped_column(Boolean, nullable=False)
+    quality_score: Mapped[Decimal | None] = mapped_column(Numeric(5, 3), nullable=True)
+    provider: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    latency_ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    estimated_cost: Mapped[Decimal] = mapped_column(
+        Numeric(12, 8), default=Decimal("0"), nullable=False
+    )
+    report_json: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+
+
+class ImprovementCandidate(UUIDMixin, TenantMixin, Base):
+    """Reviewable change proposal; approval never mutates source or production directly."""
+
+    __tablename__ = "improvement_candidates"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_improvement_candidates_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "created_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_improvement_candidates_creator_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "approved_by_user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="RESTRICT",
+            name="fk_improvement_candidates_approver_tenant",
+        ),
+        Index("ix_improvement_candidates_status", "tenant_id", "status", "created_at"),
+    )
+
+    created_by_user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    case_id: Mapped[str] = mapped_column(String(200), nullable=False)
+    candidate_type: Mapped[str] = mapped_column(String(80), nullable=False)
+    title: Mapped[str] = mapped_column(String(200), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), default="draft", nullable=False)
+    patch_json: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    evaluation_json: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    approval_note: Mapped[str | None] = mapped_column(String(1000), nullable=True)
+    approved_by_user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+
+
 class PlaceRecord(UUIDMixin, TenantMixin, Base):
     """Canonical VAYCA place identity, independent of any provider."""
 
@@ -2210,6 +2277,7 @@ for _model in (
 
 __all__ = [
     "Approval",
+    "AgentEvaluation",
     "AuditLog",
     "Base",
     "ChannelIdentity",
@@ -2225,6 +2293,7 @@ __all__ = [
     "GraphRelationship",
     "GraphRelationshipType",
     "Invitation",
+    "ImprovementCandidate",
     "JSON_TYPE",
     "Message",
     "MonitoringObservation",

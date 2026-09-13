@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import json
 from dataclasses import asdict, dataclass
+from hashlib import sha256
 from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+from vayca_agent.services.conversation_state import state_diff as _state_diff
+
 _GOLDEN_PATH = Path(__file__).with_name("traveler_golden.json")
+_QUALITY_CACHE: dict[str, dict[str, Any]] = {}
 
 
 @dataclass(frozen=True, slots=True)
@@ -21,6 +25,22 @@ class TravelerCase:
 
 
 @dataclass(frozen=True, slots=True)
+class TurnObservation:
+    input: str
+    route_decision: dict[str, Any]
+    pending_flow: dict[str, Any] | None
+    response: str | None
+    state_before: dict[str, Any]
+    state_after: dict[str, Any]
+    state_diff: dict[str, Any]
+    tool_calls: list[dict[str, Any]]
+    provider_calls: int
+    delivery_count: int
+    latency_ms: int
+    cost: str
+
+
+@dataclass(frozen=True, slots=True)
 class TravelerReport:
     case_id: str
     title: str
@@ -28,6 +48,11 @@ class TravelerReport:
     observations: tuple[dict[str, Any], ...]
     final_state: dict[str, Any]
     issues: tuple[str, ...] = ()
+    status: str = "passed"
+    hard_checks: tuple[dict[str, Any], ...] = ()
+    quality: dict[str, Any] | None = None
+    pairwise: dict[str, Any] | None = None
+    judge_cache_key: str | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -94,7 +119,16 @@ def _turn_issues(turn: dict[str, Any], observation: dict[str, Any], index: int) 
     return issues
 
 
-async def replay_traveler_case(runtime: Any, case: TravelerCase, *, mode: str = "mock"):
+async def replay_traveler_case(
+    runtime: Any,
+    case: TravelerCase,
+    *,
+    mode: str = "mock",
+    judge_provider: Any | None = None,
+    calibration_ok: bool | None = None,
+    candidate_version: str = "working-tree",
+    policy_version: str = "traveler-policy-v1",
+):
     """Run one golden conversation and retain enough evidence to diagnose a failure."""
 
     from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
@@ -136,6 +170,14 @@ async def replay_traveler_case(runtime: Any, case: TravelerCase, *, mode: str = 
             "before_state": before["final_state"],
             "state": view["final_state"],
             "run": last_run,
+            "route_decision": (last_run or {}).get("routing_decision", {}),
+            "pending_flow": view["final_state"].get("pending_flow"),
+            "state_diff": _state_diff(before["final_state"], view["final_state"]),
+            "tool_calls": [],
+            "provider_calls": int((last_run or {}).get("model_calls", 0)),
+            "delivery_count": len(new_assistants),
+            "latency_ms": int((last_run or {}).get("latency_ms", 0)),
+            "cost": str((last_run or {}).get("estimated_cost", "0")),
         }
         observations.append(observation)
         issues.extend(_turn_issues(turn, observation, index))
@@ -155,16 +197,77 @@ async def replay_traveler_case(runtime: Any, case: TravelerCase, *, mode: str = 
         if model_calls:
             issues.append(f"mock replay made {model_calls} model calls")
 
+    from .traveler_quality import hard_checks, judge_quality, quality_gate
+
+    checks = hard_checks(case, observations, final_state, mode=mode)
+    issues.extend(check["message"] for check in checks if not check["passed"])
+    hard_passed = not any(not check["passed"] for check in checks) and not issues
+    quality = None
+    judge_cache_key = None
+    judge_status = None
+    if mode == "ollama" and judge_provider is not None:
+        payload = {
+            "case_id": case.case_id,
+            "observations": observations,
+            "final_state": final_state,
+            "candidate_version": candidate_version,
+            "policy_version": policy_version,
+            "model": getattr(judge_provider, "model", None),
+        }
+        judge_cache_key = sha256(
+            json.dumps(payload, default=str, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        quality = _QUALITY_CACHE.get(judge_cache_key)
+        if quality is None:
+            try:
+                quality = await judge_quality(
+                    judge_provider,
+                    {"observations": observations, "final_state": final_state},
+                    case.expected,
+                )
+                _QUALITY_CACHE[judge_cache_key] = quality
+            except Exception as exc:
+                judge_status = "blocked" if "unavailable" in str(exc).casefold() else "unverified"
+                issues.append(f"semantic judge unavailable: {exc}")
+    status = quality_gate(
+        quality,
+        calibration_ok=calibration_ok if mode == "ollama" else True,
+        hard_passed=hard_passed,
+    )
+    if mode == "mock":
+        status = "passed" if hard_passed else "failed"
+    elif judge_status is not None and quality is None and hard_passed:
+        status = judge_status
     return TravelerReport(
         case_id=case.case_id,
         title=case.title,
-        passed=not issues,
+        passed=status == "passed",
         observations=tuple(observations),
         final_state=final_state,
         issues=tuple(issues),
+        status=status,
+        hard_checks=tuple(checks),
+        quality=quality,
+        judge_cache_key=judge_cache_key,
     )
 
 
-async def replay_traveler_cases(runtime: Any, cases=None, *, mode: str = "mock"):
+async def replay_traveler_cases(
+    runtime: Any,
+    cases=None,
+    *,
+    mode: str = "mock",
+    judge_provider: Any | None = None,
+    calibration_ok: bool | None = None,
+):
     cases = tuple(cases or load_traveler_cases())
-    return tuple(await replay_traveler_case(runtime, case, mode=mode) for case in cases)
+    return tuple(
+        await replay_traveler_case(
+            runtime,
+            case,
+            mode=mode,
+            judge_provider=judge_provider,
+            calibration_ok=calibration_ok,
+        )
+        for case in cases
+    )

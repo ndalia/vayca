@@ -18,6 +18,7 @@ PlanningKey = Literal[
     "stops_per_day",
     "interests",
     "food_preferences",
+    "meal_location_preference",
     "vegetarian_scope",
     "local_cuisine",
     "plan_description",
@@ -110,6 +111,10 @@ def _deterministic(text: str, destination: str, existing: dict[str, object]) -> 
         if (
             key in {"food_preferences", "shopping_interests", "plan_description"}
             and multi_preference
+            and not (
+                key == "food_preferences"
+                and re.search(r"\b(?:breakfast|lunch|dinner|coffee|cafe)\b", text, re.I)
+            )
         ):
             continue
         if key == "must_see" and not re.search(

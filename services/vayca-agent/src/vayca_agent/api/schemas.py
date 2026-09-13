@@ -170,6 +170,19 @@ class AgentLabSessionRequest(APIRequestModel):
     mode: Literal["mock", "live"] = "mock"
 
 
+class AgentLabEvaluationRequest(APIRequestModel):
+    suite_id: str = Field(default="traveler-protected", min_length=1, max_length=120)
+    mode: Literal["mock", "ollama", "openai_compare"] = "mock"
+    case_ids: list[str] = Field(default_factory=list, max_length=50)
+    session_id: UUID | None = None
+    calibration_ok: bool = False
+
+
+class AgentLabCandidateDecisionRequest(APIRequestModel):
+    session_id: UUID
+    note: str = Field(default="", max_length=1000)
+
+
 class AgentLabMessageRequest(APIRequestModel):
     text: str = Field(min_length=1, max_length=100_000)
 
@@ -194,6 +207,8 @@ __all__ = [
     "ApprovalResponse",
     "AccessSessionRequest",
     "AgentLabApprovalRequest",
+    "AgentLabCandidateDecisionRequest",
+    "AgentLabEvaluationRequest",
     "AgentLabExportRequest",
     "AgentLabFeedbackRequest",
     "AgentLabMessageRequest",

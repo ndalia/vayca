@@ -482,6 +482,7 @@ class GooglePlacesProvider:
                 )
             )
         if request.sightseeing.include_meals:
+            meal_words = " and ".join(request.sightseeing.meal_slots) or "lunch and dinner"
             searches += [
                 (
                     "local",
@@ -498,7 +499,7 @@ class GooglePlacesProvider:
                         if part
                     ),
                 )
-                for theme in ("restaurants for lunch", "cafes for lunch")
+                for theme in (f"restaurants for {meal_words}", f"cafes for {meal_words}")
             ]
         if request.sightseeing.shopping_interests:
             searches.append(
@@ -619,7 +620,7 @@ class GooglePlacesProvider:
         # request.limit already includes spare alternatives for scheduling and substitutions.
         meal_target = (
             (
-                request.planning_days + 1
+                request.planning_days * len(preferences.meal_slots) + 1
                 if request.planning_days is not None
                 else max(1, request.limit // (preferences.stops_per_day + 1) // 2 + 1)
             )

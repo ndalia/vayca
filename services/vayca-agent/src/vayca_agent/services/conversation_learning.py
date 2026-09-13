@@ -41,9 +41,12 @@ async def suggest_memory(model, text, *, router=None, metadata=None):
     from .modeling import LangChainProvider, ModelRequest, ModelRouter, ModelTask, ModelTier
 
     if router is None and model is not None:
-        router = ModelRouter(
-            {ModelTier.FAST: LangChainProvider(model, name="configured", model_id="configured")}
+        provider = (
+            model
+            if hasattr(model, "generate_structured")
+            else LangChainProvider(model, name="configured", model_id="configured")
         )
+        router = ModelRouter({ModelTier.FAST: provider})
     if router is None:
         return None, {}
     response = await router.generate_structured(

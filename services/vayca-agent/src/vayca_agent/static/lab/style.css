@@ -137,6 +137,24 @@ body {
   gap: 20px;
   grid-template-columns: minmax(0, 1.55fr) minmax(300px, 0.8fr);
 }
+.eval-panel {
+  margin: 20px 0;
+}
+.eval-panel pre {
+  background: var(--navy);
+  color: #d8e5f8;
+  max-height: 260px;
+  overflow: auto;
+  padding: 14px;
+  white-space: pre-wrap;
+}
+.evaluation-action {
+  align-items: center;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  justify-content: space-between;
+}
 .panel {
   background: rgba(255, 253, 248, 0.72);
   border: 1px solid var(--line);

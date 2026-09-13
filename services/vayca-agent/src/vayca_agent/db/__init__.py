@@ -1,6 +1,7 @@
 """Persistence public surface for the VAYCA agent service."""
 
 from .models import (
+    AgentEvaluation,
     Approval,
     AuditLog,
     Base,
@@ -16,6 +17,7 @@ from .models import (
     GraphEntityType,
     GraphRelationship,
     GraphRelationshipType,
+    ImprovementCandidate,
     Invitation,
     Message,
     MonitoringObservation,
@@ -60,6 +62,7 @@ from .session import (
 )
 
 __all__ = [
+    "AgentEvaluation",
     "Approval",
     "ApprovalAlreadyResolvedError",
     "AuditLog",
@@ -78,6 +81,7 @@ __all__ = [
     "GraphRelationship",
     "GraphRelationshipType",
     "Invitation",
+    "ImprovementCandidate",
     "Message",
     "MonitoringObservation",
     "MonitoringSubscription",
