@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 from datetime import UTC, date, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from langgraph.graph import StateGraph
@@ -35,9 +36,27 @@ def _hashes(root):
     }
 
 
-def _postgres(tool, args, url):
+def _postgres_executables(tool):
+    candidates = []
     executable = shutil.which(tool)
-    assert executable, f"{tool} is required for the recovery release gate"
+    if executable:
+        candidates.append(Path(executable))
+    for pattern in (
+        f"postgresql*/bin/{tool}",
+        f"*/bin/{tool}",
+    ):
+        for root in (
+            Path("/opt/homebrew/opt"),
+            Path("/usr/local/opt"),
+            Path("/usr/lib/postgresql"),
+        ):
+            candidates.extend(root.glob(pattern))
+    return list(dict.fromkeys(str(path) for path in candidates if path.is_file()))
+
+
+def _postgres(tool, args, url):
+    executables = _postgres_executables(tool)
+    assert executables, f"{tool} is required for the recovery release gate"
     # Never pass a credential-bearing URL on argv or inherit an operator's PG* settings.
     env = {
         "PATH": os.defpath,
@@ -49,8 +68,18 @@ def _postgres(tool, args, url):
     }
     if url.password:
         env["PGPASSWORD"] = url.password
-    result = subprocess.run([executable, *args], env=env, capture_output=True, timeout=30)
-    assert result.returncode == 0, f"{tool} failed during disposable recovery rehearsal"
+    result = None
+    for executable in executables:
+        result = subprocess.run([executable, *args], env=env, capture_output=True, timeout=30)
+        if result.returncode == 0:
+            return
+        error = result.stderr.decode(errors="replace").lower()
+        if "server version mismatch" not in error and "unsupported version" not in error:
+            break
+    detail = result.stderr.decode(errors="replace").strip() if result else ""
+    assert result and result.returncode == 0, (
+        f"{tool} failed during disposable recovery rehearsal" + (f": {detail}" if detail else "")
+    )
 
 
 def _graph(saver):
