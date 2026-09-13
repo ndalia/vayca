@@ -331,6 +331,7 @@ class SightseeingPreferences(DomainModel):
     metro_preference: Literal["longer_gaps", "hot_tired", "time_saver", "rarely"] = "longer_gaps"
     neighborhood_strategy: Literal["one_area", "few_areas", "whole_city"] = "few_areas"
     shopping_interests: str = Field(default="", max_length=300)
+    day_trip_preference: Literal["stay_local", "include_day_trips"] = "stay_local"
     must_see: list[str] = Field(default_factory=list, max_length=8)
 
     @field_validator("must_see")
@@ -362,6 +363,7 @@ class RecommendationRequest(DomainModel):
     constraints: RecommendationConstraints = Field(default_factory=RecommendationConstraints)
     context: TripContext = Field(default_factory=TripContext)
     limit: int = Field(default=5, ge=1, le=180)
+    planning_days: int | None = Field(default=None, ge=1, le=30)
     sightseeing: SightseeingPreferences | None = None
     pack_id: str | None = Field(default=None, max_length=100)
     pack_version: int | None = Field(default=None, ge=1)

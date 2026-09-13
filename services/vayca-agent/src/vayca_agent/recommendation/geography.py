@@ -1,5 +1,6 @@
 """Destination evidence shared by fresh retrieval and persisted day drafts."""
 
+import math
 import re
 import unicodedata
 
@@ -55,6 +56,39 @@ def inside_bounds(latitude, longitude, bounds):
         return False
 
 
+def expanded_bounds(bounds, padding_km=120):
+    """Return a bounded nearby-search rectangle around a verified destination."""
+
+    if not isinstance(bounds, dict):
+        return None
+    try:
+        low, high = bounds["low"], bounds["high"]
+        values = (
+            low["latitude"],
+            low["longitude"],
+            high["latitude"],
+            high["longitude"],
+            padding_km,
+        )
+        if any(type(value) not in (int, float) for value in values) or padding_km < 0:
+            return None
+        center_lat = (low["latitude"] + high["latitude"]) / 2
+        lat_padding = padding_km / 111
+        lon_padding = padding_km / max(111 * abs(math.cos(math.radians(center_lat))), 1)
+        return {
+            "low": {
+                "latitude": max(-90, low["latitude"] - lat_padding),
+                "longitude": max(-180, low["longitude"] - lon_padding),
+            },
+            "high": {
+                "latitude": min(90, high["latitude"] + lat_padding),
+                "longitude": min(180, high["longitude"] + lon_padding),
+            },
+        }
+    except (KeyError, TypeError):
+        return None
+
+
 def in_destination(option, destination):
     if not destination:
         return False
@@ -73,4 +107,10 @@ def in_destination(option, destination):
             re.fullmatch(rf"(?:\d[\w -]* )?{re.escape(city)}(?: \d[\w -]*)?", part)
             for part in parts
         )
+    )
+
+
+def in_destination_or_day_trip(option, destination, *, allow_day_trips=False):
+    return bool(destination) and (
+        in_destination(option, destination) or (allow_day_trips and option.get("day_trip") is True)
     )

@@ -172,6 +172,50 @@ def test_outlying_sight_does_not_leave_city_days_empty_when_reserves_exist():
     assert 0 not in indices
 
 
+def test_day_trip_options_are_opt_in_and_use_a_full_day_block():
+    view = example_view()
+    view["trip"].update(destination="Paris", ends_on="2026-10-01")
+    option = {
+        "title": "Versailles Palace",
+        "place_id": "versailles",
+        "source_url": "https://example.com/versailles",
+        "location": "Versailles, France",
+        "discovery_lane": "local",
+        "day_trip": True,
+        "latitude": 48.8049,
+        "longitude": 2.1204,
+    }
+    stays_local = build_day_draft(
+        [option], view, SightseeingPreferences(famous_share=1, stops_per_day=1)
+    )
+    assert stays_local["planned_count"] == 0
+
+    includes_day_trip = build_day_draft(
+        [option],
+        view,
+        SightseeingPreferences(
+            famous_share=1, stops_per_day=1, day_trip_preference="include_day_trips"
+        ),
+    )
+    assert includes_day_trip["planned_count"] == 1
+    assert includes_day_trip["days"][0]["schedule"][0]["visit_minutes"] == 300
+
+
+def test_scheduler_relaxes_cluster_only_after_the_day_has_no_local_fit():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-01"
+    options = example_options()[:3]
+    options[1]["latitude"] = 48.95
+    options[2]["latitude"] = 49.05
+    draft = build_day_draft(
+        options,
+        view,
+        SightseeingPreferences(famous_share=1, stops_per_day=3, transport_mode="transit"),
+    )
+    assert draft["planned_count"] == 3
+    assert any("farther apart" in warning for warning in draft["days"][0]["warnings"])
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "interests",
@@ -392,7 +436,7 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
     assert not in_destination({"location": "1 Paris Street, London, UK"}, "Paris")
     assert in_destination({"location": "10 Rue Example, 75007 Paris, France"}, "Paris")
 
-    assert len(planning_questions(None)) == 12
+    assert len(planning_questions(None)) == 13
     assert all(parse_answer(question, "cancel") is None for question in QUESTIONS)
     questions = planning_questions("Paris")
     assert parse_answer(questions[3], "vegetarian Indian food") == "vegetarian Indian food"
@@ -422,6 +466,7 @@ def test_paris_draft_prioritizes_must_sees_and_fits_nearby_vegetarian_lunch_with
         "metro_preference",
         "neighborhood_strategy",
         "shopping_interests",
+        "day_trip_preference",
     ]
     dynamic = {question["key"]: question for question in vegetarian}
     assert parse_answer(dynamic["vegetarian_scope"], "Pure vegetarian/vegan only") == "strict"
@@ -565,6 +610,92 @@ async def test_google_city_boundary_rejects_london_even_when_search_returns_it_f
         assert any("Louvre Museum in Paris" == query["textQuery"] for query in queries)
         assert len(queries) == provider.last_search_provider_calls == 8
         assert provider.last_search_provider_failures == 0
+
+
+@pytest.mark.asyncio
+async def test_google_day_trip_search_is_bounded_and_opt_in():
+    import json
+
+    from vayca_agent.recommendation.geography import expanded_bounds
+
+    bounds = {
+        "low": {"latitude": 48.7, "longitude": 2.1},
+        "high": {"latitude": 49.0, "longitude": 2.5},
+    }
+    queries = []
+
+    def respond(request):
+        data = json.loads(request.content)
+        query = data["textQuery"]
+        if query == "Paris":
+            return httpx.Response(
+                200,
+                json={
+                    "places": [
+                        {
+                            "displayName": {"text": "Paris"},
+                            "types": ["locality"],
+                            "location": {"latitude": 48.85, "longitude": 2.3},
+                            "viewport": bounds,
+                        }
+                    ]
+                },
+            )
+        queries.append(data)
+        if "nearby day trips" in query:
+            places = [
+                {
+                    "id": "versailles",
+                    "displayName": {"text": "Versailles Palace"},
+                    "formattedAddress": "Versailles, France",
+                    "primaryType": "tourist_attraction",
+                    "types": ["tourist_attraction"],
+                    "location": {"latitude": 49.1, "longitude": 2.3},
+                }
+            ]
+        else:
+            places = [
+                {
+                    "id": "paris-garden",
+                    "displayName": {"text": "Paris Garden"},
+                    "formattedAddress": "Paris, France",
+                    "primaryType": "park",
+                    "types": ["park"],
+                    "location": {"latitude": 48.85, "longitude": 2.3},
+                },
+                {
+                    "id": "paris-museum",
+                    "displayName": {"text": "Paris Museum"},
+                    "formattedAddress": "Paris, France",
+                    "primaryType": "museum",
+                    "types": ["museum"],
+                    "location": {"latitude": 48.86, "longitude": 2.31},
+                },
+            ]
+        return httpx.Response(200, json={"places": places})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        provider = GooglePlacesProvider("test-key", client=client)
+        places = await provider.search(
+            RecommendationRequest(
+                query="Plan Paris",
+                entity_type="any",
+                context=TripContext(destination="Paris"),
+                provider_call_budget=4,
+                sightseeing=SightseeingPreferences(
+                    famous_share=0,
+                    stops_per_day=1,
+                    interests=["culture"],
+                    day_trip_preference="include_day_trips",
+                ),
+            ),
+            limit=2,
+        )
+
+    day_trips = [place for place in places if place.metadata.get("day_trip")]
+    assert len(day_trips) == 1
+    assert queries[0]["locationRestriction"]["rectangle"] == expanded_bounds(bounds)
+    assert all(place.metadata["destination_scope"]["bounds"] == bounds for place in places)
 
 
 @pytest.mark.asyncio

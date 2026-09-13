@@ -9,7 +9,7 @@ from urllib.parse import quote, urlparse
 import httpx
 
 from .freshness import evidence_expires_at
-from .geography import inside_bounds
+from .geography import expanded_bounds, inside_bounds
 from .intent import parse_recommendation_query
 from .models import Place, ProviderEvidence
 
@@ -38,6 +38,10 @@ class GoogleGroundingProvider:
         self.last_search_provider_failures = 0
         bounds = await self.places._destination_bounds(destination)
         preferences = request.sightseeing
+        include_day_trips = bool(
+            preferences and preferences.day_trip_preference == "include_day_trips"
+        )
+        search_bounds = expanded_bounds(bounds) if include_day_trips else bounds
         count = min(request.limit, 20)
         if preferences:
             query = (
@@ -48,6 +52,11 @@ class GoogleGroundingProvider:
                 f"Must include if in this city: {', '.join(preferences.must_see) or 'none'}. "
                 "Give a short description for each place. Exclude restaurants, transport and tours."
             )
+            if include_day_trips:
+                query += (
+                    " Include a few clearly labeled nearby day-trip destinations outside the city "
+                    "boundary, reachable in roughly two hours or less."
+                )
             queries = [("activity", query)]
             food = preferences.food_preferences
             if preferences.include_meals:
@@ -109,7 +118,14 @@ class GoogleGroundingProvider:
                 if payload.get("isError"):
                     raise ValueError("Grounding search failed")
                 data = payload.get("structuredContent", {})
-                for place in self._normalize(data, kind, destination, bounds):
+                for place in self._normalize(
+                    data,
+                    kind,
+                    destination,
+                    search_bounds,
+                    home_bounds=bounds,
+                    allow_day_trips=include_day_trips,
+                ):
                     found.setdefault(place.provider_id, place)
             except (httpx.HTTPError, ValueError, TypeError):
                 self.last_search_provider_failures += 1
@@ -132,11 +148,20 @@ class GoogleGroundingProvider:
             self.last_search_provider_calls += 1
             try:
                 verified = await self._verify(place, dietary="vegetarian" in required)
-                if verified and inside_bounds(verified.latitude, verified.longitude, bounds):
+                is_day_trip = place.metadata.get("day_trip") is True
+                if (
+                    verified
+                    and inside_bounds(verified.latitude, verified.longitude, search_bounds)
+                    and (
+                        not is_day_trip
+                        or not inside_bounds(verified.latitude, verified.longitude, bounds)
+                    )
+                ):
                     verified.metadata.update(
                         {
                             "destination_scope": {"name": destination, "bounds": bounds},
                             "discovery_provider": self.name,
+                            "day_trip": is_day_trip,
                         }
                     )
                     found[identity] = verified
@@ -147,9 +172,19 @@ class GoogleGroundingProvider:
                 # Unknown dietary facts still fail the existing dietary filter.
         return list(found.values())[: min(limit, 40)]
 
-    def _normalize(self, data, kind, destination, bounds):
+    def _normalize(
+        self,
+        data,
+        kind,
+        destination,
+        bounds,
+        *,
+        home_bounds=None,
+        allow_day_trips=False,
+    ):
         if not isinstance(data, dict) or not isinstance(data.get("places"), list):
             raise ValueError("Grounding returned no structured places")
+        home_bounds = home_bounds or bounds
         paragraphs = re.split(r"\n\s*\n", str(data.get("summary", ""))[:30000])
         for index, value in enumerate(data["places"][:20]):
             if not isinstance(value, dict):
@@ -163,6 +198,14 @@ class GoogleGroundingProvider:
                 continue
             title = str(attribution.get("title", "")).removesuffix(" - Google Maps").strip()
             url = links.get("placeUrl") or attribution.get("url", "")
+            is_day_trip = (
+                allow_day_trips
+                and kind == "activity"
+                and inside_bounds(coordinates.get("latitude"), coordinates.get("longitude"), bounds)
+                and not inside_bounds(
+                    coordinates.get("latitude"), coordinates.get("longitude"), home_bounds
+                )
+            )
             if not (
                 isinstance(identity, str)
                 and re.fullmatch(r"[\w-]{1,300}", identity)
@@ -172,6 +215,12 @@ class GoogleGroundingProvider:
                 and urlparse(url).hostname
                 in {"www.google.com", "maps.google.com", "maps.app.goo.gl"}
                 and inside_bounds(coordinates.get("latitude"), coordinates.get("longitude"), bounds)
+                and (
+                    inside_bounds(
+                        coordinates.get("latitude"), coordinates.get("longitude"), home_bounds
+                    )
+                    or (allow_day_trips and kind == "activity")
+                )
             ):
                 continue
             excerpt = next(
@@ -205,6 +254,7 @@ class GoogleGroundingProvider:
                     "strict_vegetarian": any(
                         item in {"vegetarian_restaurant", "vegan_restaurant"} for item in types
                     ),
+                    "day_trip": is_day_trip,
                     "attribution_title": attribution.get("title"),
                     "evidence_expires_at": evidence_expires_at(
                         self.name, "EXISTENCE", kind, datetime.now(UTC)

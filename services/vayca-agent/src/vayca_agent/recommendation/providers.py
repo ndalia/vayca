@@ -17,7 +17,7 @@ from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
 from .freshness import evidence_expires_at
-from .geography import destination_name, inside_bounds, normalized
+from .geography import destination_name, expanded_bounds, inside_bounds, normalized
 from .intent import is_broad_sightseeing_request
 from .models import (
     LocationIntent,
@@ -467,6 +467,20 @@ class GooglePlacesProvider:
             ("famous", "must_see", f"{name} in {destination_query}")
             for name in request.sightseeing.must_see
         ]
+        day_trip_bounds = (
+            expanded_bounds(bounds)
+            if request.sightseeing.day_trip_preference == "include_day_trips"
+            else None
+        )
+        if day_trip_bounds:
+            searches.append(
+                (
+                    "local",
+                    "day_trip",
+                    f"nearby day trips from {destination_query}: castles, historic towns, gardens, "
+                    "and cultural sites within about two hours",
+                )
+            )
         if request.sightseeing.include_meals:
             searches += [
                 (
@@ -525,7 +539,7 @@ class GooglePlacesProvider:
                     query,
                     limit=20,
                     opening_hours=True,
-                    bounds=bounds,
+                    bounds=day_trip_bounds if interest == "day_trip" else bounds,
                     price=interest == "dining",
                     dietary=interest == "dining"
                     and "vegetarian" in food_constraints.dietary_required,
@@ -548,13 +562,24 @@ class GooglePlacesProvider:
                     place = self._normalize(
                         value, "restaurant" if interest == "dining" else "activity", len(places) + 1
                     )
-                    if place and inside_bounds(place.latitude, place.longitude, bounds):
+                    search_bounds = day_trip_bounds if interest == "day_trip" else bounds
+                    if not place or (interest == "day_trip" and place.entity_type == "restaurant"):
+                        continue
+                    if not inside_bounds(place.latitude, place.longitude, search_bounds):
+                        continue
+                    is_day_trip = interest == "day_trip" and not inside_bounds(
+                        place.latitude, place.longitude, bounds
+                    )
+                    if interest == "day_trip" and not is_day_trip:
+                        continue
+                    if place:
                         place.metadata["destination_scope"] = {
                             "name": destination,
                             "bounds": bounds,
                         }
                         place.metadata["discovery_lane"] = lane
                         place.metadata["search_interest"] = interest
+                        place.metadata["day_trip"] = is_day_trip
                         places.append(place)
             # Use the same eligibility and duplicate checks as final ranking before stopping.
             if self._enough_candidates(places, request, completed):
@@ -575,6 +600,10 @@ class GooglePlacesProvider:
         searched_interests = {interest for _, interest, _ in completed}
         if not set(preferences.interests).issubset(searched_interests):
             return False
+        if preferences.day_trip_preference == "include_day_trips" and not any(
+            place.metadata.get("day_trip") is True for place in places
+        ):
+            return False
         # ponytail: day-fit checks stay in the planner; move them here if early stops cause gaps.
         unique = list({place.id: place for place in places}.values())[:200]
         result = default_engine().rank(
@@ -589,7 +618,11 @@ class GooglePlacesProvider:
         activities = [place for place in eligible if place.entity_type != "restaurant"]
         # request.limit already includes spare alternatives for scheduling and substitutions.
         meal_target = (
-            max(1, request.limit // (preferences.stops_per_day + 1))
+            (
+                request.planning_days + 1
+                if request.planning_days is not None
+                else max(1, request.limit // (preferences.stops_per_day + 1) // 2 + 1)
+            )
             if preferences.include_meals
             else 0
         )
@@ -995,6 +1028,7 @@ def _request_cache_key(request: RecommendationRequest, limit: int) -> str:
         "context": context,
         "limit": limit,
         "requested_count": request.limit,
+        "planning_days": request.planning_days,
         "policy": request.policy,
         "pack_id": request.pack_id,
         "pack_version": request.pack_version,

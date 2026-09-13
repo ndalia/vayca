@@ -61,6 +61,7 @@ class Option(BaseModel):
     latitude: float | None = Field(default=None, ge=-90, le=90)
     longitude: float | None = Field(default=None, ge=-180, le=180)
     outdoor: bool | None = None
+    day_trip: bool = False
 
 
 class Options(BaseModel):
@@ -319,6 +320,7 @@ def _google_options(result):
                 "regular_opening_hours": place.metadata.get("regular_opening_hours"),
                 "search_interest": place.metadata.get("search_interest"),
                 "destination_scope": place.metadata.get("destination_scope"),
+                "day_trip": place.metadata.get("day_trip", False),
             }
         )
     return options
@@ -666,6 +668,7 @@ async def recommend(
         constraints=parsed_constraints,
         context=context,
         limit=requested_limit,
+        planning_days=len(trip_days(view)) if sightseeing else None,
         sightseeing=sightseeing,
         pack_id=pack.id,
         pack_version=pack.version,

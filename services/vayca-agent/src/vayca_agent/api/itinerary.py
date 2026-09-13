@@ -12,7 +12,7 @@ from sqlalchemy import select
 from vayca_agent.api.dependencies import get_container
 from vayca_agent.db.models import Conversation
 from vayca_agent.db.repositories import TenantScopeError
-from vayca_agent.recommendation.geography import in_destination
+from vayca_agent.recommendation.geography import in_destination_or_day_trip
 from vayca_agent.recommendation.models import SightseeingPreferences
 from vayca_agent.services.plans import (
     PlanConflict,
@@ -40,6 +40,19 @@ HEADERS = {
         "form-action 'none'; frame-ancestors 'none'"
     ),
 }
+
+
+def _draft_options(suggestions, destination):
+    preferences = suggestions.get("itinerary", {}).get("preferences", {})
+    return [
+        option
+        for option in suggestions["options"]
+        if in_destination_or_day_trip(
+            option,
+            destination,
+            allow_day_trips=preferences.get("day_trip_preference") == "include_day_trips",
+        )
+    ]
 
 
 @router.get("", include_in_schema=False)
@@ -114,11 +127,7 @@ async def get_agenda(auth=Depends(access)):
         if suggestions and suggestions.get("itinerary"):
             suggestions = {
                 **suggestions,
-                "options": [
-                    option
-                    for option in suggestions["options"]
-                    if in_destination(option, result["trip"]["destination"])
-                ],
+                "options": _draft_options(suggestions, result["trip"]["destination"]),
             }
             # Replan from current owned commitments without another provider call or DB write.
             result["recommendations"] = {
@@ -193,11 +202,7 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
             current = await agenda(uow.repository, *scope)
             draft = {
                 **draft,
-                "options": [
-                    option
-                    for option in draft["options"]
-                    if in_destination(option, current["trip"]["destination"])
-                ],
+                "options": _draft_options(draft, current["trip"]["destination"]),
             }
             preferences = SightseeingPreferences(**draft["itinerary"]["preferences"])
             itinerary = build_day_draft(

@@ -5,7 +5,10 @@ import re
 from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from vayca_agent.recommendation.geography import in_destination, normalized
+from vayca_agent.recommendation.geography import (
+    in_destination_or_day_trip,
+    normalized,
+)
 from vayca_agent.recommendation.models import SightseeingPreferences
 
 QUESTIONS = (
@@ -101,6 +104,15 @@ QUESTIONS = (
         "options": ["No shopping planned"],
         "values": [""],
         "free_text": True,
+    },
+    {
+        "key": "day_trip_preference",
+        "text": (
+            "Should I keep the plan within the destination, or include nearby day trips "
+            "that may take up to about two hours each way? I will only add them if you choose."
+        ),
+        "options": ["Keep it here", "Include day trips"],
+        "values": ["stay_local", "include_day_trips"],
     },
 )
 
@@ -233,6 +245,12 @@ def parse_answer(question, text, choice=None):
         if text in {"no", "none", "skip", "no shopping", "no shopping planned"}:
             return ""
         return original if 1 <= len(original) <= 300 else None
+    if question["key"] == "day_trip_preference":
+        if text in {"no", "here", "keep it here", "stay local", "stay in the city"}:
+            return "stay_local"
+        if re.search(r"\b(?:day trips?|outside|nearby towns?|elsewhere)\b", text):
+            return "include_day_trips"
+        return None
     if question["key"] == "vegetarian_scope":
         if _is_vegetarian_food(text) and re.search(r"\b(?:pure|strict|only|fully)\b", text):
             return "strict"
@@ -416,6 +434,8 @@ def _opening_windows(option, day):
 
 def _visit_minutes(option):
     # ponytail: category estimates; replace with user/venue durations when available.
+    if option.get("day_trip") is True:
+        return 300
     categories = set(option.get("categories") or [])
     if categories & {"amusement_park", "theme_park", "zoo"}:
         return 300
@@ -468,6 +488,9 @@ def _busy_windows(existing, day, timezone, include_meals=False):
 def _fit_stop(option, day, earliest, busy):
     windows, status = _opening_windows(option, day)
     duration = _visit_minutes(option)
+    if option.get("day_trip") is True:
+        # A day trip is one full-day block; its meal break happens within the outing.
+        busy = [window for window in busy if window not in {(720, 840), (750, 810)}]
     for opened, closed in windows:
         start = max(540, earliest, opened)
         for lower, upper in busy:
@@ -661,7 +684,7 @@ def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
         if not set(dietary.dietary_required).issubset(option.get("dietary_features", [])):
             continue
         distances = [_distance(option, options[stop["option_index"]]) for stop in schedule]
-        if not distances or min(distances) > 2:
+        if distances and min(distances) > 3:
             continue
         protected = list(busy)
         for stop in schedule:
@@ -672,7 +695,7 @@ def fit_lunch(options, meals, schedule, day, fixed, timezone, preferences):
             )
         fit = _fit_stop(option, day, 720, sorted(protected))
         if fit and fit[0] + fit[1] <= 840:
-            choices.append((min(distances), index, fit))
+            choices.append((min(distances, default=0), index, fit))
     if not choices:
         return None
     _, index, (start, duration, hours) = min(choices)
@@ -726,8 +749,11 @@ def build_day_draft(
             continue
         if option.get("latitude") is None or option.get("longitude") is None:
             continue
-        if view["trip"].get("destination") and not in_destination(
-            option, view["trip"]["destination"]
+        destination = view["trip"].get("destination")
+        if destination and not in_destination_or_day_trip(
+            option,
+            destination,
+            allow_day_trips=preferences.day_trip_preference == "include_day_trips",
         ):
             continue
         seen.add(identity)
@@ -760,47 +786,60 @@ def build_day_draft(
         cluster_pool = list(cluster_pools[day_index])
         anchor_index = cluster_pool[0] if cluster_pool else None
         radius = _neighborhood_radius(preferences)
+        spread_fallback = False
         while len(stops) < capacity:
             fits = []
-            for pool in (cluster_pool, remaining_reserves):
-                for index in pool:
-                    option = options[index]
-                    if index in stops:
-                        continue
-                    if (
-                        stops
-                        and anchor_index is not None
-                        and _distance(options[anchor_index], option) > radius
-                        and index not in required
-                    ):
-                        continue
-                    mode = (
-                        preferred_leg_mode(options[stops[-1]], option, preferences)
-                        if stops
-                        else preferences.transport_mode
-                    )
-                    travel = (
-                        _route_details(options, stops[-1], index, mode, route_matrix)[0]
-                        if stops
-                        else 0
-                    )
-                    fit = _fit_stop(option, day, cursor + travel, busy)
-                    if fit:
-                        neighbors = sum(
-                            _distance(option, options[j]) <= radius
-                            for j in [*cluster_pool, *remaining_reserves]
+            for ignore_radius in (False, True):
+                fits = []
+                for pool in (cluster_pool, remaining_reserves):
+                    for index in pool:
+                        option = options[index]
+                        if index in stops:
+                            continue
+                        option_is_day_trip = option.get("day_trip") is True
+                        has_day_trip = any(options[j].get("day_trip") is True for j in stops)
+                        if (option_is_day_trip and stops) or (
+                            has_day_trip and not option_is_day_trip
+                        ):
+                            continue
+                        if (
+                            not ignore_radius
+                            and stops
+                            and anchor_index is not None
+                            and _distance(options[anchor_index], option) > radius
+                            and index not in required
+                        ):
+                            continue
+                        mode = (
+                            preferred_leg_mode(options[stops[-1]], option, preferences)
+                            if stops
+                            else preferences.transport_mode
                         )
-                        fits.append(
-                            (
-                                index not in required,
-                                fit[0],
-                                not stops and neighbors < capacity,
-                                travel,
-                                index,
-                                fit,
+                        travel = (
+                            _route_details(options, stops[-1], index, mode, route_matrix)[0]
+                            if stops
+                            else 0
+                        )
+                        fit = _fit_stop(option, day, cursor + travel, busy)
+                        if fit:
+                            neighbors = sum(
+                                _distance(option, options[j]) <= radius
+                                for j in [*cluster_pool, *remaining_reserves]
                             )
-                        )
+                            fits.append(
+                                (
+                                    index not in required,
+                                    fit[0],
+                                    not stops and neighbors < capacity,
+                                    travel,
+                                    index,
+                                    fit,
+                                )
+                            )
+                    if fits:
+                        break
                 if fits:
+                    spread_fallback = ignore_radius
                     break
             if not fits:
                 break
@@ -838,8 +877,10 @@ def build_day_draft(
                 }
             )
         open_activities = capacity - len(stops)
-        meal_needed = preferences.include_meals and not any(
-            i.get("kind") == "dining" for i in fixed
+        meal_needed = (
+            preferences.include_meals
+            and not any(i.get("kind") == "dining" for i in fixed)
+            and not any(options[index].get("day_trip") is True for index in stops)
         )
         if meal_needed:
             meal = fit_lunch(
@@ -874,6 +915,8 @@ def build_day_draft(
                     "Lunch left open: no nearby food option fits your preferences and time."
                 )
             target += 1
+        if spread_fallback:
+            warnings.append("Some stops are farther apart than your preferred daily cluster.")
         if any(s["hours_status"] == "unknown" for s in schedule):
             warnings.append("Opening hours are missing for some stops.")
         if anchor_index is None and stops:

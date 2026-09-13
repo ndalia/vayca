@@ -162,6 +162,7 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
     confirmation = await send(
         "No shopping planned", shopping["metadata"]["whatsapp_choices"][0]["id"]
     )
+    confirmation = await send("Keep it here", confirmation["metadata"]["whatsapp_choices"][0]["id"])
     assert "Here's what I heard" in confirmation["text"]
     assert "Markets, quiet cafes, and time to wander" in confirmation["text"]
     assert "walking" in confirmation["text"]
@@ -192,6 +193,7 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
             "For longer gaps",
             "One neighborhood at a time",
             "No shopping planned",
+            "Keep it here",
         ):
             confirmation = await send(answer)
         assert "Here's what I heard" in confirmation["text"]

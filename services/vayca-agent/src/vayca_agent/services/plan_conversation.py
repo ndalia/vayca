@@ -91,6 +91,15 @@ def planning_confirmation(answers):
             }[answers["neighborhood_strategy"]]
         )
     details.append(f"• Shopping: {answers.get('shopping_interests') or 'none planned'}")
+    if answers.get("day_trip_preference"):
+        details.append(
+            "• Day trips: "
+            + (
+                "include nearby options"
+                if answers["day_trip_preference"] == "include_day_trips"
+                else "keep the plan within the destination"
+            )
+        )
     return {
         "key": "confirmation",
         "text": (
@@ -125,6 +134,7 @@ def _planning_answer_acknowledgement(answers):
         "walking_style": "nearby stops",
         "neighborhood_strategy": "your neighborhood preference",
         "shopping_interests": "shopping goals",
+        "day_trip_preference": "whether to include nearby day trips",
         "transport_mode": "how you want to get around",
         "max_walk_minutes": "your walking limit",
     }

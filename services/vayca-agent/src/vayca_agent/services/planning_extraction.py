@@ -28,6 +28,7 @@ PlanningKey = Literal[
     "metro_preference",
     "neighborhood_strategy",
     "shopping_interests",
+    "day_trip_preference",
 ]
 
 
@@ -45,7 +46,7 @@ class PlanningExtraction(BaseModel):
 
     intent: Literal["answer", "new_plan", "recommend", "view", "edit", "unknown"]
     trip_reference: str | None = Field(default=None, max_length=200)
-    answers: list[PlanningAnswer] = Field(default_factory=list, max_length=14)
+    answers: list[PlanningAnswer] = Field(default_factory=list, max_length=15)
 
 
 @dataclass(frozen=True, slots=True)

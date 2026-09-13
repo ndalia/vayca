@@ -177,6 +177,52 @@ async def test_engine_filters_and_ranks_with_explanations():
     assert result.results[0].reasons
 
 
+@pytest.mark.asyncio
+async def test_sightseeing_ranking_preserves_activities_when_meals_are_plentiful():
+    preferences = SightseeingPreferences(
+        famous_share=0.5, stops_per_day=3, food_preferences="local food"
+    )
+    places = [
+        Place(
+            id=f"meal-{index}",
+            provider="static",
+            provider_id=f"meal-{index}",
+            entity_type="restaurant",
+            name=f"Lunch Cafe {index}",
+            categories=["restaurant"],
+            rating=4.8,
+            review_count=500,
+        )
+        for index in range(12)
+    ] + [
+        Place(
+            id=f"activity-{index}",
+            provider="static",
+            provider_id=f"activity-{index}",
+            entity_type="activity",
+            name=f"Museum {index}",
+            categories=["museum"],
+            rating=4.8,
+            review_count=500,
+        )
+        for index in range(12)
+    ]
+    result = await default_engine().recommend(
+        StaticPlaceProvider(places),
+        RecommendationRequest(
+            entity_type="any",
+            query="Plan Paris",
+            context=TripContext(destination="Paris"),
+            limit=8,
+            sightseeing=preferences,
+        ),
+        default_pack_loader().load("general"),
+    )
+    assert len(result.results) == 8
+    assert sum(item.place.entity_type == "restaurant" for item in result.results) <= 2
+    assert sum(item.place.entity_type == "activity" for item in result.results) >= 6
+
+
 def test_strict_vegetarian_scope_requires_pure_restaurant_evidence():
     request = RecommendationRequest(
         entity_type="any",

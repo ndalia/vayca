@@ -540,7 +540,26 @@ class RecommendationEngine:
                     }
                 )
             )
-        ranked = _diversify(adjusted, request.limit, policy)
+        max_dining = None
+        if request.sightseeing and request.sightseeing.include_meals:
+            # Keep enough sourced meal alternatives for the trip without letting them crowd out
+            # the activity set that the day planner needs.
+            max_dining = max(
+                request.planning_days + 1
+                if request.planning_days is not None
+                else request.limit // (request.sightseeing.stops_per_day + 1) // 2 + 1,
+                1,
+            )
+        ranked = _diversify(
+            adjusted,
+            request.limit,
+            policy,
+            max_dining=max_dining,
+            require_day_trip=bool(
+                request.sightseeing
+                and request.sightseeing.day_trip_preference == "include_day_trips"
+            ),
+        )
         ranked_by_identity = {
             (item.place.provider, item.place.provider_id or item.place.id): (position, item)
             for position, item in enumerate(ranked, 1)
@@ -593,7 +612,13 @@ class RecommendationEngine:
         routing_provider=None,
     ) -> RecommendationResult:
         started = perf_counter()
-        raw = await provider.search(request, limit=min(100, max(request.limit * 10, 20)))
+        raw = await provider.search(
+            request,
+            limit=min(
+                180 if request.sightseeing else 100,
+                max(request.limit * 10, 20),
+            ),
+        )
         provider_calls = int(getattr(provider, "last_search_provider_calls", 1))
         provider_cache_hit = bool(getattr(provider, "last_search_cache_hit", False))
         provider_failures = int(getattr(provider, "last_search_provider_failures", 0))
@@ -715,7 +740,14 @@ async def _route_annotated_places(
     return annotate_route_context(places, estimates), provider_calls, provider_failures
 
 
-def _diversify(items, limit: int, policy) -> tuple[RankedCandidate, ...]:
+def _diversify(
+    items,
+    limit: int,
+    policy,
+    *,
+    max_dining=None,
+    require_day_trip=False,
+) -> tuple[RankedCandidate, ...]:
     """Avoid near-identical options without admitting a materially weaker place."""
 
     ordered = sorted(
@@ -723,19 +755,60 @@ def _diversify(items, limit: int, policy) -> tuple[RankedCandidate, ...]:
         key=lambda item: (-item.score, item.retrieval_position, item.place.name.lower()),
     )
     settings = policy.diversification
-    if not bool(settings.get("enabled", True)) or len(ordered) <= limit:
+    if (
+        max_dining is None
+        and not require_day_trip
+        and (not bool(settings.get("enabled", True)) or len(ordered) <= limit)
+    ):
         return tuple(ordered[:limit])
     floor = max(0.0, float(settings.get("quality_floor", 0.12)))
     selected: list[RankedCandidate] = []
     used: set[str] = set()
+    dining_count = 0
+    day_trip_selected = False
     while ordered and len(selected) < limit:
         best_score = ordered[0].score
         eligible = [item for item in ordered if item.score >= best_score - floor]
-        candidate = next(
-            (item for item in eligible if not _place_group(item.place).intersection(used)),
-            eligible[0],
+        candidate = (
+            next(
+                (item for item in ordered if item.place.metadata.get("day_trip") is True),
+                None,
+            )
+            if require_day_trip and not day_trip_selected
+            else None
         )
+        candidate = candidate or next(
+            (
+                item
+                for item in eligible
+                if (
+                    max_dining is None
+                    or item.place.entity_type != "restaurant"
+                    or dining_count < max_dining
+                )
+                and not _place_group(item.place).intersection(used)
+            ),
+            None,
+        )
+        candidate = candidate or next(
+            (
+                item
+                for item in eligible
+                if max_dining is None
+                or item.place.entity_type != "restaurant"
+                or dining_count < max_dining
+            ),
+            None,
+        )
+        if candidate is None and max_dining is not None:
+            # Preserve activity coverage when the next activity is below the quality floor.
+            candidate = next(
+                (item for item in ordered if item.place.entity_type != "restaurant"), None
+            )
+        candidate = candidate or eligible[0]
         selected.append(candidate)
+        dining_count += candidate.place.entity_type == "restaurant"
+        day_trip_selected = day_trip_selected or candidate.place.metadata.get("day_trip") is True
         used.update(_place_group(candidate.place))
         ordered.remove(candidate)
     return tuple(selected)

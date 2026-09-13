@@ -1151,12 +1151,14 @@ function renderRecommendations(result) {
     const heading = element('div', null, 'draft-heading');
     const copy = element('div', null, 'summary-copy');
     const clock = element('div', null, 'draft-clock');
+    const dayTrip = option.day_trip === true;
     clock.append(element('strong', scheduled ? scheduled.starts_local.slice(11, 16) : 'Anytime'));
     if (scheduled) clock.append(element('small', 'to ' + scheduled.ends_local.slice(11, 16)));
     copy.append(
       element(
         'span',
-        (scheduled?.meal ? 'LUNCH' : 'STOP ' + (position || '·')) + ' · PROPOSED',
+        (scheduled?.meal ? 'LUNCH' : dayTrip ? 'DAY TRIP' : 'STOP ' + (position || '·')) +
+          ' · PROPOSED',
         'draft-time',
       ),
       element('h3', option.title),
@@ -1388,6 +1390,16 @@ function renderRecommendations(result) {
     }
     if (draft.shopping_summary)
       assumptions.append(element('p', 'Shopping: ' + draft.shopping_summary));
+    if (draft.preferences?.day_trip_preference)
+      assumptions.append(
+        element(
+          'p',
+          'Day trips: ' +
+            (draft.preferences.day_trip_preference === 'include_day_trips'
+              ? 'nearby options included when sourced'
+              : 'kept within the destination'),
+        ),
+      );
     assumptions.append(element('p', draft.notice));
     $('options').append(assumptions);
     draft.days
