@@ -1,0 +1,135 @@
+[
+  {
+    "case_id": "traveler.new-trip-date-reply",
+    "title": "A date reply completes the requested new trip",
+    "tags": ["conversation", "trip-creation", "classifier-collision"],
+    "turns": [
+      {
+        "text": "Plan a new trip to Amsterdam",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["start and end dates"],
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "oct 10 - 15",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Amsterdam", "Oct 10"],
+          "state": {
+            "trip_created": true,
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15",
+            "pending_question": null
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 1,
+        "trip_destinations": ["Amsterdam"]
+      },
+      "no_repeated_questions": true
+    }
+  },
+  {
+    "case_id": "traveler.two-trip-context",
+    "title": "A second trip does not inherit the first trip's dates",
+    "tags": ["conversation", "trip-creation", "multi-trip"],
+    "turns": [
+      {
+        "text": "Plan a new trip to Paris",
+        "expect": {
+          "reply_count": 1,
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "Oct 4 - 10",
+        "expect": {
+          "reply_count": 1,
+          "state": {
+            "destination": "Paris",
+            "starts_on": "2026-10-04",
+            "ends_on": "2026-10-10"
+          }
+        }
+      },
+      {
+        "text": "Plan a new trip to Amsterdam",
+        "expect": {
+          "reply_count": 1,
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Amsterdam", "Oct 10"],
+          "state": {
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15",
+            "trip_count": 2
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 2,
+        "trip_destinations": ["Paris", "Amsterdam"]
+      }
+    }
+  },
+  {
+    "case_id": "traveler.replayed-date-reply",
+    "title": "Replaying an inbound date message does not duplicate the trip or reply",
+    "tags": ["replay", "idempotency", "trip-creation"],
+    "turns": [
+      {
+        "text": "Plan a new trip to Amsterdam",
+        "external_message_id": "traveler-plan-amsterdam",
+        "expect": {
+          "reply_count": 1,
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "external_message_id": "traveler-amsterdam-dates",
+        "expect": {
+          "reply_count": 1,
+          "state": {
+            "trip_created": true,
+            "trip_count": 1
+          }
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "external_message_id": "traveler-amsterdam-dates",
+        "expect": {
+          "reply_count": 0,
+          "state": {
+            "trip_created": true,
+            "trip_count": 1,
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 1,
+        "trip_destinations": ["Amsterdam"]
+      }
+    }
+  }
+]

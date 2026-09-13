@@ -12,6 +12,13 @@ from .framework import (
     mine_failures,
 )
 from .regression import RegressionCase
+from .traveler_harness import (
+    TravelerCase,
+    TravelerReport,
+    load_traveler_cases,
+    replay_traveler_case,
+    replay_traveler_cases,
+)
 
 __all__ = [
     "EvalCase",
@@ -19,10 +26,15 @@ __all__ = [
     "EvalReport",
     "FailureCategory",
     "RegressionCase",
+    "TravelerCase",
+    "TravelerReport",
     "aggregate_reports",
     "classify_failure",
     "evaluate_case",
     "mine_failures",
     "replay_case",
     "replay_cases",
+    "load_traveler_cases",
+    "replay_traveler_case",
+    "replay_traveler_cases",
 ]

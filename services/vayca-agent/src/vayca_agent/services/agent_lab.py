@@ -239,20 +239,23 @@ class AgentLab:
             }
         return await self.create_session(mode)
 
-    async def send_message(self, session_id: UUID, text: str) -> dict[str, Any]:
+    async def send_message(
+        self, session_id: UUID, text: str, *, external_message_id: str | None = None
+    ) -> dict[str, Any]:
         _conversation, user_id, mode = await self._session(session_id)
         if mode == "live" and not self.live_available():
             raise ValueError("live mode is unavailable until a model router is configured")
         if mode == "live":
             await self._enforce_live_budget()
         request_id = uuid4()
+        external_message_id = external_message_id or str(request_id)
         thread_id = self._thread_id(session_id)
         envelope = IncomingEnvelope(
             tenant_id=LAB_TENANT_ID,
             user_id=user_id,
             channel=Channel.APP,
             provider=LAB_PROVIDER,
-            external_message_id=str(request_id),
+            external_message_id=external_message_id,
             external_thread_id=thread_id,
             sender=str(user_id),
             recipients=[],
@@ -509,6 +512,13 @@ class AgentLab:
                 else []
             )
             active_trip_id = conversation.metadata_json.get("active_trip_id")
+            trips = list(
+                await uow.session.scalars(
+                    select(Trip)
+                    .where(Trip.tenant_id == LAB_TENANT_ID, Trip.owner_user_id == user_id)
+                    .order_by(Trip.starts_on, Trip.id)
+                )
+            )
             trip = (
                 await uow.session.scalar(
                     select(Trip).where(
@@ -543,6 +553,8 @@ class AgentLab:
             "destination": trip.destination if trip is not None else None,
             "starts_on": str(trip.starts_on) if trip is not None else None,
             "ends_on": str(trip.ends_on) if trip is not None else None,
+            "trip_count": len(trips),
+            "trip_destinations": [item.destination for item in trips],
         }
         return {
             "session_id": str(session_id),

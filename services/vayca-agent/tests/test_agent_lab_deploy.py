@@ -11,7 +11,7 @@ PROJECT = "project-d7d262e6-00ab-4204-b27"
 IMAGE = f"us-west1-docker.pkg.dev/{PROJECT}/vayca/agent@sha256:" + "a" * 64
 
 
-def test_hosted_lab_deploy_is_private_scale_to_zero_and_manual(tmp_path):
+def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
     executable = tmp_path / "gcloud"
     executable.write_text(
         f"#!{sys.executable}\n"
@@ -45,8 +45,10 @@ def test_hosted_lab_deploy_is_private_scale_to_zero_and_manual(tmp_path):
     assert "--min=0" in service
     assert "--max=1" in service
     assert "--cpu-throttling" in service
-    assert "--no-allow-unauthenticated" in service
-    assert "--iap" in service
+    assert "--allow-unauthenticated" in service
+    assert "--no-iap" in service
+    assert "--no-allow-unauthenticated" not in service
+    assert "--iap" not in service
     service_env = next(value for value in service if value.startswith("--set-env-vars="))
     assert "AGENT_LAB_ONLY=true" in service_env
     assert "AGENT_LAB_WORKER_JOB_NAME=vayca-agent-lab-worker" in service_env
@@ -55,4 +57,3 @@ def test_hosted_lab_deploy_is_private_scale_to_zero_and_manual(tmp_path):
         command[:4] == ["run", "jobs", "add-iam-policy-binding", "vayca-agent-lab-worker"]
         for command in commands
     )
-    assert any(command[:3] == ["iap", "web", "add-iam-policy-binding"] for command in commands)
