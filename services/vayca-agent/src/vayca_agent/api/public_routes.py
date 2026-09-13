@@ -69,6 +69,7 @@ def allowed(method: str, path: str) -> bool:
             return True
         return path in {
             "/itinerary/api/items",
+            "/itinerary/api/reorder",
             "/itinerary/api/recommendations",
             "/itinerary/api/places/day",
             "/itinerary/api/places/replan",

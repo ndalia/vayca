@@ -33,9 +33,12 @@
             <div>
               <button id="refresh" class="quiet">Refresh</button>
               <button id="add" class="quiet">Add plan</button>
+              <button id="reorder" class="quiet" aria-pressed="false" hidden>Reorder</button>
+              <button id="recalculate" class="quiet" hidden>Recalculate timing</button>
             </div>
           </details>
         </div>
+        <p id="reorder-hint" class="hint" hidden></p>
         <div id="warnings" role="status"></div>
         <div id="timeline"></div>
         <details class="research">

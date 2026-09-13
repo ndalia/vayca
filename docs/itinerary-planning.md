@@ -17,6 +17,10 @@ The small mobile-friendly editor is served by the agent itself at `/itinerary`; 
 new `apps/web` product. It supports day filtering, adding plans, editing date/time/timezone,
 location, duration, notes and status, and overlap warnings. Unscheduled items stay visibly separate.
 Plans are stored in the existing `trip_items` table and audited; no migration is required.
+On a dated day, **Reorder** supports a drag handle and Move earlier/later controls for flexible
+VAYCA-managed stops. Imported flights and booked plans stay fixed. Saving the order is immediate;
+**Recalculate timing** is an explicit follow-up that compacts flexible stops from their saved
+durations and approximate coordinate-based travel estimates, without changing reservations.
 
 The compact view shows one tappable summary per flight or plan, grouped by readable local dates.
 Native `details` disclosures reveal arrival dates, timezones, duration, provenance and editing.

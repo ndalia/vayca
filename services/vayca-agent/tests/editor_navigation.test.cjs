@@ -385,3 +385,20 @@ test('day approval stops on failure and retries with the same idempotency IDs', 
   await vm.runInContext('saveDay(dayPlans)', b.context);
   assert.deepEqual(calls, ['first', 'second', 'first', 'second', 'third']);
 });
+
+test('reorder helper moves a stop before or after another stop without losing the rest', () => {
+  const b = browser();
+  b.context.orderItems = [{ id: 'a' }, { id: 'b' }, { id: 'c' }];
+  assert.deepEqual(
+    Array.from(vm.runInContext("reorderItems(orderItems, 'c', 'a', true)", b.context)).map(
+      (item) => item.id,
+    ),
+    ['c', 'a', 'b'],
+  );
+  assert.deepEqual(
+    Array.from(vm.runInContext("reorderItems(orderItems, 'a', 'c', false)", b.context)).map(
+      (item) => item.id,
+    ),
+    ['b', 'c', 'a'],
+  );
+});

@@ -470,6 +470,50 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
                 "/itinerary/api/items", headers=auth, json={**addition, "user_id": str(other.id)}
             )
         ).status_code == 422
+        ordered_before = await client.get("/itinerary/api", headers=auth)
+        assert ordered_before.status_code == 200
+        day_items = [
+            item
+            for item in ordered_before.json()["items"]
+            if item["starts_local"] and item["starts_local"].startswith("2026-09-11")
+        ]
+        reorder = {
+            "day": "2026-09-11",
+            "item_ids": [item["id"] for item in reversed(day_items)],
+            "expected_revision": ordered_before.json()["trip"]["revision"],
+            "request_id": str(uuid4()),
+        }
+        reordered = await client.post("/itinerary/api/reorder", headers=auth, json=reorder)
+        assert reordered.status_code == 200, reordered.text
+        assert [
+            item["id"]
+            for item in reordered.json()["items"]
+            if item["starts_local"] and item["starts_local"].startswith("2026-09-11")
+        ] == reorder["item_ids"]
+        repeated_reorder = await client.post("/itinerary/api/reorder", headers=auth, json=reorder)
+        assert repeated_reorder.status_code == 200
+        assert (
+            await client.post(
+                "/itinerary/api/reorder",
+                headers=auth,
+                json={**reorder, "request_id": str(uuid4())},
+            )
+        ).status_code == 409
+        recalculate = {
+            **reorder,
+            "expected_revision": reordered.json()["trip"]["revision"],
+            "request_id": str(uuid4()),
+            "recalculate": True,
+        }
+        recalculated = await client.post("/itinerary/api/reorder", headers=auth, json=recalculate)
+        assert recalculated.status_code == 200, recalculated.text
+        refreshed_day = [
+            item
+            for item in recalculated.json()["items"]
+            if item["starts_local"] and item["starts_local"].startswith("2026-09-11")
+        ]
+        assert refreshed_day[0]["starts_local"].endswith("20:00")
+        assert refreshed_day[1]["starts_local"].endswith("21:30")
         # Header identities cannot change the trip granted by the capability.
         scoped = await client.get("/itinerary/api", headers={**auth, "X-User-ID": str(other.id)})
         assert scoped.json()["trip"]["id"] == str(trip.id)

@@ -198,6 +198,48 @@ summary::-webkit-details-marker {
 .plan > summary:active {
   background: #e0d8c4;
 }
+.reorder-handle {
+  display: none;
+  place-items: center;
+  min-height: 44px;
+  color: var(--accent);
+  font-size: 22px;
+  line-height: 1;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+}
+.reorder-handle:active {
+  cursor: grabbing;
+}
+#workspace[data-reorder-mode='true'] .saved-plan.reorderable > summary {
+  grid-template-columns: 28px 42px minmax(0, 1fr) 12px;
+}
+#workspace[data-reorder-mode='true'] .saved-plan.reorderable .reorder-handle {
+  display: grid;
+}
+.reorder-actions {
+  display: none;
+  gap: 12px;
+  padding: 8px 0 4px;
+}
+#workspace[data-reorder-mode='true'] .saved-plan.reorderable .reorder-actions {
+  display: flex;
+}
+.reorder-actions button {
+  min-height: 40px;
+  padding-inline: 0;
+  color: var(--accent);
+}
+.drop-before {
+  border-top: 2px solid var(--accent);
+}
+.drop-after {
+  border-bottom: 2px solid var(--accent);
+}
+#reorder-hint {
+  margin: 4px 0 12px;
+}
 .item-icon {
   display: grid;
   place-items: center;
@@ -714,7 +756,7 @@ a {
   position: absolute;
   right: 0;
   z-index: 2;
-  width: 140px;
+  width: 190px;
   padding: 8px;
   background: var(--paper);
   border: 1px solid var(--sand);

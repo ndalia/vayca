@@ -192,6 +192,7 @@ def test_public_channel_only_allows_grant_scoped_places_bridge_paths():
     plan_path = f"/itinerary/api/places/plans/{uuid4()}"
     assert allowed("POST", "/itinerary/api/places/day")
     assert allowed("POST", "/itinerary/api/places/replan")
+    assert allowed("POST", "/itinerary/api/reorder")
     assert allowed("GET", plan_path)
     assert not allowed("GET", "/itinerary/api/places/plans/not-a-uuid")
 

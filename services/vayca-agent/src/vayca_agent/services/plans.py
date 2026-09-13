@@ -3,7 +3,7 @@
 import hashlib
 import json
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Literal
 from uuid import NAMESPACE_URL, UUID, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -72,6 +72,15 @@ class PlanCreate(PlanInput):
     request_id: UUID
 
 
+class PlanReorder(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    day: date
+    item_ids: list[UUID] = Field(min_length=1, max_length=100)
+    expected_revision: datetime
+    request_id: UUID
+    recalculate: bool = False
+
+
 class PlanConflict(ValueError):
     pass
 
@@ -111,6 +120,14 @@ def item_view(row, default_timezone):
         if row.starts_at and row.ends_at
         else None
     )
+    plan_order = metadata.get("plan_order")
+    plan_order = (
+        plan_order
+        if type(plan_order) is int
+        and local
+        and metadata.get("plan_order_date") == local.date().isoformat()
+        else None
+    )
     return {
         "id": str(row.id),
         "title": row.title,
@@ -135,6 +152,7 @@ def item_view(row, default_timezone):
         "latitude": metadata.get("latitude"),
         "longitude": metadata.get("longitude"),
         "note": metadata.get("plan_note", ""),
+        "plan_order": plan_order,
         "revision": row.updated_at.isoformat(),
         "editable": metadata.get("plan_managed") is True,
     }
@@ -149,13 +167,14 @@ async def agenda(repo, tenant_id, user_id, trip_id):
     if decision["mode"] not in {"owner", "edit"}:
         for item in items:
             item["editable"] = False
-    items.sort(key=lambda item: (item["starts_at"] or "9999", item["id"]))
+    items.sort(key=_agenda_sort_key)
     warnings = []
     scheduled = [item for item in items if item["starts_at"] and item["status"] != "cancelled"]
-    for index, left in enumerate(scheduled):
+    chronological = sorted(scheduled, key=lambda item: item["starts_at"])
+    for index, left in enumerate(chronological):
         if not left["ends_at"]:
             continue
-        for right in scheduled[index + 1 :]:
+        for right in chronological[index + 1 :]:
             if datetime.fromisoformat(right["starts_at"]) >= datetime.fromisoformat(
                 left["ends_at"]
             ):
@@ -178,6 +197,147 @@ async def agenda(repo, tenant_id, user_id, trip_id):
         "items": items,
         "warnings": warnings[:10],
     }
+
+
+def _agenda_sort_key(item):
+    day = (item["starts_local"] or "9999").split("T", 1)[0]
+    order = item.get("plan_order")
+    return (
+        day,
+        0 if order is not None else 1,
+        order if order is not None else item["starts_at"] or "9999",
+        item["id"],
+    )
+
+
+def _coordinates(row):
+    metadata = row.metadata_json or {}
+    latitude, longitude = metadata.get("latitude"), metadata.get("longitude")
+    if latitude is None or longitude is None:
+        return None
+    try:
+        latitude, longitude = float(latitude), float(longitude)
+    except (TypeError, ValueError):
+        return None
+    return (
+        {"latitude": latitude, "longitude": longitude}
+        if -90 <= latitude <= 90 and -180 <= longitude <= 180
+        else None
+    )
+
+
+def _recalculate_ordered_rows(rows, day, default_timezone):
+    """Compact flexible plans in the requested order using saved route estimates."""
+    from .sightseeing import travel_minutes
+
+    changed = []
+    cursor = None
+    previous = None
+    for row in rows:
+        metadata = row.metadata_json or {}
+        status = metadata.get("plan_status", "imported")
+        managed = metadata.get("plan_managed") is True
+        fixed = not managed or row.kind == TripItemKind.FLIGHT or status == "booked"
+        if fixed:
+            cursor = row.ends_at or row.starts_at or cursor
+            previous = row
+            continue
+        if status == "cancelled" or not row.starts_at or not row.ends_at:
+            previous = row
+            continue
+
+        mode = metadata.get("plan_travel_mode")
+        mode = mode if mode in {"walking", "transit", "driving", "metro", "bus"} else "walking"
+        try:
+            travel = int(metadata.get("plan_travel_minutes") or 0)
+        except (TypeError, ValueError):
+            travel = 0
+        source = metadata.get("plan_travel_source")
+        if previous and _coordinates(previous) and _coordinates(row):
+            travel = travel_minutes(_coordinates(previous), _coordinates(row), mode)
+            source = "estimated_" + mode
+            metadata = {
+                **metadata,
+                "plan_travel_minutes": travel,
+                "plan_travel_mode": mode,
+                "plan_travel_source": source,
+            }
+        candidate = cursor + timedelta(minutes=max(0, travel)) if cursor else row.starts_at
+        end = candidate + (row.ends_at - row.starts_at)
+        zone = ZoneInfo(row.timezone or default_timezone)
+        if candidate.astimezone(zone).date().isoformat() != day:
+            previous = row
+            continue
+        if candidate != row.starts_at or end != row.ends_at or metadata != row.metadata_json:
+            row.starts_at, row.ends_at = candidate, end
+            row.metadata_json = metadata
+            changed.append(row)
+        cursor = end
+        previous = row
+    return changed
+
+
+async def reorder_plans(repo, tenant_id, user_id, trip_id, data):
+    trip = (await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit"))["trip"]
+    await repo.session.refresh(trip, with_for_update=True)
+    rows = list(
+        (
+            await repo.session.execute(
+                select(TripItem)
+                .where(TripItem.tenant_id == tenant_id, TripItem.trip_id == trip_id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    views = {row.id: item_view(row, trip.timezone) for row in rows}
+    day = data.day.isoformat()
+    day_rows = [
+        row
+        for row in rows
+        if views[row.id]["starts_local"] and views[row.id]["starts_local"].startswith(day)
+    ]
+    ids = [str(item_id) for item_id in data.item_ids]
+    if len(set(ids)) != len(ids) or set(ids) != {str(row.id) for row in day_rows}:
+        raise ValueError("Choose every scheduled stop on the selected day.")
+    request_key = str(data.request_id)
+    if day_rows and all(
+        (row.metadata_json or {}).get("last_reorder_request_id") == request_key for row in day_rows
+    ):
+        return await agenda(repo, tenant_id, user_id, trip_id)
+    revision = max((row.updated_at for row in rows), default=trip.updated_at)
+    if data.expected_revision.tzinfo is None or data.expected_revision != revision:
+        raise PlanConflict("This itinerary changed. Refresh it before reordering.")
+    ordered = [next(row for row in day_rows if str(row.id) == item_id) for item_id in ids]
+    now = datetime.now(UTC)
+    for position, row in enumerate(ordered):
+        row.metadata_json = {
+            **(row.metadata_json or {}),
+            "plan_order": position,
+            "plan_order_date": day,
+            "last_reorder_request_id": request_key,
+        }
+        row.updated_at = now
+    recalculated = (
+        _recalculate_ordered_rows(ordered, day, trip.timezone) if data.recalculate else []
+    )
+    for row in recalculated:
+        row.updated_at = now
+    await repo.create_audit_log(
+        tenant_id,
+        actor_user_id=user_id,
+        event_type="agent.plan_reordered",
+        entity_type="trip",
+        entity_id=trip_id,
+        details={
+            "trip_id": str(trip_id),
+            "day": day,
+            "item_ids": ids,
+            "recalculate": data.recalculate,
+            "recalculated_item_ids": [str(row.id) for row in recalculated],
+        },
+    )
+    await repo.session.flush()
+    return await agenda(repo, tenant_id, user_id, trip_id)
 
 
 async def save_plan(
@@ -283,10 +443,13 @@ async def save_plan(
         if request_id
         else row.metadata_json.get("last_request_id"),
     }
-    row.updated_at = datetime.now(UTC)
     moved = bool(
         item_id and previous_day and data.starts_local and previous_day != data.starts_local.date()
     )
+    if moved:
+        row.metadata_json.pop("plan_order", None)
+        row.metadata_json.pop("plan_order_date", None)
+    row.updated_at = datetime.now(UTC)
     await repo.create_audit_log(
         tenant_id,
         actor_user_id=user_id,

@@ -20,6 +20,7 @@ def allowed(method: str, target: str) -> bool:
     if method == "POST":
         return path in {
             "/itinerary/api/items",
+            "/itinerary/api/reorder",
             "/itinerary/api/recommendations",
             "/itinerary/api/substitute",
         }
@@ -97,6 +98,7 @@ if __name__ == "__main__":
         assert allowed("GET", "/itinerary/api")
         assert allowed("POST", "/itinerary/api/recommendations")
         assert allowed("POST", "/itinerary/api/substitute")
+        assert allowed("POST", "/itinerary/api/reorder")
         assert allowed("PUT", "/itinerary/api/items/00000000-0000-0000-0000-000000000001")
         for path in (
             "/docs",

@@ -113,7 +113,12 @@ let view,
   editing = null,
   requestId = null,
   loading = false,
-  savingDay = false;
+  savingDay = false,
+  reorderMode = false,
+  savingReorder = false,
+  pendingReorder = false,
+  recalculationDay = null,
+  pointerDrag = null;
 const form = $('plan-form');
 const element = (tag, text, cls) => {
   const node = document.createElement(tag);
@@ -202,7 +207,10 @@ async function api(path = '', options = {}) {
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     });
   } catch (error) {
-    if (options.method && ['/items', '/items/'].some((prefix) => path.startsWith(prefix))) {
+    if (
+      options.method &&
+      ['/items', '/items/', '/reorder'].some((prefix) => path.startsWith(prefix))
+    ) {
       const queued = await queueMutation(path, options);
       if (queued) {
         const offlineError = new Error('Offline. Your VAYCA plan change is queued to sync.');
@@ -278,6 +286,7 @@ async function flushMutations() {
         }
         if (!response.ok) break;
         await removeMutation(row.requestId);
+        if (row.path === '/reorder') pendingReorder = false;
         changed = true;
       } catch (_error) {
         break;
@@ -384,6 +393,144 @@ async function load() {
     loading = false;
   }
 }
+function canReorder(item) {
+  return Boolean(
+    item.editable &&
+      item.kind !== 'flight' &&
+      item.status !== 'booked' &&
+      item.status !== 'cancelled',
+  );
+}
+function dayItems(day) {
+  return view.items.filter((item) => item.starts_local?.slice(0, 10) === day);
+}
+function reorderItems(items, sourceId, targetId, before = true) {
+  const sourceIndex = items.findIndex((item) => item.id === sourceId);
+  if (sourceIndex < 0 || sourceId === targetId) return items.slice();
+  const source = items[sourceIndex];
+  const remaining = items.filter((_, index) => index !== sourceIndex);
+  const targetIndex = remaining.findIndex((item) => item.id === targetId);
+  if (targetIndex < 0) return items.slice();
+  remaining.splice(targetIndex + (before ? 0 : 1), 0, source);
+  return remaining;
+}
+function applyLocalOrder(day, orderedIds) {
+  const current = dayItems(day);
+  const byId = new Map(current.map((item) => [item.id, item]));
+  const ordered = orderedIds.map((id, index) => ({ ...byId.get(id), plan_order: index }));
+  let position = 0;
+  view.items = view.items.map((item) =>
+    item.starts_local?.slice(0, 10) === day ? ordered[position++] : item,
+  );
+}
+function moveItem(day, sourceId, targetId, before = true) {
+  if (savingReorder) return;
+  const items = dayItems(day);
+  if (!items.some((item) => item.id === sourceId && canReorder(item))) return;
+  const ordered = reorderItems(items, sourceId, targetId, before);
+  if (ordered.map((item) => item.id).join() === items.map((item) => item.id).join()) return;
+  applyLocalOrder(
+    day,
+    ordered.map((item) => item.id),
+  );
+  render();
+  void persistOrder(day);
+}
+function moveItemByOffset(day, sourceId, offset) {
+  const items = dayItems(day);
+  const sourceIndex = items.findIndex((item) => item.id === sourceId);
+  const targetIndex = sourceIndex + offset;
+  if (sourceIndex < 0 || targetIndex < 0 || targetIndex >= items.length) return;
+  moveItem(day, sourceId, items[targetIndex].id, offset < 0);
+}
+async function persistOrder(day) {
+  if (savingReorder) return;
+  const items = dayItems(day);
+  savingReorder = true;
+  render();
+  try {
+    await api('/reorder', {
+      method: 'POST',
+      body: JSON.stringify({
+        day,
+        item_ids: items.map((item) => item.id),
+        expected_revision: view.trip.revision,
+        request_id: crypto.randomUUID(),
+      }),
+    });
+    recalculationDay = day;
+    await load();
+    $('message').textContent = 'Order saved. Recalculate timing if you want VAYCA to fit the day.';
+  } catch (error) {
+    if (error.queued) {
+      pendingReorder = true;
+      recalculationDay = day;
+      await writeSnapshot(view);
+      render();
+      syncText('Offline · itinerary order queued to sync.');
+      $('message').textContent =
+        'Order saved on this device. Timing can recalculate after reconnecting.';
+    } else {
+      $('message').textContent = error.message;
+      await load();
+    }
+  } finally {
+    savingReorder = false;
+    render();
+  }
+}
+async function recalculateDay() {
+  const day = recalculationDay;
+  if (!day || pendingReorder || savingReorder) return;
+  const items = dayItems(day);
+  savingReorder = true;
+  render();
+  try {
+    await api('/reorder', {
+      method: 'POST',
+      body: JSON.stringify({
+        day,
+        item_ids: items.map((item) => item.id),
+        expected_revision: view.trip.revision,
+        request_id: crypto.randomUUID(),
+        recalculate: true,
+      }),
+    });
+    recalculationDay = null;
+    reorderMode = false;
+    await load();
+    $('message').textContent = 'Timing recalculated from saved durations and travel estimates.';
+  } catch (error) {
+    if (error.queued) {
+      pendingReorder = true;
+      syncText('Offline · timing recalculation queued to sync.');
+      $('message').textContent = 'Timing recalculation will run when you reconnect.';
+    } else {
+      $('message').textContent = error.message;
+      await load();
+    }
+  } finally {
+    savingReorder = false;
+    render();
+  }
+}
+function syncReorderControls() {
+  const selected = $('day').value;
+  const items = selected !== 'all' && selected !== 'unscheduled' ? dayItems(selected) : [];
+  const allowed =
+    view && view.trip.access_mode !== 'view' && items.length > 1 && items.some(canReorder);
+  $('reorder').hidden = !allowed;
+  $('reorder').disabled = savingReorder;
+  $('reorder').textContent = reorderMode ? 'Done' : 'Reorder';
+  $('reorder').setAttribute('aria-pressed', String(reorderMode));
+  $('recalculate').hidden = !(recalculationDay === selected && !pendingReorder && !reorderMode);
+  $('recalculate').disabled = savingReorder;
+  $('reorder-hint').hidden = !reorderMode;
+  $('reorder-hint').textContent = reorderMode
+    ? 'Drag the handle or use Move earlier/later. Imported and booked plans stay fixed.'
+    : '';
+  $('workspace').dataset.reorderMode = String(reorderMode);
+}
 function render() {
   const timeline = $('timeline');
   const expanded = new Set(
@@ -392,6 +539,7 @@ function render() {
   timeline.replaceChildren();
   const selected = $('day').value,
     groups = new Map();
+  syncReorderControls();
   view.items.forEach((item) => {
     const day = item.starts_local?.slice(0, 10) || 'unscheduled';
     if (selected !== 'all' && selected !== day) return;
@@ -402,7 +550,6 @@ function render() {
     const section = element('section', null, 'day-section');
     section.dataset.day = day;
     section.append(dayHeader(day, items.length + ' saved stops'));
-    items.sort((a, b) => (a.starts_local || '').localeCompare(b.starts_local || ''));
     if (day !== 'unscheduled') {
       const map = dayMap(items, view.recommendations?.itinerary?.transport_mode || 'walking');
       if (map) section.append(map);
@@ -412,11 +559,14 @@ function render() {
       const row = element(
         'details',
         null,
-        `plan ${flight ? 'flight' : 'outing'} ${item.status === 'cancelled' ? 'cancelled' : ''}`,
+        `plan saved-plan ${flight ? 'flight' : 'outing'} ${
+          item.status === 'cancelled' ? 'cancelled' : ''
+        } ${canReorder(item) ? 'reorderable' : ''}`,
       );
       row.dataset.itemId = item.id;
       row.dataset.startsLocal = item.starts_local || '';
       row.dataset.eventStatus = 'saved';
+      row.dataset.reorderable = String(canReorder(item));
       if (Number.isFinite(Number(item.travel_minutes)) && Number(item.travel_minutes) > 0) {
         row.dataset.travelMinutes = String(item.travel_minutes);
         row.dataset.travelMode = item.travel_mode || 'walking';
@@ -429,6 +579,16 @@ function render() {
         'item-icon',
       );
       icon.setAttribute('aria-hidden', 'true');
+      if (canReorder(item)) {
+        const handle = element('span', '↕', 'reorder-handle');
+        handle.setAttribute('role', 'button');
+        handle.setAttribute('tabindex', '0');
+        handle.setAttribute('aria-label', 'Drag to reorder ' + item.title);
+        handle.setAttribute('data-reorder-handle', 'true');
+        handle.title = 'Drag to reorder';
+        handle.addEventListener('click', (event) => event.preventDefault());
+        summary.append(handle);
+      }
       const copy = element('div', null, 'summary-copy');
       copy.append(element('h3', flight && item.location ? item.location : item.title));
       copy.append(
@@ -479,6 +639,17 @@ function render() {
         ),
       );
       if (item.note) detail.append(element('p', item.note, 'plan-note'));
+      if (canReorder(item)) {
+        const actions = element('div', null, 'reorder-actions');
+        const earlier = element('button', 'Move earlier', 'quiet');
+        earlier.type = 'button';
+        earlier.addEventListener('click', () => moveItemByOffset(day, item.id, -1));
+        const later = element('button', 'Move later', 'quiet');
+        later.type = 'button';
+        later.addEventListener('click', () => moveItemByOffset(day, item.id, 1));
+        actions.append(earlier, later);
+        detail.append(actions);
+      }
       const links = mapsLinks(item, items[index - 1]);
       if (links.length) {
         const maps = element('div', null, 'map-links');
@@ -620,11 +791,76 @@ function renderDayTabs() {
     active.scrollIntoView({ block: 'nearest', inline: 'center' });
 }
 $('day').addEventListener('change', () => {
+  reorderMode = false;
   renderDayTabs();
   renderRecommendations(view.recommendations);
 });
 $('add').addEventListener('click', () => openEditor());
 $('refresh').addEventListener('click', load);
+$('reorder').addEventListener('click', () => {
+  if (savingReorder) return;
+  reorderMode = !reorderMode;
+  render();
+});
+$('recalculate').addEventListener('click', recalculateDay);
+function dropTarget(event) {
+  const target = document.elementFromPoint?.(event.clientX, event.clientY);
+  const row = target?.closest?.('.saved-plan');
+  return row?.dataset.eventStatus === 'saved' ? row : null;
+}
+function clearDropTarget() {
+  document
+    .querySelectorAll?.('.drop-before, .drop-after')
+    ?.forEach((row) => row.classList.remove('drop-before', 'drop-after'));
+}
+$('timeline').addEventListener('pointerdown', (event) => {
+  if (!reorderMode || savingReorder) return;
+  const handle = event.target.closest?.('[data-reorder-handle="true"]');
+  const row = handle?.closest?.('.saved-plan');
+  const item = row && view.items.find((candidate) => candidate.id === row.dataset.itemId);
+  if (!handle || !row || !item || !canReorder(item)) return;
+  event.preventDefault();
+  pointerDrag = {
+    day: row.closest('.day-section')?.dataset.day,
+    sourceId: item.id,
+    targetId: null,
+    before: true,
+    startX: event.clientX,
+    startY: event.clientY,
+    active: false,
+  };
+  handle.setPointerCapture?.(event.pointerId);
+});
+$('timeline').addEventListener('pointermove', (event) => {
+  if (!pointerDrag) return;
+  if (
+    !pointerDrag.active &&
+    Math.hypot(event.clientX - pointerDrag.startX, event.clientY - pointerDrag.startY) < 8
+  )
+    return;
+  pointerDrag.active = true;
+  clearDropTarget();
+  const target = dropTarget(event);
+  if (!target || target.dataset.itemId === pointerDrag.sourceId) {
+    pointerDrag.targetId = null;
+    return;
+  }
+  const bounds = target.getBoundingClientRect();
+  pointerDrag.targetId = target.dataset.itemId;
+  pointerDrag.before = event.clientY < bounds.top + bounds.height / 2;
+  target.classList.add(pointerDrag.before ? 'drop-before' : 'drop-after');
+});
+function finishPointerDrag(event) {
+  if (!pointerDrag) return;
+  const drag = pointerDrag;
+  pointerDrag = null;
+  clearDropTarget();
+  if (!drag.active || !drag.targetId) return;
+  event.preventDefault();
+  moveItem(drag.day, drag.sourceId, drag.targetId, drag.before);
+}
+$('timeline').addEventListener('pointerup', finishPointerDrag);
+$('timeline').addEventListener('pointercancel', finishPointerDrag);
 function refreshOnReturn() {
   if (token && document.visibilityState === 'visible' && !$('editor').open) load();
 }
@@ -690,9 +926,9 @@ function dayHeader(day, summary, cluster) {
   return header;
 }
 function connectEvents(section) {
-  const events = [...section.querySelectorAll('.plan')].sort((a, b) =>
-    a.dataset.startsLocal.localeCompare(b.dataset.startsLocal),
-  );
+  const events = [...section.querySelectorAll('.plan')];
+  if (section.classList?.contains('draft-day'))
+    events.sort((a, b) => a.dataset.startsLocal.localeCompare(b.dataset.startsLocal));
   const sequence = element('div', null, 'day-events');
   events.forEach((row, index) => {
     const previous = events[index - 1];
@@ -888,7 +1124,15 @@ function applyLocalPlan(data) {
   };
   if (editing?.id) view.items = view.items.map((item) => (item.id === editing.id ? local : item));
   else view.items = [...view.items, local];
-  view.items.sort((a, b) => (a.starts_local || '').localeCompare(b.starts_local || ''));
+  view.items.sort((a, b) => {
+    const aDay = (a.starts_local || '9999').slice(0, 10);
+    const bDay = (b.starts_local || '9999').slice(0, 10);
+    if (aDay !== bDay) return aDay.localeCompare(bDay);
+    const aOrder = Number.isInteger(a.plan_order) ? a.plan_order : null;
+    const bOrder = Number.isInteger(b.plan_order) ? b.plan_order : null;
+    if (aOrder !== null && bOrder !== null) return aOrder - bOrder || a.id.localeCompare(b.id);
+    return (a.starts_local || '').localeCompare(b.starts_local || '') || a.id.localeCompare(b.id);
+  });
 }
 function renderRecommendations(result) {
   view.recommendations = result;

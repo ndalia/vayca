@@ -177,6 +177,51 @@ def test_itinerary_items_preserve_map_coordinates_for_saved_places():
     assert view["travel_source"] == "estimated_walking"
 
 
+def test_recalculate_ordered_rows_compacts_saved_stops_and_refreshes_coordinate_estimates():
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from vayca_agent.domain.enums import TripItemKind
+    from vayca_agent.services.plans import _recalculate_ordered_rows
+
+    first = NS(
+        id=uuid4(),
+        kind=TripItemKind.ACTIVITY,
+        starts_at=datetime(2026, 10, 1, 9, tzinfo=UTC),
+        ends_at=datetime(2026, 10, 1, 10, tzinfo=UTC),
+        timezone="UTC",
+        metadata_json={
+            "plan_managed": True,
+            "plan_status": "planned",
+            "latitude": 48.85,
+            "longitude": 2.29,
+        },
+    )
+    second = NS(
+        id=uuid4(),
+        kind=TripItemKind.ACTIVITY,
+        starts_at=datetime(2026, 10, 1, 15, tzinfo=UTC),
+        ends_at=datetime(2026, 10, 1, 16, tzinfo=UTC),
+        timezone="UTC",
+        metadata_json={
+            "plan_managed": True,
+            "plan_status": "planned",
+            "latitude": 48.86,
+            "longitude": 2.30,
+            "plan_travel_mode": "walking",
+        },
+    )
+
+    changed = _recalculate_ordered_rows([first, second], "2026-10-01", "UTC")
+
+    assert second.starts_at == first.ends_at + timedelta(
+        minutes=second.metadata_json["plan_travel_minutes"]
+    )
+    assert second.starts_at < datetime(2026, 10, 1, 15, tzinfo=UTC)
+    assert second.metadata_json["plan_travel_source"] == "estimated_walking"
+    assert second in changed
+
+
 def test_plan_coordinates_must_be_a_complete_pair():
     with pytest.raises(ValidationError):
         PlanInput(title="Museum", timezone="Europe/Paris", latitude=48.8584)

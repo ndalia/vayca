@@ -18,8 +18,10 @@ from vayca_agent.services.plans import (
     PlanConflict,
     PlanCreate,
     PlanEdit,
+    PlanReorder,
     agenda,
     itinerary_scope,
+    reorder_plans,
     save_plan,
 )
 from vayca_agent.services.recommendations import RecommendationRequest
@@ -134,6 +136,23 @@ async def get_agenda(auth=Depends(access)):
 @router.post("/api/items")
 async def add_item(data: PlanCreate, auth=Depends(access)):
     return await write_plan(data, auth)
+
+
+@router.post("/api/reorder")
+async def reorder(data: PlanReorder, auth=Depends(access)):
+    coordinator, scope, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            # Revalidate inside the write transaction; scope never comes from the body.
+            await itinerary_scope(uow.repository, token, required="edit")
+            result = await reorder_plans(uow.repository, *scope, data)
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc
+    except PlanConflict as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
 
 
 @router.post("/api/recommendations")
