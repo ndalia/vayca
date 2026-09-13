@@ -58,7 +58,10 @@ def is_trip_creation_request(text: str) -> bool:
     return bool(
         re.search(
             r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
-            r"(?:(?:a|an|my|our|the)\s+)?(?:new\s+)?trip\b"
+            r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?trip\b"
+            r"|\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
+            r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?"
+            r"[A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,5}\s+trip\b"
             r"|\bplanning\s+(?:for\s+)?(?:a\s+|an\s+|my\s+|our\s+|new\s+)?trip\b"
             r"|\b(?:new|another|separate)\s+trip\s+(?:to|in|for)\s+[A-Za-z]",
             text,
@@ -77,6 +80,14 @@ def _month_number(value: str) -> int:
 
 def _destination(text: str) -> str | None:
     match = re.search(r"\btrip\s+(?:to|in|for)\s+(.+)", text, re.I)
+    if not match:
+        match = re.search(
+            r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
+            r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?"
+            r"(?!(?:a|an|my|our|the|new|another|separate)\s+trip\b)(.+?)\s+trip\b",
+            text,
+            re.I,
+        )
     if not match:
         return None
     value = match.group(1)

@@ -61,6 +61,20 @@ def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
     assert natural_duration.destination == "Mumbai"
 
 
+def test_destination_first_creation_parses_amsterdam() -> None:
+    request = parse_trip_request(
+        "Create a new Amsterdam trip October 10-15, 2026",
+        reference_date=date(2026, 9, 7),
+    )
+
+    assert request is not None
+    assert request.destination == "Amsterdam"
+    assert request.starts_on == date(2026, 10, 10)
+    assert request.ends_on == date(2026, 10, 15)
+    assert request.timezone == "Europe/Amsterdam"
+    assert plan_intent("Create a new Amsterdam trip") == "create"
+
+
 def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:
     request = parse_trip_request(
         "I want to plan a trip to Paris in October",
