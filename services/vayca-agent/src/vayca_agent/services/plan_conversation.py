@@ -1399,13 +1399,31 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
         # Persist a routable query when the existing flow needs a later preference/trip answer.
         prefix = {"recommend": "Recommend", "view": "Show my itinerary", "edit": "Change plan"}
         text = f"{prefix[resolved_intent]}: {text}"
+    pending_creation = metadata.get("pending_trip_creation")
+    creation = parse_trip_request(
+        text,
+        reference_date=envelope.timestamp.date(),
+        pending=pending_creation if isinstance(pending_creation, dict) else None,
+    )
+    pending_date_reply = (
+        isinstance(pending_creation, dict)
+        and creation is not None
+        and not creation.needs_dates
+        and plan_intent(text) is None
+        and _query_intent(text) == "status"
+        and not re.search(
+            r"\b(?:flight|status|departure|arrival|delay|delayed|airport|boarding|gate)\b",
+            text,
+            re.I,
+        )
+    )
     # A stale creation prompt must not hijack an explicit request to plan an existing trip.
     explicit_trip_query = (
         is_trip_planning_request(text)
         or plan_intent(text) in {"view", "recommend", "edit"}
         or _query_intent(text) in {"trip", "travelers", "schedule", "status", "weather"}
         or (bool(trip_query_clues(text)) and plan_request(text))
-    )
+    ) and not pending_date_reply
     if explicit_trip_query and metadata.get("pending_trip_creation"):
         metadata = {**metadata, "pending_trip_creation": None}
         async with coordinator._unit_of_work() as cleanup_uow:
@@ -1417,12 +1435,11 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     **current.metadata_json,
                     "pending_trip_creation": None,
                 }
-    pending_creation = None if explicit_trip_query else metadata.get("pending_trip_creation")
-    creation = parse_trip_request(
-        text,
-        reference_date=envelope.timestamp.date(),
-        pending=pending_creation if isinstance(pending_creation, dict) else None,
-    )
+        pending_creation = None
+        creation = parse_trip_request(
+            text,
+            reference_date=envelope.timestamp.date(),
+        )
     if (
         planning_answers is None
         and creation is not None

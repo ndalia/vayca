@@ -511,3 +511,33 @@ async def test_pending_destination_does_not_hijack_named_plan_query(engine):  # 
     async with UnitOfWork(factory) as uow:
         row = await uow.session.get(Conversation, message.conversation_id)
         assert row.metadata_json["pending_trip_creation"] is None
+
+
+@pytest.mark.asyncio
+async def test_new_trip_date_reply_uses_pending_destination(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    runtime = runtime_for(factory, [])
+
+    async def send(text):
+        incoming = envelope(tenant, text).model_copy(update={"user_id": owner})
+        job = await receive(
+            runtime.coordinator,
+            incoming,
+            "whatsapp",
+            incoming.external_message_id,
+            {"text": text},
+            incoming.external_thread_id,
+        )
+        assert await process(runtime, tenant, UUID(job["work_id"])) == "completed"
+        async with factory() as session:
+            row = await session.scalar(
+                select(OutboundDelivery).order_by(OutboundDelivery.created_at.desc()).limit(1)
+            )
+            return row.message
+
+    first = await send("Plan a new trip to Amsterdam")
+    assert "i have amsterdam as the destination" in first["text"].casefold()
+
+    second = await send("oct 10 - 15")
+    assert "Created your Amsterdam trip" in second["text"]
+    assert "Oct 10–15, 2026" in second["text"]
