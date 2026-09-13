@@ -14,11 +14,12 @@ from vayca_agent.db.models import (
     AuditLog,
     Base,
     Conversation,
+    InboundWork,
     MonitoringObservation,
     OutboundDelivery,
 )
 from vayca_agent.db.repositories import ApprovalAlreadyResolvedError, Repository, TenantScopeError
-from vayca_agent.db.session import UnitOfWork, create_engine, create_session_factory
+from vayca_agent.db.session import UnitOfWork, active_inbox, create_engine, create_session_factory
 from vayca_agent.domain.enums import (
     ActionType,
     ApprovalStatus,
@@ -1004,6 +1005,65 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
     async with factory() as session:
         conversation = (await session.execute(select(Conversation))).scalar_one()
         assert conversation.metadata_json["reminders_opt_in"] is False
+
+
+@pytest.mark.asyncio
+async def test_planning_request_preempts_active_trip_assignment(engine, monkeypatch):
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("planning-assignment", "Planning assignment")
+        user = await repo.create_user(tenant.id, display_name="Traveler")
+        await session.commit()
+
+    coordinator = ApplicationCoordinator(factory)
+    envelope = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="plan-amsterdam",
+        external_thread_id="planning-assignment-thread",
+        sender="15555550123",
+        timestamp=datetime.now(UTC),
+        text="Plan a new trip to Amsterdam",
+    )
+    await coordinator.persist_message(envelope, thread_id=envelope.external_thread_id)
+    claim = uuid4()
+    work_id = uuid4()
+    now = datetime.now(UTC)
+    async with factory() as session:
+        session.add(
+            InboundWork(
+                id=work_id,
+                tenant_id=tenant.id,
+                user_id=user.id,
+                provider="whatsapp",
+                webhook_id="active-flight-assignment",
+                source_key="active-flight-assignment",
+                envelope=envelope.model_dump(mode="json"),
+                thread_id=envelope.external_thread_id,
+                status="running",
+                stage="acting",
+                attempts=1,
+                available_at=now,
+                lease_expires_at=now + timedelta(minutes=5),
+                claim_token=claim,
+                result={"assignment": {"message_id": str(uuid4())}},
+            )
+        )
+        await session.commit()
+
+    async def unexpected_assignment(*_args):
+        raise AssertionError("flight assignment consumed a planning request")
+
+    monkeypatch.setattr(ApplicationCoordinator, "_finish_trip_assignment", unexpected_assignment)
+    token = active_inbox.set((tenant.id, user.id, work_id, claim))
+    try:
+        reply = await Runtime(coordinator, None)._trip_query_reply(envelope)
+    finally:
+        active_inbox.reset(token)
+    assert "What start and end dates" in reply
 
 
 @pytest.mark.asyncio

@@ -2056,11 +2056,38 @@ class ApplicationCoordinator:
             f"You can change your {key.replace('_', ' ')} anytime.",
         )
 
+    async def _planning_reply_owns_message(self, envelope: Any) -> bool:
+        from .plan_conversation import plan_intent
+
+        if plan_intent(envelope.text) in {"create", "recommend", "view", "edit"}:
+            return True
+        async with self._unit_of_work() as uow:
+            conversation = await _repo(uow).find_conversation_by_thread(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return False
+            metadata = conversation.metadata_json or {}
+        return any(
+            metadata.get(key)
+            for key in (
+                "pending_trip_creation",
+                "itinerary_question",
+                "plan_clarification",
+                "pending_trip_preference",
+                "recommendation_question",
+            )
+        )
+
     async def intake_reply(self, envelope: Any) -> str | None:
         async with self._unit_of_work() as uow:
             work = await check_inbox_claim(uow.session)
             assignment = work.result.get("assignment") if work is not None else None
-        if assignment is not None:
+        if assignment is not None and not await self._planning_reply_owns_message(envelope):
             return await self._finish_trip_assignment(envelope, assignment)
         text = envelope.text.strip()
         async with self._unit_of_work() as uow:
