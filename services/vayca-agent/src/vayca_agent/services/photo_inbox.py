@@ -400,7 +400,7 @@ async def summarize(runtime, envelope):
                     if result.get("trip_id"):
                         if result["trip_id"] not in trip_ids:
                             trip_ids.append(result["trip_id"])
-                    elif extraction.kind is TripItemKind.FLIGHT:
+                    elif extraction.kind is TripItemKind.FLIGHT and not result.get("ignored"):
                         unresolved += 1
         question = await runtime.coordinator.pending_trip_question(envelope)
         cards = []

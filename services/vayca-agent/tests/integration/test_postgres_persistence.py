@@ -1067,6 +1067,75 @@ async def test_planning_request_preempts_active_trip_assignment(engine, monkeypa
 
 
 @pytest.mark.asyncio
+async def test_ignored_flight_stays_ignored_before_new_trip_planning(engine):
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("ignored-flight", "Ignored flight")
+        user = await repo.create_user(tenant.id, display_name="Traveler")
+        await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="St Louis",
+            destination="STL",
+            starts_on=date(2026, 9, 24),
+            ends_on=date(2026, 9, 28),
+        )
+        await session.commit()
+
+    coordinator = ApplicationCoordinator(factory)
+    envelope = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="flight-photo",
+        external_thread_id="ignored-flight-thread",
+        sender="15555550123",
+        timestamp=datetime.now(UTC),
+        text="",
+    )
+    row, _ = await coordinator.persist_message(envelope, thread_id=envelope.external_thread_id)
+    attachment = MessageAttachment(filename="flight.jpg", content_type="image/jpeg")
+    extraction = ReservationExtraction(
+        kind=TripItemKind.FLIGHT,
+        external_id="DL0681",
+        departure_airport="SFO",
+        arrival_airport="ATL",
+        departure_date=date(2026, 10, 4),
+    )
+    result = await coordinator.record_attachment_extraction(
+        envelope, row.id, 0, attachment, extraction
+    )
+    assert result["needs_confirmation"] is True
+
+    ignored = await coordinator.intake_reply(
+        envelope.model_copy(
+            update={"text": "ignore this flight", "external_message_id": "ignore-flight"}
+        )
+    )
+    assert ignored == "Okay, I'll ignore that flight. It won't be added to a trip."
+    assert await coordinator.pending_trip_question(envelope) is None
+
+    replayed = await coordinator.record_attachment_extraction(
+        envelope, row.id, 0, attachment, extraction
+    )
+    assert replayed["ignored"] is True
+    assert await coordinator.pending_trip_question(envelope) is None
+
+    plan = envelope.model_copy(
+        update={
+            "text": "Plan a new trip to Amsterdam",
+            "external_message_id": "plan-amsterdam",
+            "envelope_id": uuid4(),
+        }
+    )
+    await coordinator.persist_message(plan, thread_id=plan.external_thread_id)
+    reply = await Runtime(coordinator, None)._trip_query_reply(plan)
+    assert "What start and end dates" in reply
+
+
+@pytest.mark.asyncio
 async def test_reminder_reply_wins_over_pending_trip_assignment(engine):
     factory = create_session_factory(engine)
     async with factory() as session:

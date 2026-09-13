@@ -953,6 +953,22 @@ class ApplicationCoordinator:
             if extraction.kind is not TripItemKind.FLIGHT:
                 return finish({"stored": True, "trip_id": None, "trip_item_id": None})
 
+            ignored = metadata.get("ignored_trip_assignment")
+            if (
+                isinstance(ignored, Mapping)
+                and ignored.get("attachment_index") == attachment_index
+                and ignored.get("segment_index") == segment_index
+                and (
+                    not ignored.get("external_id")
+                    or ignored.get("external_id") == extraction.external_id
+                )
+            ):
+                metadata.pop("pending_trip_assignment", None)
+                message.metadata_json = metadata
+                return finish(
+                    {"stored": True, "trip_id": None, "trip_item_id": None, "ignored": True}
+                )
+
             travel_date = (
                 journey_starts_on
                 or extraction.departure_date
@@ -2056,6 +2072,39 @@ class ApplicationCoordinator:
             f"You can change your {key.replace('_', ' ')} anytime.",
         )
 
+    async def _ignore_pending_trip_assignment(self, envelope: Any) -> str | None:
+        async with self._unit_of_work() as uow:
+            repo = _repo(uow)
+            pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+            if pending is None:
+                return None
+            metadata = dict(pending.metadata_json or {})
+            draft = metadata.get("pending_trip_assignment")
+            if not isinstance(draft, Mapping):
+                return None
+            extraction = draft.get("extraction")
+            metadata["ignored_trip_assignment"] = {
+                "attachment_index": draft.get("attachment_index"),
+                "segment_index": draft.get("segment_index"),
+                "external_id": (
+                    extraction.get("external_id") if isinstance(extraction, Mapping) else None
+                ),
+            }
+            metadata.pop("pending_trip_assignment", None)
+            pending.metadata_json = metadata
+            work = await check_inbox_claim(uow.session)
+            assignment = work.result.get("assignment") if work is not None else None
+            if isinstance(assignment, Mapping) and assignment.get("message_id") == str(pending.id):
+                work.result = {
+                    key: value for key, value in work.result.items() if key != "assignment"
+                }
+            return await queue_reply(
+                self,
+                repo,
+                envelope,
+                "Okay, I'll ignore that flight. It won't be added to a trip.",
+            )
+
     async def _planning_reply_owns_message(self, envelope: Any) -> bool:
         from .plan_conversation import plan_intent
 
@@ -2084,12 +2133,18 @@ class ApplicationCoordinator:
         )
 
     async def intake_reply(self, envelope: Any) -> str | None:
+        text = envelope.text.strip()
+        if re.search(r"\b(?:ignore|skip|discard|dismiss)\b", text, re.I) and re.search(
+            r"\b(?:flight|it)\b", text, re.I
+        ):
+            ignored = await self._ignore_pending_trip_assignment(envelope)
+            if ignored is not None:
+                return ignored
         async with self._unit_of_work() as uow:
             work = await check_inbox_claim(uow.session)
             assignment = work.result.get("assignment") if work is not None else None
         if assignment is not None and not await self._planning_reply_owns_message(envelope):
             return await self._finish_trip_assignment(envelope, assignment)
-        text = envelope.text.strip()
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
             conversation = await repo.find_conversation_by_thread(

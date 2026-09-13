@@ -5,8 +5,8 @@ research/social-context-graphs/data/fixtures/yelp/*.json
 research/social-context-graphs/results/
 
 # Local Python environments and tool/test caches are generated, not repository source.
-**/.venv/**
-**/.venv-ci/**
+**/.venv/
+**/.venv-ci/
 **/.pytest_cache/**
 **/.mypy_cache/**
 **/.ruff_cache/**
