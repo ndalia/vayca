@@ -1,6 +1,7 @@
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 import httpx
@@ -31,6 +32,10 @@ from vayca_agent.recommendation.engine import _filter_dietary
 from vayca_agent.recommendation.models import SightseeingPreferences
 from vayca_agent.services.recommendations import (
     Option,
+    _compiled_constraint_text,
+    _compiled_dietary_constraints,
+    _compiled_fact_text,
+    _compiled_preference_text,
     _recommendation_pack,
     _trip_recommendation_context,
     rank_verified_options,
@@ -47,6 +52,36 @@ def test_default_packs_validate_and_questions_are_configured():
 def test_pack_selection_uses_words_not_substrings():
     assert _recommendation_pack("What should we do in Seattle?").id == "general"
     assert _recommendation_pack("Where should we eat in Seattle?").id == "restaurants"
+
+
+def test_compiled_hard_constraints_stay_structured_and_dollar_budget_is_unverified():
+    hard_dietary = SimpleNamespace(kind="dietary", value={"text": "vegan"})
+    hard_budget = SimpleNamespace(kind="budget", value={"amount": 75, "currency": "USD"})
+    soft_cuisine = SimpleNamespace(kind="cuisine", value={"text": "local"})
+    compiled = SimpleNamespace(
+        hard_constraints=[hard_dietary, hard_budget],
+        soft_preferences=[soft_cuisine],
+    )
+
+    assert _compiled_preference_text(compiled) == ["local"]
+    assert _compiled_constraint_text(compiled) == ["vegan"]
+    assert _compiled_fact_text(hard_budget) == "budget: 75 USD"
+
+
+def test_compiled_unrecognized_dietary_fact_is_not_dropped_by_query_parser():
+    compiled = SimpleNamespace(
+        hard_constraints=[
+            SimpleNamespace(kind="dietary", value={"text": "Peanut allergy"}),
+        ],
+        soft_preferences=[],
+    )
+
+    assert _compiled_dietary_constraints(compiled) == ["peanut allergy"]
+
+
+@pytest.mark.parametrize("query", ["ice cream", "coffee", "dessert", "sushi"])
+def test_food_queries_use_restaurant_pack(query):
+    assert _recommendation_pack(f"Find {query} in Seattle").id == "restaurants"
 
 
 def test_trip_context_carries_ephemeral_execution_and_replan_state():
@@ -263,6 +298,45 @@ def test_strict_vegetarian_scope_requires_pure_restaurant_evidence():
     ]
     assert _filter_dietary(request, candidates[0]).reason == "strict_vegetarian_required"
     assert _filter_dietary(request, candidates[1]).passed
+
+
+def test_sightseeing_dietary_filter_unions_request_and_food_constraints():
+    request = RecommendationRequest(
+        entity_type="any",
+        query="Plan a vegetarian trip",
+        constraints=RecommendationConstraints(dietary_required=["vegan"]),
+        context=TripContext(destination="Paris"),
+        sightseeing=SightseeingPreferences(
+            famous_share=0.5,
+            stops_per_day=3,
+            food_preferences="vegetarian",
+        ),
+    )
+    both = RecommendationCandidate(
+        place=Place(
+            id="both",
+            provider="static",
+            provider_id="both",
+            entity_type="restaurant",
+            name="Both",
+            dietary_features=["vegan", "vegetarian"],
+        ),
+        retrieval_position=1,
+    )
+    only_vegan = RecommendationCandidate(
+        place=Place(
+            id="vegan",
+            provider="static",
+            provider_id="vegan",
+            entity_type="restaurant",
+            name="Vegan",
+            dietary_features=["vegan"],
+        ),
+        retrieval_position=2,
+    )
+
+    assert _filter_dietary(request, both).passed
+    assert _filter_dietary(request, only_vegan).reason == "dietary_required"
 
 
 @pytest.mark.asyncio

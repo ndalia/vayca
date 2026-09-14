@@ -8,6 +8,7 @@ This first build is mobile-first. There is no separate web app yet. The Expo app
 
 - Traveler itinerary: the Python service in `services/vayca-agent` is the canonical itinerary implementation today. Native integration is pending; the Expo surface below is the legacy/native photo-discovery preview.
 - Operator workflow: use the private [Agent Lab](#local-agent-lab-operator-only) for synthetic sessions, evaluation evidence, and reviewed regression capture.
+- Shared-context boundary: see [the implementation and privacy guide](docs/SHARED_CONTEXT.md) for the provider-independent context compiler beneath traveler recommendations.
 
 ## Run the legacy/native photo-discovery preview
 

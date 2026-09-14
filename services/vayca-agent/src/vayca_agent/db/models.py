@@ -306,10 +306,25 @@ class Message(UUIDMixin, TenantMixin, Base):
     )
 
 
+class SharedSpace(UUIDMixin, TenantMixin, Base):
+    """Tenant-owned scope for the first shared-context slice."""
+
+    __tablename__ = "shared_spaces"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_shared_spaces_tenant_id_id"),
+        CheckConstraint("type = 'trip'", name="ck_shared_spaces_type_trip"),
+        CheckConstraint("visibility = 'private'", name="ck_shared_spaces_visibility_private"),
+    )
+
+    type: Mapped[str] = mapped_column(String(32), nullable=False, default="trip")
+    visibility: Mapped[str] = mapped_column(String(32), nullable=False, default="private")
+
+
 class Trip(UUIDMixin, TenantMixin, Base):
     __tablename__ = "trips"
 
     owner_user_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    shared_space_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
     name: Mapped[str] = mapped_column(String(200), nullable=False)
     destination: Mapped[str | None] = mapped_column(String(300), nullable=True)
     starts_on: Mapped[date] = mapped_column(Date, nullable=False)
@@ -320,11 +335,18 @@ class Trip(UUIDMixin, TenantMixin, Base):
     )
     __table_args__ = (
         UniqueConstraint("tenant_id", "id", name="uq_trips_tenant_id_id"),
+        UniqueConstraint("tenant_id", "shared_space_id", name="uq_trips_shared_space"),
         ForeignKeyConstraint(
             ["tenant_id", "owner_user_id"],
             ["users.tenant_id", "users.id"],
             ondelete="RESTRICT",
             name="fk_trips_owner_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "shared_space_id"],
+            ["shared_spaces.tenant_id", "shared_spaces.id"],
+            ondelete="RESTRICT",
+            name="fk_trips_shared_space_tenant",
         ),
         CheckConstraint("ends_on >= starts_on", name="ck_trips_date_window"),
         Index("ix_trips_tenant_dates", "tenant_id", "starts_on", "ends_on"),
@@ -1897,6 +1919,113 @@ class TripPerson(UUIDMixin, TenantMixin, Base):
     source: Mapped[str] = mapped_column(String(64), default="manual", nullable=False)
 
 
+class ContextMembership(UUIDMixin, TenantMixin, Base):
+    """Explicit context participation for a person in a shared space."""
+
+    __tablename__ = "context_memberships"
+    __table_args__ = (
+        UniqueConstraint(
+            "tenant_id", "space_id", "person_id", name="uq_context_memberships_space_person"
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "space_id"],
+            ["shared_spaces.tenant_id", "shared_spaces.id"],
+            ondelete="CASCADE",
+            name="fk_context_memberships_space_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="CASCADE",
+            name="fk_context_memberships_person_tenant",
+        ),
+        CheckConstraint("role IN ('owner','member','viewer')", name="ck_context_memberships_role"),
+        CheckConstraint(
+            "status IN ('invited','active','removed')", name="ck_context_memberships_status"
+        ),
+        Index("ix_context_memberships_space_status", "tenant_id", "space_id", "status"),
+    )
+
+    space_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    person_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default="member")
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="active")
+
+
+class ContextFactRecord(UUIDMixin, TenantMixin, Base):
+    """Persisted typed context fact with explicit provenance and visibility."""
+
+    __tablename__ = "context_facts"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_context_facts_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "owner_person_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="CASCADE",
+            name="fk_context_facts_owner_person_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "subject_id"],
+            ["people.tenant_id", "people.id"],
+            ondelete="CASCADE",
+            name="fk_context_facts_subject_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "space_id"],
+            ["shared_spaces.tenant_id", "shared_spaces.id"],
+            ondelete="CASCADE",
+            name="fk_context_facts_space_tenant",
+        ),
+        CheckConstraint("strength IN ('hard','strong','weak')", name="ck_context_facts_strength"),
+        CheckConstraint(
+            "visibility IN ('private','space','explicit','derived')",
+            name="ck_context_facts_visibility",
+        ),
+        Index("ix_context_facts_space_kind", "tenant_id", "space_id", "kind"),
+        Index("ix_context_facts_owner", "tenant_id", "owner_person_id", "kind"),
+    )
+
+    owner_person_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    subject_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    kind: Mapped[str] = mapped_column(String(64), nullable=False)
+    value_json: Mapped[dict[str, Any]] = mapped_column("value", JSON_TYPE, nullable=False)
+    strength: Mapped[str] = mapped_column(String(16), nullable=False, default="weak")
+    confidence: Mapped[Decimal | None] = mapped_column(Numeric(6, 5), nullable=True)
+    space_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    visibility: Mapped[str] = mapped_column(String(16), nullable=False, default="private")
+    provenance_json: Mapped[dict[str, Any]] = mapped_column(
+        "provenance", JSON_TYPE, nullable=False, default=dict
+    )
+
+
+class ContextGrantRecord(UUIDMixin, TenantMixin, Base):
+    """Per-fact, per-space permission for use and disclosure."""
+
+    __tablename__ = "context_grants"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "fact_id", "space_id", name="uq_context_grants_fact_space"),
+        ForeignKeyConstraint(
+            ["tenant_id", "fact_id"],
+            ["context_facts.tenant_id", "context_facts.id"],
+            ondelete="CASCADE",
+            name="fk_context_grants_fact_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "space_id"],
+            ["shared_spaces.tenant_id", "shared_spaces.id"],
+            ondelete="CASCADE",
+            name="fk_context_grants_space_tenant",
+        ),
+        Index("ix_context_grants_space_active", "tenant_id", "space_id", "active"),
+    )
+
+    fact_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    space_id: Mapped[UUID] = mapped_column(PGUUID(as_uuid=True), nullable=False)
+    allow_use: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    allow_disclosure: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+
+
 class ShareGrant(UUIDMixin, TenantMixin, Base):
     """Opaque, scoped capability used to start a trip-share claim flow."""
 
@@ -2330,6 +2459,9 @@ __all__ = [
     "ChannelIdentity",
     "Conversation",
     "ConversationParticipant",
+    "ContextFactRecord",
+    "ContextGrantRecord",
+    "ContextMembership",
     "DomainEvent",
     "ExecutionRecord",
     "ExternalEvent",
@@ -2358,6 +2490,7 @@ __all__ = [
     "RecommendationFeatureRecord",
     "RecommendationRequestRecord",
     "ShareGrant",
+    "SharedSpace",
     "Signal",
     "SignalType",
     "Tenant",

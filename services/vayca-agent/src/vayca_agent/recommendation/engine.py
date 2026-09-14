@@ -130,7 +130,8 @@ def _filter_dietary(
         from .intent import parse_recommendation_query
 
         _, constraints = parse_recommendation_query(request.sightseeing.food_preferences)
-        required = set(constraints.dietary_required)
+        required = {value.lower() for value in request.constraints.dietary_required}
+        required.update(value.lower() for value in constraints.dietary_required)
     else:
         required = {value.lower() for value in request.constraints.dietary_required}
     if not required:

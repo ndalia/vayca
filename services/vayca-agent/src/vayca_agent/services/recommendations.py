@@ -11,7 +11,8 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from vayca_agent.db.models import AuditLog, DomainEvent, Preference
+from vayca_agent.db.models import AuditLog, DomainEvent
+from vayca_agent.domain.context import CompiledContext, ContextFact
 from vayca_agent.recommendation import (
     DetourPreference,
     LocationIntent,
@@ -145,9 +146,26 @@ def verified_options(response):
 
 
 def _recommendation_pack(query: str):
-    dining_terms = ("restaurant", "dinner", "lunch", "breakfast", "eat", "food", "cafe")
-    words = set(re.findall(r"[a-z]+", query.lower()))
-    pack_id = "restaurants" if words.intersection(dining_terms) else "general"
+    dining_terms = (
+        "restaurant",
+        "dinner",
+        "lunch",
+        "breakfast",
+        "eat",
+        "food",
+        "cafe",
+        "coffee",
+        "dessert",
+        "sushi",
+        "icecream",
+    )
+    normalized = " ".join(query.casefold().replace("-", " ").split())
+    words = set(re.findall(r"[a-z]+", normalized))
+    pack_id = (
+        "restaurants"
+        if words.intersection(dining_terms) or "ice cream" in normalized
+        else "general"
+    )
     return default_pack_loader().load(pack_id)
 
 
@@ -326,17 +344,61 @@ def _google_options(result):
     return options
 
 
-async def _explicit_taste(repo, tenant_id, user_id):
-    return await repo.session.execute(
-        select(Preference)
-        .where(
-            Preference.tenant_id == tenant_id,
-            Preference.user_id == user_id,
-            Preference.source == "user_explicit",
+def _compiled_facts(compiled: CompiledContext) -> list[ContextFact]:
+    return [*compiled.hard_constraints, *compiled.soft_preferences]
+
+
+def _compiled_fact_text(fact: ContextFact) -> str | None:
+    kind = fact.kind
+    value = fact.value
+    if kind == "budget":
+        amount, currency = value.get("amount"), value.get("currency")
+        if isinstance(amount, (int, float)) and not isinstance(amount, bool) and currency:
+            return f"budget: {amount:g} {currency}"
+        return None
+    text = value.get("text")
+    return " ".join(text.split()) if isinstance(text, str) and text.strip() else None
+
+
+def _compiled_preference_text(compiled: CompiledContext) -> list[str]:
+    return list(
+        dict.fromkeys(
+            text
+            for fact in compiled.soft_preferences
+            if (text := _compiled_fact_text(fact)) and fact.kind not in {"recommendation", "trust"}
         )
-        .order_by(Preference.preference_key)
-        .limit(20)
     )
+
+
+def _compiled_dietary_constraints(compiled: CompiledContext) -> list[str]:
+    canonical = {
+        "gluten free": "gluten-free",
+        "gluten-free": "gluten-free",
+    }
+    values = []
+    for fact in compiled.hard_constraints:
+        if fact.kind != "dietary":
+            continue
+        text = _compiled_fact_text(fact)
+        if text:
+            normalized = " ".join(text.casefold().split())
+            values.append(canonical.get(normalized, normalized))
+    return list(dict.fromkeys(values))
+
+
+def _compiled_provenance_keys(compiled: CompiledContext) -> list[str]:
+    return list(dict.fromkeys(fact.provenance.source_id for fact in _compiled_facts(compiled)))
+
+
+def _compiled_constraint_text(compiled: CompiledContext) -> list[str]:
+    """Keep structured dollar budgets out of qualitative price-level parsing."""
+
+    return [
+        text
+        for fact in compiled.hard_constraints
+        if fact.kind not in {"budget", "recommendation", "trust"}
+        and (text := _compiled_fact_text(fact))
+    ]
 
 
 def _trip_recommendation_context(
@@ -530,34 +592,29 @@ async def recommend(
             raise ValueError("Full trip planning needs Google Places configured.")
     recommendation_request_id = uuid4()
     pack = default_pack_loader().load("general") if sightseeing else _recommendation_pack(query)
+    context_task = (
+        "itinerary" if sightseeing else "dining" if pack.id == "restaurants" else "activity"
+    )
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
         view = await agenda(repo, *scope)
         user = await repo.get_user(tenant_id, user_id)
         await repo.session.refresh(user, with_for_update=True)
-        preference_rows = (await _explicit_taste(repo, tenant_id, user_id)).scalars().all()
         trip = await repo.get_trip(tenant_id, trip_id)
+        from .shared_context import compile_trip_context
+
+        compiled = await compile_trip_context(repo, tenant_id, user_id, trip_id, context_task)
+        compiled_facts = _compiled_facts(compiled)
+        preference_text = _compiled_preference_text(compiled)
+        constraint_text = _compiled_constraint_text(compiled)
+        participant_user_ids = [user_id] if len(compiled.participant_ids) == 1 else []
+        taste_evidence_keys = _compiled_provenance_keys(compiled)
         trip_dna = build_trip_dna(
             trip,
             await repo.list_trip_items(tenant_id, trip_id),
-            preference_rows,
+            compiled_facts,
         )
-        taste_evidence_rows = [
-            row
-            for row in preference_rows
-            if isinstance(row.value, dict)
-            and isinstance(row.value.get("text"), str)
-            and row.value["text"].strip()
-            and (
-                row.preference_key.startswith("note_")
-                or any(
-                    term in row.preference_key
-                    for term in ("food", "cuisine", "diet", "restaurant", "activity", "vibe")
-                )
-            )
-        ][:10]
-        taste_evidence = [str(row.value["text"]).strip() for row in taste_evidence_rows]
-        taste_evidence_keys = [row.preference_key for row in taste_evidence_rows]
+        taste_evidence = preference_text[:10]
         passive_signals = {}
         if sightseeing:
             passive_events = (
@@ -574,7 +631,7 @@ async def recommend(
             ).all()
             passive_signals = derive_passive_planning_signals(passive_events)
         if sightseeing:
-            preference_parts = [interests.strip(), *taste_evidence]
+            preference_parts = [*preference_text, interests.strip()]
             if sightseeing.plan_description and sightseeing.plan_description != "surprise me":
                 preference_parts.append(sightseeing.plan_description)
             if sightseeing.local_cuisine == "local":
@@ -601,12 +658,13 @@ async def recommend(
                 dict.fromkeys(part.strip() for part in preference_parts if part and part.strip())
             )[:500]
         else:
-            effective_interests = (
-                interests.strip()
-                or "; ".join(
-                    dict.fromkeys(part.strip() for part in taste_evidence if part and part.strip())
-                )[:500]
-            )
+            effective_interests = "; ".join(
+                dict.fromkeys(
+                    part.strip()
+                    for part in (interests.strip(), *preference_text)
+                    if part and part.strip()
+                )
+            )[:500]
         count = await repo.session.scalar(
             select(func.count())
             .select_from(AuditLog)
@@ -645,7 +703,28 @@ async def recommend(
     if sightseeing:
         context = TripContext(trip_id=trip_id, destination=view["trip"]["destination"])
     parsed_intent, parsed_constraints = parse_recommendation_query(
-        " ".join(part for part in (query, effective_interests) if part)
+        " ".join(
+            part
+            for part in (
+                query,
+                interests.strip(),
+                sightseeing.food_preferences if sightseeing else "",
+                *constraint_text,
+            )
+            if part
+        )
+    )
+    parsed_constraints = parsed_constraints.model_copy(
+        update={
+            "dietary_required": list(
+                dict.fromkeys(
+                    [
+                        *parsed_constraints.dietary_required,
+                        *_compiled_dietary_constraints(compiled),
+                    ]
+                )
+            )
+        }
     )
     # Web search is source-checked discovery, not a quality endorsement.
     pipeline_mode = (
@@ -662,6 +741,7 @@ async def recommend(
     pipeline_request = PipelineRequest(
         request_id=recommendation_request_id,
         user_id=user_id,
+        participant_user_ids=participant_user_ids,
         entity_type=pack.manifest.entity_type,
         query=query,
         intent=parsed_intent,
@@ -858,6 +938,18 @@ async def recommend(
                 },
             },
         )
+    budget_unverified = any(fact.kind == "budget" for fact in compiled_facts)
+    notice = (
+        "Ideas, not bookings. Reserve opens the venue's booking page; check availability "
+        "and complete your reservation there. Nothing is booked or added automatically."
+        if options
+        else "No suitable options verified from current sources. Try a more specific request."
+    )
+    if budget_unverified:
+        notice += (
+            " Dollar-budget evidence was not translated to provider price levels; "
+            "budget fit remains unverified."
+        )
     return {
         "options": options,
         "itinerary": itinerary,
@@ -887,8 +979,5 @@ async def recommend(
             "verified_route_legs": route_telemetry["verified_legs"],
         },
         "checked_at": datetime.now(UTC).isoformat(),
-        "notice": "Ideas, not bookings. Reserve opens the venue's booking page; check availability "
-        "and complete your reservation there. Nothing is booked or added automatically."
-        if options
-        else "No suitable options verified from current sources. Try a more specific request.",
+        "notice": notice,
     }

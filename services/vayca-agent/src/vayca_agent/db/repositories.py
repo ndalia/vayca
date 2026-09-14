@@ -37,6 +37,7 @@ from .models import (
     Approval,
     AuditLog,
     ChannelIdentity,
+    ContextMembership,
     Conversation,
     ConversationParticipant,
     ExecutionRecord,
@@ -47,6 +48,7 @@ from .models import (
     OutboundDelivery,
     Preference,
     ProposedAction,
+    SharedSpace,
     Tenant,
     TravelPolicy,
     Trip,
@@ -567,10 +569,24 @@ class Repository:
     ) -> Trip:
         if ends_on < starts_on:
             raise ValueError("ends_on must be on or after starts_on")
+        # Identity projection and context initialization are part of trip creation;
+        # compiler reads deliberately do not perform either operation.
+        from vayca_agent.services.social import ensure_user_person
+
+        owner_person = await ensure_user_person(self, tenant_id, owner_user_id)
+        space = SharedSpace(
+            id=uuid4(),
+            tenant_id=tenant_id,
+            type="trip",
+            visibility="private",
+        )
+        self.session.add(space)
+        await self.session.flush()
         row = Trip(
             id=trip_id or uuid4(),
             tenant_id=tenant_id,
             owner_user_id=owner_user_id,
+            shared_space_id=space.id,
             name=name,
             destination=destination,
             starts_on=starts_on,
@@ -580,7 +596,20 @@ class Repository:
         )
         self.session.add(row)
         await self.session.flush()
+        self.session.add(
+            ContextMembership(
+                id=uuid4(),
+                tenant_id=tenant_id,
+                space_id=space.id,
+                person_id=owner_person.id,
+                role="owner",
+                status="active",
+            )
+        )
         for member_user_id in dict.fromkeys(member_user_ids):
+            if member_user_id == owner_user_id:
+                continue
+            member_person = await ensure_user_person(self, tenant_id, member_user_id)
             self.session.add(
                 TripMember(
                     id=uuid4(),
@@ -588,6 +617,16 @@ class Repository:
                     trip_id=row.id,
                     user_id=member_user_id,
                     role="member",
+                )
+            )
+            self.session.add(
+                ContextMembership(
+                    id=uuid4(),
+                    tenant_id=tenant_id,
+                    space_id=space.id,
+                    person_id=member_person.id,
+                    role="member",
+                    status="active",
                 )
             )
         await self.session.flush()

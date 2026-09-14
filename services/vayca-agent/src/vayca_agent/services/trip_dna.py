@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import date
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import select
-
-from vayca_agent.db.models import Preference
+from vayca_agent.domain.context import ContextFact
 
 from .plans import owned_trip
 
@@ -30,6 +28,7 @@ _STYLE_KEY_TERMS = (
     "shopping",
     "vibe",
 )
+_CONTEXT_KINDS = {"activity", "budget", "cuisine", "dietary", "pace"}
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,10 +88,23 @@ def _active(item: Any) -> bool:
 
 
 def _preference_text(row: Any) -> str | None:
+    kind = getattr(row, "kind", None)
+    if kind is not None:
+        kind = str(getattr(kind, "value", kind))
+        if kind not in _CONTEXT_KINDS:
+            return None
+        value = getattr(row, "value", None)
+        if not isinstance(value, Mapping):
+            return None
+        if kind == "budget":
+            amount, currency = value.get("amount"), value.get("currency")
+            return f"budget: {amount:g} {currency}" if isinstance(amount, (int, float)) else None
+        text = value.get("text")
+        return " ".join(text.split())[:180] if isinstance(text, str) and text.strip() else None
     if getattr(row, "source", None) != "user_explicit":
         return None
     key = str(getattr(row, "preference_key", "")).casefold()
-    if not key.startswith("note_") and not any(term in key for term in _STYLE_KEY_TERMS):
+    if key.startswith("note_") or not any(term in key for term in _STYLE_KEY_TERMS):
         return None
     value = getattr(row, "value", None)
     text = value.get("text") if isinstance(value, dict) else None
@@ -118,7 +130,9 @@ def build_trip_dna(trip: Any, items: Sequence[Any], preferences: Sequence[Any] =
             continue
         seen_preferences.add(text.casefold())
         preference_values.append(text)
-        preference_keys.append(str(row.preference_key))
+        preference_keys.append(
+            row.provenance.source_id if isinstance(row, ContextFact) else str(row.preference_key)
+        )
         if len(preference_values) == 8:
             break
 
@@ -158,20 +172,8 @@ async def load_owned_trip_dna(repo: Any, tenant_id: UUID, user_id: UUID, trip_id
 
     trip = await owned_trip(repo, tenant_id, user_id, trip_id)
     items = await repo.list_trip_items(tenant_id, trip_id)
-    preferences = (
-        (
-            await repo.session.execute(
-                select(Preference)
-                .where(
-                    Preference.tenant_id == tenant_id,
-                    Preference.user_id == user_id,
-                    Preference.source == "user_explicit",
-                )
-                .order_by(Preference.preference_key)
-                .limit(20)
-            )
-        )
-        .scalars()
-        .all()
-    )
+    from .shared_context import compile_trip_context
+
+    compiled = await compile_trip_context(repo, tenant_id, user_id, trip_id, "itinerary")
+    preferences = [*compiled.hard_constraints, *compiled.soft_preferences]
     return build_trip_dna(trip, items, preferences)
