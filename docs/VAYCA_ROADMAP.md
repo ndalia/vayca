@@ -8,6 +8,36 @@ An opted-in traveler sends a batch of confirmations, receives one complete itine
 
 This milestone spans stabilization and the smallest monitoring slice. It is not “add more APIs.” Complete its gates before inviting unrelated real travelers. All targets below are proposed acceptance criteria, not measured current performance.
 
+## Operator verification track — Agent Lab
+
+The private Agent Lab is supporting operator infrastructure, not a traveler-facing
+web phase. Its local launcher supervises the API and synthetic inbox worker only
+after application and checkpoint migrations have been run explicitly. The native
+app remains the verification surface for maps and itinerary visuals.
+
+The workflow is deliberately evidence-first: run the deterministic mock
+regression suite before live routing; retain persisted per-case history, hard
+pass/fail status, failures, and cost status; and keep the separate evaluation
+budget ledger's `used` and `reserved` amounts bounded. Evaluations accept
+`execution_mode=mock|live`, `judge_mode=none|openai|ollama`, and
+`purpose=regression`. Comparison uses explicit baseline/candidate evaluation IDs
+and a calibration ID.
+
+Calibration requires the active
+`VAYCA_EVAL_CALIBRATION_DATASET_VERSION` (default `operator-reviewed-v1`), a
+present dataset hash, and matching prompt/model/rubric/policy evidence. A new
+dataset version requires a new calibration; prompt, model, or rubric changes do
+as well. Reviewed calibration examples are uploaded as JSON, not inferred from
+feedback.
+
+Negative feedback can create a draft regression candidate with source
+session/run references and no copied raw feedback text. Operators must review
+the source in Playground and submit an expected JSON artifact before a regression
+case is accepted. Release records are operator-attested evidence only: they do
+not invoke Git or deployment and mark synthetic smoke as unverified. Cloud
+evaluation stays disabled unless explicitly enabled with the existing server-side
+key after local mock evidence passes.
+
 ## Phase 0 — Safe, durable foundation
 
 - **Objective:** eliminate unsafe identity/publication boundaries and silent data loss.

@@ -139,6 +139,11 @@ async def accept(runtime, envelope, thread_id):
         )
         if key in envelope.metadata
     }
+    # This internal scheduling marker is valid only inside the synthetic operator tenant.
+    from .agent_lab import LAB_TENANT_ID
+
+    if envelope.tenant_id == LAB_TENANT_ID and envelope.metadata.get("evaluation_inline") is True:
+        metadata["evaluation_inline"] = True
     if metadata.get("conversation_id"):
         async with runtime.coordinator._unit_of_work() as uow:
             conversation = await uow.session.scalar(

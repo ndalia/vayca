@@ -6,7 +6,7 @@ import json
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
-from sqlalchemy import and_, exists, or_, select, text
+from sqlalchemy import and_, exists, func, or_, select, text
 from sqlalchemy.orm import aliased
 
 from vayca_agent.db.models import ExternalEvent, InboundWork, WebhookEvent
@@ -220,7 +220,7 @@ async def _interrupted(uow, work):
     await _finish_receipt(uow, work)
 
 
-async def process(runtime, tenant_id: UUID, work_id: UUID):
+async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline: bool = False):
     factory = runtime.coordinator.session_factory
     async with UnitOfWork(factory) as uow:
         # Serialize claims per owner, without keeping a lock across network/model work.
@@ -252,6 +252,12 @@ async def process(runtime, tenant_id: UUID, work_id: UUID):
             return "running"
         if work.status not in {"pending", "running"}:
             return work.status
+        if (
+            work.envelope.get("metadata", {}).get("evaluation_inline") is True
+            and not evaluation_inline
+        ):
+            # Only the evaluator may execute this work: its process owns the paid-call reservation.
+            return "evaluation_owned"
         now = datetime.now(UTC)
         resumable = (
             bool(work.result.get("assignment"))
@@ -401,6 +407,9 @@ async def drain_once(runtime, tenant_id: UUID, limit=50):
                     InboundWork.tenant_id == tenant_id,
                     InboundWork.status.in_(("pending", "running")),
                     InboundWork.available_at <= datetime.now(UTC),
+                    func.coalesce(
+                        InboundWork.envelope["metadata"]["evaluation_inline"].as_boolean(), False
+                    ).is_(False),
                     or_(
                         InboundWork.status == "pending",
                         InboundWork.lease_expires_at <= datetime.now(UTC),

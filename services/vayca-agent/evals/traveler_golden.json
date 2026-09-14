@@ -2,7 +2,12 @@
   {
     "case_id": "traveler.new-trip-date-reply",
     "title": "A date reply completes the requested new trip",
-    "tags": ["conversation", "trip-creation", "classifier-collision"],
+    "tags": [
+      "conversation",
+      "trip-creation",
+      "classifier-collision",
+      "family:trip-creation-date-reply"
+    ],
     "turns": [
       {
         "text": "Plan a new trip to Amsterdam",
@@ -16,13 +21,13 @@
         "text": "oct 10 - 15",
         "expect": {
           "reply_count": 1,
-          "response_contains": ["Amsterdam", "Oct 10"],
+          "response_contains": ["Amsterdam", "Oct 10", "balance"],
           "state": {
             "trip_created": true,
             "destination": "Amsterdam",
             "starts_on": "2026-10-10",
             "ends_on": "2026-10-15",
-            "pending_question": null
+            "pending_question": "famous_share"
           }
         }
       }
@@ -38,7 +43,7 @@
   {
     "case_id": "traveler.two-trip-context",
     "title": "A second trip does not inherit the first trip's dates",
-    "tags": ["conversation", "trip-creation", "multi-trip"],
+    "tags": ["conversation", "trip-creation", "multi-trip", "family:trip-creation-date-reply"],
     "turns": [
       {
         "text": "Plan a new trip to Paris",
@@ -89,7 +94,7 @@
   {
     "case_id": "traveler.replayed-date-reply",
     "title": "Replaying an inbound date message does not duplicate the trip or reply",
-    "tags": ["replay", "idempotency", "trip-creation"],
+    "tags": ["replay", "idempotency", "trip-creation", "family:trip-creation-date-reply"],
     "turns": [
       {
         "text": "Plan a new trip to Amsterdam",
@@ -130,6 +135,131 @@
         "trip_count": 1,
         "trip_destinations": ["Amsterdam"]
       }
+    }
+  },
+  {
+    "case_id": "traveler.stale-dl0681-new-trip",
+    "title": "An explicit new trip wins over a stale DL0681 assignment",
+    "tags": [
+      "protected",
+      "conversation",
+      "trip-creation",
+      "stale-flight",
+      "family:trip-creation-date-reply"
+    ],
+    "initial_state": {
+      "seed": "stale_flight_assignment",
+      "trip": {
+        "name": "St. Louis trip",
+        "destination": "STL",
+        "starts_on": "2026-09-24",
+        "ends_on": "2026-09-28"
+      },
+      "flight": {
+        "external_id": "DL0681",
+        "departure_airport": "SFO",
+        "arrival_airport": "ATL",
+        "departure_date": "2026-10-04"
+      }
+    },
+    "turns": [
+      {
+        "text": "Plan a new trip to Amsterdam",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["start and end dates"],
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Amsterdam", "Oct 10", "balance"],
+          "state": {
+            "trip_created": true,
+            "trip_count": 2,
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15",
+            "pending_question": "famous_share"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 2,
+        "trip_destinations": ["STL", "Amsterdam"]
+      },
+      "no_repeated_questions": true
+    }
+  },
+  {
+    "case_id": "traveler.stale-dl0681-ignore-new-trip",
+    "title": "Ignoring a stale DL0681 assignment leaves new-trip planning available",
+    "tags": [
+      "protected",
+      "conversation",
+      "trip-creation",
+      "stale-flight",
+      "ignore",
+      "family:trip-creation-date-reply"
+    ],
+    "initial_state": {
+      "seed": "stale_flight_assignment",
+      "trip": {
+        "name": "St. Louis trip",
+        "destination": "STL",
+        "starts_on": "2026-09-24",
+        "ends_on": "2026-09-28"
+      },
+      "flight": {
+        "external_id": "DL0681",
+        "departure_airport": "SFO",
+        "arrival_airport": "ATL",
+        "departure_date": "2026-10-04"
+      }
+    },
+    "turns": [
+      {
+        "text": "ignore this flight",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["ignore that flight"],
+          "pending_question": null
+        }
+      },
+      {
+        "text": "Plan a new trip to Amsterdam",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["start and end dates"],
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Amsterdam", "Oct 10", "balance"],
+          "state": {
+            "trip_created": true,
+            "trip_count": 2,
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15",
+            "pending_question": "famous_share"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 2,
+        "trip_destinations": ["STL", "Amsterdam"]
+      },
+      "no_repeated_questions": true
     }
   }
 ]

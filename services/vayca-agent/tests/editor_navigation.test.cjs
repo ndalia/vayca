@@ -8,6 +8,40 @@ const source = readFileSync(
   'utf8',
 );
 
+test('offline replay quarantines another trip and legacy operations before sending', async () => {
+  const b = browser('?trip=trip-b', '#token-b');
+  b.context.sent = [];
+  b.context.quarantined = [];
+  await vm.runInContext(
+    `(async () => {
+    view = { trip: { id: 'trip-b', actor_user_id: 'actor-b', access_id: null,
+      access_mode: 'owner' }, items: [] };
+    const common = { schemaVersion: 2, status: 'queued', actorUserId: 'actor-b',
+      accessId: null, accessMode: 'owner', credentialId: await snapshotId(),
+      path: '/reorder', method: 'POST' };
+    const rows = [
+      { ...common, requestId: 'a', tripId: 'trip-a', body: { trip_id: 'trip-a' } },
+      { ...common, requestId: 'legacy', tripId: 'trip-b', schemaVersion: 1, body: {} },
+      { ...common, requestId: 'wrong-actor', tripId: 'trip-b', actorUserId: 'actor-a', body: {} },
+      { ...common, requestId: 'b', tripId: 'trip-b', body: { trip_id: 'trip-b' } }
+    ];
+    offlineDb = async () => ({ transaction: () => ({ objectStore: () => ({}) }) });
+    offlineRequest = async () => rows;
+    updateMutation = async (row) => quarantined.push(row.requestId);
+    fetch = async (url, options) => {
+      sent.push({ url, options });
+      return { ok: false, status: 503 };
+    };
+    await flushMutations();
+  })()`,
+    b.context,
+  );
+  assert.deepEqual(Array.from(b.context.quarantined), ['a', 'legacy', 'wrong-actor']);
+  assert.equal(b.context.sent.length, 1);
+  assert.equal(JSON.parse(b.context.sent[0].options.body).trip_id, 'trip-b');
+  assert.equal(b.context.sent[0].options.headers.Authorization, 'Bearer token-b');
+});
+
 function browser(search = '', hash = '', stored = {}) {
   const events = {},
     nodes = {},
@@ -366,24 +400,63 @@ test('day maps list every mapped stop without exposing private notes or titles',
   assert.doesNotMatch(JSON.stringify(figure), /Private|Secret|SEA/);
 });
 
-test('day approval stops on failure and retries with the same idempotency IDs', async () => {
+test('day approval uses one atomic endpoint and retries with the same idempotency ID', async () => {
   const b = browser();
   const calls = [];
   let fail = true;
-  b.context.fetch = async (_url, request) => {
-    const plan = JSON.parse(request.body);
-    calls.push(plan.request_id);
-    if (plan.request_id === 'second' && fail) {
+  b.context.fetch = async (url, request) => {
+    const body = JSON.parse(request.body);
+    calls.push({ url, body });
+    if (body.request_id === '00000000-0000-0000-0000-000000000002' && fail) {
       fail = false;
       return { ok: false, status: 503, json: async () => ({ detail: 'Try again' }) };
     }
-    return { ok: true, json: async () => ({ id: plan.request_id }) };
+    return { ok: true, json: async () => ({ status: 'approved' }) };
   };
-  b.context.dayPlans = [{ request_id: 'first' }, { request_id: 'second' }, { request_id: 'third' }];
-  await assert.rejects(vm.runInContext('saveDay(dayPlans)', b.context), /Try again/);
-  assert.deepEqual(calls, ['first', 'second']);
-  await vm.runInContext('saveDay(dayPlans)', b.context);
-  assert.deepEqual(calls, ['first', 'second', 'first', 'second', 'third']);
+  b.context.draft = { draft_id: 'draft-1', version: 4 };
+  const approvalId = '00000000-0000-0000-0000-000000000002';
+  b.context.approvalId = approvalId;
+  await assert.rejects(
+    vm.runInContext("saveDay(draft, '2026-09-11', approvalId)", b.context),
+    /Try again/,
+  );
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, '/itinerary/api/drafts/draft-1/days/2026-09-11/approve');
+  assert.deepEqual(calls[0].body, { draft_version: 4, request_id: approvalId });
+  await vm.runInContext("saveDay(draft, '2026-09-11', approvalId)", b.context);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].body, calls[0].body);
+});
+
+test('online mutations carry the current trip, actor, access and mode binding', async () => {
+  const b = browser('?trip=trip-1');
+  vm.runInContext(
+    "view = { trip: { id: 'trip-1', actor_user_id: 'actor-1', access_id: 'access-1', access_mode: 'edit', revision: '2026-09-11T10:00:00+00:00' } }",
+    b.context,
+  );
+  let requestBody;
+  b.context.fetch = async (_url, request) => {
+    requestBody = JSON.parse(request.body);
+    return { ok: true, json: async () => ({ ok: true }) };
+  };
+  await vm.runInContext(
+    "api('/reorder', { method: 'POST', body: JSON.stringify({ day: '2026-09-11', item_ids: ['a'], expected_revision: view.trip.revision, request_id: '00000000-0000-0000-0000-000000000003' }) })",
+    b.context,
+  );
+  assert.deepEqual(
+    {
+      trip_id: requestBody.trip_id,
+      actor_user_id: requestBody.actor_user_id,
+      access_id: requestBody.access_id,
+      access_mode: requestBody.access_mode,
+    },
+    {
+      trip_id: 'trip-1',
+      actor_user_id: 'actor-1',
+      access_id: 'access-1',
+      access_mode: 'edit',
+    },
+  );
 });
 
 test('reorder helper moves a stop before or after another stop without losing the rest', () => {

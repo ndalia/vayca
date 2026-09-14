@@ -1,6 +1,7 @@
 """Trip-scoped editor API. Never accepts user/tenant ownership headers."""
 
-from datetime import UTC, datetime, timedelta
+from collections.abc import Mapping
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -14,15 +15,27 @@ from vayca_agent.db.models import Conversation
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.recommendation.geography import in_destination_or_day_trip
 from vayca_agent.recommendation.models import SightseeingPreferences
+from vayca_agent.services.itinerary_drafts import (
+    DraftDayApproval,
+    evolve_draft,
+    get_or_freeze_draft,
+    store_draft,
+)
+from vayca_agent.services.itinerary_drafts import (
+    approve_day as approve_draft_day,
+)
 from vayca_agent.services.plans import (
     PlanConflict,
     PlanCreate,
     PlanEdit,
     PlanReorder,
+    PlanUndo,
     agenda,
     itinerary_scope,
     reorder_plans,
     save_plan,
+    undo_plans,
+    validate_operation_binding,
 )
 from vayca_agent.services.recommendations import RecommendationRequest
 from vayca_agent.services.sightseeing import build_day_draft
@@ -53,6 +66,66 @@ def _draft_options(suggestions, destination):
             allow_day_trips=preferences.get("day_trip_preference") == "include_day_trips",
         )
     ]
+
+
+async def _draft_conversation(repo, scope, token, *, lock=False):
+    """Resolve the owner's conversation for owner grants and shared sessions alike."""
+
+    tenant_id, user_id, trip_id = scope
+    if "." in token:
+        try:
+            conversation_id = UUID(token.split(".", 1)[0])
+        except ValueError as exc:
+            raise TenantScopeError("conversation is not in itinerary scope") from exc
+        statement = select(Conversation).where(
+            Conversation.tenant_id == tenant_id,
+            Conversation.owner_user_id == user_id,
+            Conversation.id == conversation_id,
+        )
+        if lock:
+            statement = statement.with_for_update()
+        return await repo.session.scalar(statement)
+
+    trip = await repo.get_trip(tenant_id, trip_id)
+    if trip is None:
+        raise TenantScopeError("trip is not in itinerary scope")
+    candidates = await repo.list_conversations(
+        tenant_id,
+        owner_user_id=trip.owner_user_id,
+        limit=100,
+    )
+    for candidate in candidates:
+        metadata = candidate.metadata_json or {}
+        drafts = metadata.get("itinerary_drafts")
+        recent = metadata.get("recommendation_options")
+        if str(trip_id) not in (drafts if isinstance(drafts, Mapping) else {}):
+            if not isinstance(recent, Mapping) or recent.get("trip_id") != str(trip_id):
+                continue
+        if not lock:
+            return candidate
+        return await repo.session.scalar(
+            select(Conversation)
+            .where(
+                Conversation.tenant_id == tenant_id,
+                Conversation.owner_user_id == trip.owner_user_id,
+                Conversation.id == candidate.id,
+            )
+            .with_for_update()
+        )
+    return None
+
+
+def _recent_recommendations(conversation, trip_id):
+    if conversation is None:
+        return None
+    recent = (conversation.metadata_json or {}).get("recommendation_options")
+    if not isinstance(recent, Mapping) or recent.get("trip_id") != str(trip_id):
+        return None
+    try:
+        expires_at = datetime.fromisoformat(recent["expires_at"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    return dict(recent) if expires_at > datetime.now(UTC) else None
 
 
 @router.get("", include_in_schema=False)
@@ -95,50 +168,37 @@ async def access(request: Request, active=Depends(get_container)):
 async def get_agenda(auth=Depends(access)):
     coordinator, scope, token = auth
     async with coordinator._unit_of_work() as uow:
-        scope = (await itinerary_scope(uow.repository, token))["scope"]
+        decision = await itinerary_scope(uow.repository, token)
+        scope = decision["scope"]
         result = await agenda(uow.repository, *scope)
         # The configured Places key is intentionally browser-visible for Maps Embed.
         result["maps_embed_key"] = getattr(coordinator, "google_maps_embed_api_key", None)
-        conversation = None
-        if "." in token:
-            try:
-                conversation = await uow.repository.session.get(
-                    Conversation, UUID(token.split(".")[0])
-                )
-            except ValueError:
-                conversation = None
-        recent = conversation.metadata_json.get("recommendation_options") if conversation else None
-        result["recommendations"] = (
-            recent
-            if recent
-            and recent.get("trip_id") == str(scope[2])
-            and datetime.fromisoformat(recent["expires_at"]) > datetime.now(UTC)
-            else None
-        )
-        if result["recommendations"] is None:
-            result["recommendations"] = (
-                conversation.metadata_json.get("itinerary_drafts", {}).get(str(scope[2]))
-                if conversation
-                else None
+        conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
+        metadata = conversation.metadata_json if conversation else {}
+        drafts = metadata.get("itinerary_drafts") if isinstance(metadata, Mapping) else {}
+        has_stored = isinstance(drafts, Mapping) and str(scope[2]) in drafts
+        recent = _recent_recommendations(conversation, scope[2])
+        if has_stored:
+            result["recommendations"] = await get_or_freeze_draft(
+                uow.repository,
+                conversation,
+                tenant_id=scope[0],
+                actor_user_id=scope[1],
+                trip_id=scope[2],
             )
+        elif recent and recent.get("itinerary"):
+            result["recommendations"] = await get_or_freeze_draft(
+                uow.repository,
+                conversation,
+                tenant_id=scope[0],
+                actor_user_id=scope[1],
+                trip_id=scope[2],
+                fallback=recent,
+            )
+        else:
+            result["recommendations"] = recent
         result["last_synced_at"] = datetime.now(UTC).isoformat()
         result["sync_age_seconds"] = 0
-        suggestions = result["recommendations"]
-        if suggestions and suggestions.get("itinerary"):
-            suggestions = {
-                **suggestions,
-                "options": _draft_options(suggestions, result["trip"]["destination"]),
-            }
-            # Replan from current owned commitments without another provider call or DB write.
-            result["recommendations"] = {
-                **suggestions,
-                "itinerary": build_day_draft(
-                    suggestions["options"],
-                    result,
-                    SightseeingPreferences(**suggestions["itinerary"]["preferences"]),
-                    passive_signals=suggestions["itinerary"].get("passive_signals"),
-                ),
-            }
     return JSONResponse(result, headers=HEADERS)
 
 
@@ -153,8 +213,93 @@ async def reorder(data: PlanReorder, auth=Depends(access)):
     try:
         async with coordinator._unit_of_work() as uow:
             # Revalidate inside the write transaction; scope never comes from the body.
-            await itinerary_scope(uow.repository, token, required="edit")
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+            scope = decision["scope"]
+            validate_operation_binding(
+                data,
+                trip_id=decision["scope"][2],
+                user_id=decision["scope"][1],
+                access_id=decision["access_id"],
+                access_mode=decision["mode"],
+            )
             result = await reorder_plans(uow.repository, *scope, data)
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc
+    except PlanConflict as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
+
+
+@router.post("/api/undo")
+async def undo(data: PlanUndo, auth=Depends(access)):
+    coordinator, scope, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+            scope = decision["scope"]
+            validate_operation_binding(
+                data,
+                trip_id=scope[2],
+                user_id=scope[1],
+                access_id=decision["access_id"],
+                access_mode=decision["mode"],
+            )
+            result = await undo_plans(uow.repository, *scope, data)
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc
+    except PlanConflict as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
+
+
+@router.post("/api/drafts/{draft_id}/days/{day}/approve")
+async def approve_day(draft_id: UUID, day: date, data: DraftDayApproval, auth=Depends(access)):
+    coordinator, scope, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+            scope = decision["scope"]
+            validate_operation_binding(
+                data,
+                trip_id=scope[2],
+                user_id=scope[1],
+                access_id=decision["access_id"],
+                access_mode=decision["mode"],
+            )
+            conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
+            draft = await get_or_freeze_draft(
+                uow.repository,
+                conversation,
+                tenant_id=scope[0],
+                actor_user_id=scope[1],
+                trip_id=scope[2],
+            )
+            if draft is None:
+                raise ValueError("This draft is no longer available. Refresh your itinerary.")
+            result = await approve_draft_day(
+                uow.repository,
+                conversation,
+                tenant_id=scope[0],
+                user_id=scope[1],
+                trip_id=scope[2],
+                draft=draft,
+                draft_id=draft_id,
+                day=day,
+                data=data.model_copy(
+                    update={
+                        "trip_id": scope[2],
+                        "actor_user_id": scope[1],
+                        "access_id": decision["access_id"],
+                        "access_mode": decision["mode"],
+                    }
+                ),
+                access_id=decision["access_id"],
+                access_mode=decision["mode"],
+            )
         return JSONResponse(result, headers=HEADERS)
     except TenantScopeError as exc:
         raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc
@@ -181,22 +326,34 @@ class DraftSubstitution(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_url: str = Field(min_length=1, max_length=2048)
     replacement_url: str | None = Field(default=None, min_length=1, max_length=2048)
+    trip_id: UUID | None = None
+    actor_user_id: UUID | None = None
+    access_id: UUID | None = None
+    access_mode: str | None = Field(default=None, pattern="^(owner|edit)$")
 
 
 @router.post("/api/substitute")
 async def substitute(data: DraftSubstitution, auth=Depends(access)):
     coordinator, scope, token = auth
     try:
-        if "." not in token:
-            raise ValueError("Draft substitutions are available from the owner's WhatsApp plan.")
         async with coordinator._unit_of_work() as uow:
-            await itinerary_scope(uow.repository, token, required="edit")
-            conversation = await uow.repository.session.scalar(
-                select(Conversation)
-                .where(Conversation.id == UUID(token.split(".")[0]))
-                .with_for_update()
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+            scope = decision["scope"]
+            validate_operation_binding(
+                data,
+                trip_id=scope[2],
+                user_id=scope[1],
+                access_id=decision["access_id"],
+                access_mode=decision["mode"],
             )
-            draft = conversation.metadata_json.get("itinerary_drafts", {}).get(str(scope[2]))
+            conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
+            draft = await get_or_freeze_draft(
+                uow.repository,
+                conversation,
+                tenant_id=scope[0],
+                actor_user_id=scope[1],
+                trip_id=scope[2],
+            )
             if not draft:
                 raise ValueError("This draft is no longer available. Refresh your itinerary.")
             current = await agenda(uow.repository, *scope)
@@ -252,7 +409,18 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
                 for day in updated["days"]
             ):
                 raise ValueError("That place does not fit this day. Try another substitute.")
-            result = {**draft, "options": options, "itinerary": updated}
+            result = evolve_draft(
+                draft,
+                options=options,
+                itinerary=updated,
+                actor_user_id=scope[1],
+                operation="substitute" if replacement is not None else "reject",
+                details={
+                    "source_url": data.source_url,
+                    "replacement_url": data.replacement_url,
+                },
+            )
+            store_draft(conversation, scope[2], result)
             await uow.repository.create_audit_log(
                 scope[0],
                 actor_user_id=scope[1],
@@ -265,20 +433,18 @@ async def substitute(data: DraftSubstitution, auth=Depends(access)):
                     "source_url": data.source_url,
                     "replacement_url": data.replacement_url,
                     "trip_id": str(scope[2]),
+                    "draft_id": result["draft_id"],
+                    "draft_version": result["version"],
+                    "provenance": result["provenance"],
                 },
             )
-            conversation.metadata_json = {
-                **conversation.metadata_json,
-                "itinerary_drafts": {
-                    **conversation.metadata_json.get("itinerary_drafts", {}),
-                    str(scope[2]): result,
-                },
-                "recommendation_options": {
-                    **result,
-                    "trip_id": str(scope[2]),
-                    "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
-                },
+            metadata = dict(conversation.metadata_json or {})
+            metadata["recommendation_options"] = {
+                **result,
+                "trip_id": str(scope[2]),
+                "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
             }
+            conversation.metadata_json = metadata
         return JSONResponse(result, headers=HEADERS)
     except TenantScopeError as exc:
         raise HTTPException(401, "Open a fresh itinerary link.", headers=HEADERS) from exc

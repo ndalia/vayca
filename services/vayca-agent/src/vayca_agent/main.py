@@ -33,11 +33,15 @@ from vayca_agent.api.principal import PrincipalAssertionError, verify_principal_
 from vayca_agent.api.schemas import (
     AccessSessionRequest,
     AgentLabApprovalRequest,
+    AgentLabCalibrationRequest,
     AgentLabCandidateDecisionRequest,
+    AgentLabComparisonRequest,
     AgentLabEvaluationRequest,
     AgentLabExportRequest,
     AgentLabFeedbackRequest,
     AgentLabMessageRequest,
+    AgentLabRegressionRequest,
+    AgentLabReleaseRequest,
     AgentLabSessionRequest,
     ApprovalResponse,
     EventRequest,
@@ -724,6 +728,21 @@ def create_app(
             ),
         )
 
+    def _lab_budget_errors() -> tuple[type[BaseException], ...]:
+        from vayca_agent.services import agent_lab, evaluation_budget
+        from vayca_agent.services.evaluation_budget import EvaluationBudgetExceeded
+
+        return tuple(
+            error
+            for error in (
+                getattr(agent_lab, "BudgetExceeded", None),
+                getattr(agent_lab, "AgentLabBudgetExceeded", None),
+                getattr(evaluation_budget, "BudgetExceeded", None),
+                EvaluationBudgetExceeded,
+            )
+            if isinstance(error, type)
+        )
+
     @app.get("/admin/lab", include_in_schema=False)
     async def agent_lab_home(request: Request) -> FileResponse:
         _require_agent_lab(request)
@@ -788,13 +807,13 @@ def create_app(
         active: AppContainer = Depends(get_container),
     ) -> JSONResponse:
         lab = _lab_service(request, active)
-        from vayca_agent.services.agent_lab import AgentLabBudgetExceeded
+        budget_errors = _lab_budget_errors()
 
         try:
             result = await lab.send_message(session_id, body.text)
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
-        except AgentLabBudgetExceeded as exc:
+        except budget_errors as exc:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=str(exc),
@@ -915,6 +934,19 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/v1/admin/lab/history", include_in_schema=False)
+    async def agent_lab_history(
+        request: Request,
+        session_id: UUID = Query(...),
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.history(session_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
     @app.post("/v1/admin/lab/evaluations", include_in_schema=False)
     async def agent_lab_evaluation(
         body: AgentLabEvaluationRequest,
@@ -922,7 +954,7 @@ def create_app(
         active: AppContainer = Depends(get_container),
     ) -> JSONResponse:
         lab = _lab_service(request, active)
-        from vayca_agent.services.agent_lab import AgentLabBudgetExceeded
+        budget_errors = _lab_budget_errors()
 
         try:
             result = await lab.evaluate(
@@ -931,15 +963,110 @@ def create_app(
                 case_ids=body.case_ids,
                 session_id=body.session_id,
                 calibration_ok=body.calibration_ok,
+                execution_mode=body.execution_mode,
+                judge_mode=body.judge_mode,
+                purpose=body.purpose,
+                calibration_id=body.calibration_id,
             )
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
-        except AgentLabBudgetExceeded as exc:
+        except budget_errors as exc:
             raise HTTPException(
                 status_code=status.HTTP_429_TOO_MANY_REQUESTS,
                 detail=str(exc),
                 headers={"Retry-After": "3600"},
             ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
+
+    @app.post("/v1/admin/lab/calibration", include_in_schema=False)
+    async def agent_lab_calibration(
+        body: AgentLabCalibrationRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        budget_errors = _lab_budget_errors()
+        provider = None
+        try:
+            provider = lab.judge_provider()
+            from vayca_agent.services import lab_evidence
+
+            result = await lab_evidence.calibrate(
+                lab,
+                body.session_id,
+                body.examples,
+                body.dataset_version,
+                provider=provider,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except budget_errors as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+                headers={"Retry-After": "3600"},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        finally:
+            if provider is not None:
+                await provider.aclose()
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
+
+    @app.post("/v1/admin/lab/comparison", include_in_schema=False)
+    async def agent_lab_comparison(
+        body: AgentLabComparisonRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        budget_errors = _lab_budget_errors()
+        provider = None
+        try:
+            provider = lab.judge_provider()
+            from vayca_agent.services import lab_evidence
+
+            result = await lab_evidence.compare(
+                lab,
+                body.session_id,
+                body.baseline_ids,
+                body.candidate_ids,
+                body.calibration_id,
+                provider,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except budget_errors as exc:
+            raise HTTPException(
+                status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+                detail=str(exc),
+                headers={"Retry-After": "3600"},
+            ) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        finally:
+            if provider is not None:
+                await provider.aclose()
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
+
+    @app.post("/v1/admin/lab/regression", include_in_schema=False)
+    async def agent_lab_regression(
+        body: AgentLabRegressionRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.regression(
+                body.session_id,
+                body.expected,
+                body.reviewed,
+                body.note,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
         except ValueError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
         return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
@@ -1007,6 +1134,30 @@ def create_app(
                 session_id=body.session_id,
                 approved=False,
                 note=body.note,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab candidate not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(content=_jsonable(result))
+
+    @app.post("/v1/admin/lab/candidates/{candidate_id}/release", include_in_schema=False)
+    async def agent_lab_release(
+        candidate_id: UUID,
+        body: AgentLabReleaseRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.record_release(
+                candidate_id,
+                session_id=body.session_id,
+                status=body.status,
+                commit=body.commit,
+                review_url=str(body.review_url),
+                deployment_url=str(body.deployment_url) if body.deployment_url else None,
+                rollback_commit=body.rollback_commit,
             )
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab candidate not found") from exc

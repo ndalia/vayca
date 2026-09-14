@@ -551,6 +551,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 return None
             conversation.metadata_json = {
                 **conversation.metadata_json,
+                "pending_reorder": None,
                 "pending_trip_creation": {
                     "destination": request.destination,
                     "month": request.month,
@@ -599,6 +600,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             **conversation.metadata_json,
             "active_trip_id": str(trip.id),
             "pending_trip_creation": None,
+            "pending_reorder": None,
             "plan_clarification": None,
             "recommendation_question": None,
             "pending_trip_preference": None,

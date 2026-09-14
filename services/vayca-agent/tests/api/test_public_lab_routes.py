@@ -1,0 +1,38 @@
+import pytest
+
+from vayca_agent.api.public_routes import allowed
+
+IDENTIFIER = "11111111-1111-4111-8111-111111111111"
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("GET", "/v1/admin/lab/suites"),
+        ("GET", "/v1/admin/lab/history"),
+        ("GET", f"/v1/admin/lab/evaluations/{IDENTIFIER}"),
+        ("POST", "/v1/admin/lab/evaluations"),
+        ("POST", "/v1/admin/lab/calibration"),
+        ("POST", "/v1/admin/lab/comparison"),
+        ("POST", "/v1/admin/lab/regression"),
+        ("POST", f"/v1/admin/lab/candidates/{IDENTIFIER}/approve"),
+        ("POST", "/itinerary/api/undo"),
+        ("POST", f"/itinerary/api/drafts/{IDENTIFIER}/days/2026-10-10/approve"),
+    ],
+)
+def test_authenticated_operator_and_itinerary_handlers_are_reachable(method, path):
+    assert allowed(method, path)
+
+
+@pytest.mark.parametrize(
+    "method,path",
+    [
+        ("GET", "/v1/trips"),
+        ("POST", "/v1/messages"),
+        ("DELETE", "/v1/admin/lab/evaluations"),
+        ("POST", "/v1/admin/lab/candidates/invalid/approve"),
+        ("POST", f"/itinerary/api/drafts/{IDENTIFIER}/days/invalid/approve"),
+    ],
+)
+def test_new_allowlist_does_not_expose_private_or_unrecognized_operations(method, path):
+    assert not allowed(method, path)

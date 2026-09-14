@@ -28,6 +28,7 @@ PY
   uv sync --frozen --python 3.12
   uv run --frozen ruff check src tests scripts evals
   uv run --frozen ruff format --check src tests scripts evals
+  uv run --frozen pytest -q tests/integration/test_traveler_harness.py --tb=short
   uv run --frozen pytest -q --tb=short
   node --test tests/editor_navigation.test.cjs
 )

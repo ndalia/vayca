@@ -3,15 +3,16 @@
 import hashlib
 import json
 import secrets
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
-from typing import Literal
-from uuid import NAMESPACE_URL, UUID, uuid5
+from typing import Any, Literal
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 
-from vayca_agent.db.models import Conversation, TripItem
+from vayca_agent.db.models import AuditLog, Conversation, TripItem
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.domain.enums import TripItemKind
 
@@ -32,6 +33,11 @@ class PlanInput(BaseModel):
     travel_source: str | None = Field(default=None, max_length=80)
     timezone: str = Field(min_length=1, max_length=100)
     note: str = Field(default="", max_length=1000)
+    provenance: dict[str, Any] = Field(default_factory=dict)
+    trip_id: UUID | None = None
+    actor_user_id: UUID | None = None
+    access_id: UUID | None = None
+    access_mode: Literal["owner", "edit", "view"] | None = None
 
     @field_validator("timezone")
     @classmethod
@@ -79,10 +85,42 @@ class PlanReorder(BaseModel):
     expected_revision: datetime
     request_id: UUID
     recalculate: bool = False
+    move_item_id: UUID | None = None
+    target_day: date | None = None
+    trip_id: UUID | None = None
+    actor_user_id: UUID | None = None
+    access_id: UUID | None = None
+    access_mode: Literal["owner", "edit", "view"] | None = None
+
+
+class PlanUndo(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    snapshot_id: UUID
+    expected_revision: datetime
+    request_id: UUID
+    trip_id: UUID | None = None
+    actor_user_id: UUID | None = None
+    access_id: UUID | None = None
+    access_mode: Literal["owner", "edit", "view"] | None = None
 
 
 class PlanConflict(ValueError):
     pass
+
+
+def validate_operation_binding(data, *, trip_id, user_id, access_id, access_mode):
+    """Reject a queued operation replayed under a different trip or capability."""
+
+    expected = {
+        "trip_id": trip_id,
+        "actor_user_id": user_id,
+        "access_id": access_id,
+        "access_mode": access_mode,
+    }
+    for field, value in expected.items():
+        supplied = getattr(data, field, None)
+        if supplied is not None and supplied != value:
+            raise TenantScopeError(f"{field} is not in the current itinerary scope")
 
 
 async def owned_trip(repo, tenant_id, user_id, trip_id):
@@ -152,6 +190,7 @@ def item_view(row, default_timezone):
         "latitude": metadata.get("latitude"),
         "longitude": metadata.get("longitude"),
         "note": metadata.get("plan_note", ""),
+        "provenance": deepcopy(metadata.get("plan_provenance") or {}),
         "plan_order": plan_order,
         "revision": row.updated_at.isoformat(),
         "editable": metadata.get("plan_managed") is True,
@@ -226,6 +265,110 @@ def _coordinates(row):
     )
 
 
+def _is_fixed(row):
+    metadata = row.metadata_json or {}
+    return (
+        metadata.get("plan_managed") is not True
+        or row.kind == TripItemKind.FLIGHT
+        or metadata.get("plan_status", "imported") in {"booked", "cancelled"}
+    )
+
+
+def _snapshot_row(row):
+    return {
+        "id": str(row.id),
+        "fixed": _is_fixed(row),
+        "starts_at": row.starts_at.isoformat() if row.starts_at else None,
+        "ends_at": row.ends_at.isoformat() if row.ends_at else None,
+        "timezone": row.timezone,
+        "metadata": deepcopy(row.metadata_json or {}),
+    }
+
+
+def _revision(rows, trip):
+    return max((row.updated_at for row in rows), default=trip.updated_at)
+
+
+def _same_instant(left, right):
+    if left.tzinfo is None:
+        left = left.replace(tzinfo=UTC)
+    if right.tzinfo is None:
+        right = right.replace(tzinfo=UTC)
+    return left.astimezone(UTC) == right.astimezone(UTC)
+
+
+def _change_from_audit(audit, *, already_applied=False):
+    details = audit.details or {}
+    return {
+        "snapshot_id": str(audit.id),
+        "snapshot_version": details.get("snapshot_version", 1),
+        "before_revision": details.get("before_revision"),
+        "after_revision": details.get("after_revision"),
+        "undoable": details.get("undoable") is True,
+        "already_applied": already_applied,
+    }
+
+
+def _validate_recalculated_rows(rows, day, default_timezone):
+    intervals = []
+    for row in rows:
+        if row.starts_at is None or row.ends_at is None:
+            continue
+        zone = ZoneInfo(row.timezone or default_timezone)
+        start_local = row.starts_at.astimezone(zone)
+        end_local = row.ends_at.astimezone(zone)
+        if start_local.date().isoformat() != day or end_local.date().isoformat() != day:
+            raise PlanConflict("The selected order does not fit within this day.")
+        for left_start, left_end in intervals:
+            if left_start < row.ends_at and row.starts_at < left_end:
+                raise PlanConflict("The selected order creates an overlapping itinerary.")
+        intervals.append((row.starts_at, row.ends_at))
+
+
+def _rows_for_day(rows, views, day):
+    day = day.isoformat()
+    return sorted(
+        (
+            row
+            for row in rows
+            if views[row.id]["starts_local"] and views[row.id]["starts_local"].startswith(day)
+        ),
+        key=lambda row: _agenda_sort_key(views[row.id]),
+    )
+
+
+def _validate_fixed_sequence(before_rows, ordered_rows):
+    before = [str(row.id) for row in before_rows if _is_fixed(row)]
+    after = [str(row.id) for row in ordered_rows if _is_fixed(row)]
+    if before != after:
+        raise ValueError("Imported, cancelled, booked, and flight timing stays fixed.")
+
+
+def _shift_row_to_day(row, target_day, default_timezone):
+    if row.starts_at is None or row.ends_at is None or row.ends_at <= row.starts_at:
+        raise ValueError("Only scheduled plans can move between days.")
+    duration = row.ends_at - row.starts_at
+    zone = ZoneInfo(row.timezone or default_timezone)
+    source_local = row.starts_at.astimezone(zone)
+    naive = datetime(
+        target_day.year,
+        target_day.month,
+        target_day.day,
+        source_local.hour,
+        source_local.minute,
+        source_local.second,
+        source_local.microsecond,
+    )
+    first = naive.replace(tzinfo=zone, fold=0)
+    second = naive.replace(tzinfo=zone, fold=1)
+    if first.utcoffset() != second.utcoffset():
+        raise PlanConflict("That local time is ambiguous on the target day.")
+    if first.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != naive:
+        raise PlanConflict("That local time does not exist on the target day.")
+    row.starts_at = first.astimezone(UTC)
+    row.ends_at = row.starts_at + duration
+
+
 def _recalculate_ordered_rows(rows, day, default_timezone):
     """Compact flexible plans in the requested order using saved route estimates."""
     from .sightseeing import travel_minutes
@@ -236,9 +379,10 @@ def _recalculate_ordered_rows(rows, day, default_timezone):
     for row in rows:
         metadata = row.metadata_json or {}
         status = metadata.get("plan_status", "imported")
-        managed = metadata.get("plan_managed") is True
-        fixed = not managed or row.kind == TripItemKind.FLIGHT or status == "booked"
+        fixed = _is_fixed(row)
         if fixed:
+            if cursor and row.starts_at and cursor > row.starts_at:
+                raise PlanConflict("The selected order would move through a fixed booking.")
             cursor = row.ends_at or row.starts_at or cursor
             previous = row
             continue
@@ -265,9 +409,11 @@ def _recalculate_ordered_rows(rows, day, default_timezone):
         candidate = cursor + timedelta(minutes=max(0, travel)) if cursor else row.starts_at
         end = candidate + (row.ends_at - row.starts_at)
         zone = ZoneInfo(row.timezone or default_timezone)
-        if candidate.astimezone(zone).date().isoformat() != day:
-            previous = row
-            continue
+        if (
+            candidate.astimezone(zone).date().isoformat() != day
+            or end.astimezone(zone).date().isoformat() != day
+        ):
+            raise PlanConflict("The selected order does not fit within this day.")
         if candidate != row.starts_at or end != row.ends_at or metadata != row.metadata_json:
             row.starts_at, row.ends_at = candidate, end
             row.metadata_json = metadata
@@ -278,7 +424,15 @@ def _recalculate_ordered_rows(rows, day, default_timezone):
 
 
 async def reorder_plans(repo, tenant_id, user_id, trip_id, data):
-    trip = (await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit"))["trip"]
+    decision = await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit")
+    validate_operation_binding(
+        data,
+        trip_id=trip_id,
+        user_id=user_id,
+        access_id=decision["access_id"],
+        access_mode=decision["mode"],
+    )
+    trip = decision["trip"]
     await repo.session.refresh(trip, with_for_update=True)
     rows = list(
         (
@@ -290,54 +444,310 @@ async def reorder_plans(repo, tenant_id, user_id, trip_id, data):
         ).scalars()
     )
     views = {row.id: item_view(row, trip.timezone) for row in rows}
-    day = data.day.isoformat()
-    day_rows = [
-        row
-        for row in rows
-        if views[row.id]["starts_local"] and views[row.id]["starts_local"].startswith(day)
-    ]
+    source_day = data.day
+    target_day = data.target_day
+    move_item_id = data.move_item_id
+    if (move_item_id is None) != (target_day is None):
+        raise ValueError("A cross-day move needs both move_item_id and target_day.")
+    if target_day is not None and target_day == source_day:
+        raise ValueError("The target day must differ from the source day.")
+    if target_day is not None and not trip.starts_on <= target_day <= trip.ends_on:
+        raise ValueError("That date is outside this trip. Select the right trip first.")
+    day = source_day.isoformat()
+    target_day_value = target_day.isoformat() if target_day else None
+    move_item_id_value = str(move_item_id) if move_item_id else None
     ids = [str(item_id) for item_id in data.item_ids]
-    if len(set(ids)) != len(ids) or set(ids) != {str(row.id) for row in day_rows}:
-        raise ValueError("Choose every scheduled stop on the selected day.")
     request_key = str(data.request_id)
-    if day_rows and all(
-        (row.metadata_json or {}).get("last_reorder_request_id") == request_key for row in day_rows
-    ):
-        return await agenda(repo, tenant_id, user_id, trip_id)
-    revision = max((row.updated_at for row in rows), default=trip.updated_at)
-    if data.expected_revision.tzinfo is None or data.expected_revision != revision:
+    reorder_audits = (
+        await repo.session.execute(
+            select(AuditLog)
+            .where(
+                AuditLog.tenant_id == tenant_id,
+                AuditLog.entity_type == "trip",
+                AuditLog.entity_id == trip_id,
+                AuditLog.event_type == "agent.plan_reordered",
+            )
+            .order_by(AuditLog.created_at.desc())
+        )
+    ).scalars()
+    for audit in reorder_audits:
+        details = audit.details or {}
+        if details.get("request_id") != request_key:
+            continue
+        if any(
+            actual != expected
+            for actual, expected in (
+                (details.get("day"), day),
+                (details.get("target_day"), target_day_value),
+                (details.get("move_item_id"), move_item_id_value),
+                (details.get("item_ids"), ids),
+                (details.get("recalculate"), data.recalculate),
+            )
+        ):
+            raise PlanConflict("This reorder request was already used for another itinerary state.")
+        result = await agenda(repo, tenant_id, user_id, trip_id)
+        result["change"] = _change_from_audit(audit, already_applied=True)
+        return result
+
+    source_rows = _rows_for_day(rows, views, source_day)
+    if move_item_id is None:
+        if len(set(ids)) != len(ids) or set(ids) != {str(row.id) for row in source_rows}:
+            raise ValueError("Choose every scheduled stop on the selected day.")
+        source_ordered = [
+            next(row for row in source_rows if str(row.id) == item_id) for item_id in ids
+        ]
+        target_rows = source_rows
+        target_ordered = source_ordered
+    else:
+        moved = next((row for row in source_rows if row.id == move_item_id), None)
+        if moved is None:
+            raise ValueError("The item must be scheduled on the source day.")
+        if _is_fixed(moved):
+            raise ValueError("Imported, cancelled, booked, and flight timing stays fixed.")
+        target_rows = _rows_for_day(rows, views, target_day)
+        target_ids = {str(row.id) for row in target_rows}
+        if len(set(ids)) != len(ids) or set(ids) != target_ids | {move_item_id_value}:
+            raise ValueError(
+                "Choose every scheduled stop on the target day, including the moved item."
+            )
+        source_ordered = [row for row in source_rows if row.id != move_item_id]
+        target_by_id = {str(row.id): row for row in target_rows}
+        target_ordered = [
+            moved if item_id == move_item_id_value else target_by_id[item_id] for item_id in ids
+        ]
+        _validate_fixed_sequence(source_rows, source_ordered)
+        _validate_fixed_sequence(target_rows, target_ordered)
+
+    revision = _revision(rows, trip)
+    if data.expected_revision.tzinfo is None or not _same_instant(data.expected_revision, revision):
         raise PlanConflict("This itinerary changed. Refresh it before reordering.")
-    ordered = [next(row for row in day_rows if str(row.id) == item_id) for item_id in ids]
+
+    affected_before = [(day, source_rows)]
+    affected_after = [(day, source_ordered)]
+    if target_day is not None:
+        affected_before.append((target_day_value, target_rows))
+        affected_after.append((target_day_value, target_ordered))
+    snapshot = {
+        "version": 1,
+        "trip_id": str(trip_id),
+        "day": day,
+        "target_day": target_day_value,
+        "days": [
+            {"day": affected_day, "items": [_snapshot_row(row) for row in before_rows]}
+            for affected_day, before_rows in affected_before
+        ],
+    }
+    if target_day is None:
+        snapshot["items"] = [_snapshot_row(row) for row in source_rows]
+    if target_day is not None:
+        _shift_row_to_day(moved, target_day, trip.timezone)
+
     now = datetime.now(UTC)
-    for position, row in enumerate(ordered):
-        row.metadata_json = {
-            **(row.metadata_json or {}),
-            "plan_order": position,
-            "plan_order_date": day,
-            "last_reorder_request_id": request_key,
-        }
+    snapshot_id = uuid4()
+    affected_rows = []
+    for affected_day, ordered_rows in affected_after:
+        for position, row in enumerate(ordered_rows):
+            row.metadata_json = {
+                **(row.metadata_json or {}),
+                "plan_order": position,
+                "plan_order_date": affected_day,
+                "last_reorder_request_id": request_key,
+                "last_reorder_snapshot_id": str(snapshot_id),
+            }
+            affected_rows.append(row)
+    recalculated = []
+    if data.recalculate:
+        for affected_day, ordered_rows in affected_after:
+            recalculated.extend(
+                _recalculate_ordered_rows(ordered_rows, affected_day, trip.timezone)
+            )
+    if data.recalculate or target_day is not None:
+        for affected_day, ordered_rows in affected_after:
+            _validate_recalculated_rows(ordered_rows, affected_day, trip.timezone)
+    for row in affected_rows:
         row.updated_at = now
-    recalculated = (
-        _recalculate_ordered_rows(ordered, day, trip.timezone) if data.recalculate else []
-    )
-    for row in recalculated:
-        row.updated_at = now
-    await repo.create_audit_log(
+    after_revision = now.isoformat()
+    audit = await repo.create_audit_log(
         tenant_id,
         actor_user_id=user_id,
         event_type="agent.plan_reordered",
         entity_type="trip",
         entity_id=trip_id,
+        audit_id=snapshot_id,
         details={
             "trip_id": str(trip_id),
             "day": day,
+            "target_day": target_day_value,
+            "move_item_id": move_item_id_value,
             "item_ids": ids,
+            "request_id": request_key,
             "recalculate": data.recalculate,
             "recalculated_item_ids": [str(row.id) for row in recalculated],
+            "snapshot_id": str(snapshot_id),
+            "snapshot_version": 1,
+            "before_revision": revision.isoformat(),
+            "after_revision": after_revision,
+            "undoable": True,
+            "snapshot": snapshot,
         },
     )
     await repo.session.flush()
-    return await agenda(repo, tenant_id, user_id, trip_id)
+    result = await agenda(repo, tenant_id, user_id, trip_id)
+    result["change"] = _change_from_audit(audit)
+    return result
+
+
+async def undo_plans(repo, tenant_id, user_id, trip_id, data):
+    """Restore a reorder's version-bound snapshot without touching fixed timings."""
+
+    decision = await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit")
+    validate_operation_binding(
+        data,
+        trip_id=trip_id,
+        user_id=user_id,
+        access_id=decision["access_id"],
+        access_mode=decision["mode"],
+    )
+    trip = decision["trip"]
+    await repo.session.refresh(trip, with_for_update=True)
+    rows = list(
+        (
+            await repo.session.execute(
+                select(TripItem)
+                .where(TripItem.tenant_id == tenant_id, TripItem.trip_id == trip_id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    existing_undo = await repo.session.scalar(
+        select(AuditLog)
+        .where(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.entity_type == "trip",
+            AuditLog.entity_id == trip_id,
+            AuditLog.event_type == "agent.plan_undo",
+        )
+        .order_by(AuditLog.created_at.desc())
+    )
+    if existing_undo:
+        details = existing_undo.details or {}
+        if details.get("request_id") == str(data.request_id):
+            if details.get("source_snapshot_id") != str(data.snapshot_id):
+                raise PlanConflict("This undo request was already used for another snapshot.")
+            result = await agenda(repo, tenant_id, user_id, trip_id)
+            result["undo"] = {
+                "snapshot_id": str(data.snapshot_id),
+                "request_id": str(data.request_id),
+                "already_applied": True,
+            }
+            return result
+    source = await repo.session.scalar(
+        select(AuditLog).where(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.id == data.snapshot_id,
+            AuditLog.entity_type == "trip",
+            AuditLog.entity_id == trip_id,
+            AuditLog.event_type == "agent.plan_reordered",
+        )
+    )
+    if source is None:
+        raise TenantScopeError("itinerary snapshot is not in trip scope")
+    source_details = source.details or {}
+    snapshot = source_details.get("snapshot")
+    if not isinstance(snapshot, dict) or snapshot.get("version") != 1:
+        raise ValueError("This itinerary snapshot cannot be restored.")
+    if snapshot.get("trip_id") != str(trip_id):
+        raise TenantScopeError("itinerary snapshot is not in trip scope")
+    snapshot_days = snapshot.get("days")
+    if isinstance(snapshot_days, list):
+        expected_days = {source_details.get("day")}
+        if source_details.get("target_day"):
+            expected_days.add(source_details["target_day"])
+        if {
+            record.get("day") for record in snapshot_days if isinstance(record, dict)
+        } != expected_days:
+            raise PlanConflict("The saved itinerary snapshot does not cover both affected days.")
+        if any(
+            not isinstance(record, dict)
+            or not isinstance(record.get("items"), list)
+            or not isinstance(record.get("day"), str)
+            for record in snapshot_days
+        ):
+            raise ValueError("This itinerary snapshot has invalid affected days.")
+        snapshot_items = [item for record in snapshot_days for item in record["items"]]
+    else:
+        snapshot_items = snapshot.get("items")
+    current_revision = _revision(rows, trip)
+    if data.expected_revision.tzinfo is None or not _same_instant(
+        data.expected_revision, current_revision
+    ):
+        raise PlanConflict("This itinerary changed. Refresh it before undoing.")
+    try:
+        after_revision = datetime.fromisoformat(source_details["after_revision"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise PlanConflict("This snapshot is no longer the latest itinerary version.") from exc
+    if not _same_instant(after_revision, current_revision):
+        raise PlanConflict("This snapshot is no longer the latest itinerary version.")
+    if not isinstance(snapshot_items, list) or not snapshot_items:
+        raise ValueError("This itinerary snapshot has no restorable items.")
+    current_by_id = {str(row.id): row for row in rows}
+    snapshot_ids = [item.get("id") for item in snapshot_items if isinstance(item, dict)]
+    if len(snapshot_ids) != len(snapshot_items) or set(snapshot_ids) - set(current_by_id):
+        raise PlanConflict("The saved itinerary changed; this snapshot is stale.")
+    for item in snapshot_items:
+        row = current_by_id[item["id"]]
+        if item.get("fixed") is not _is_fixed(row):
+            raise PlanConflict("A fixed itinerary item changed; this snapshot is stale.")
+        if item.get("fixed"):
+            current_fixed = {
+                "starts_at": row.starts_at.isoformat() if row.starts_at else None,
+                "ends_at": row.ends_at.isoformat() if row.ends_at else None,
+                "timezone": row.timezone,
+            }
+            if any(item.get(field) != value for field, value in current_fixed.items()):
+                raise PlanConflict("A fixed itinerary item changed; this snapshot is stale.")
+    now = datetime.now(UTC)
+    restored_ids = []
+    snapshot_by_id = {item["id"]: item for item in snapshot_items}
+    for row in rows:
+        item = snapshot_by_id.get(str(row.id))
+        if item is None or item.get("fixed"):
+            continue
+        row.starts_at = datetime.fromisoformat(item["starts_at"]) if item.get("starts_at") else None
+        row.ends_at = datetime.fromisoformat(item["ends_at"]) if item.get("ends_at") else None
+        row.timezone = item.get("timezone")
+        row.metadata_json = deepcopy(item.get("metadata") or {})
+        row.updated_at = now
+        restored_ids.append(str(row.id))
+    audit = await repo.create_audit_log(
+        tenant_id,
+        actor_user_id=user_id,
+        event_type="agent.plan_undo",
+        entity_type="trip",
+        entity_id=trip_id,
+        details={
+            "trip_id": str(trip_id),
+            "source_snapshot_id": str(data.snapshot_id),
+            "request_id": str(data.request_id),
+            "before_revision": current_revision.isoformat(),
+            "after_revision": now.isoformat(),
+            "restored_item_ids": restored_ids,
+            "provenance": {
+                "schema": "itinerary-undo-provenance.v1",
+                "source": "agent.plan_reordered",
+                "snapshot_id": str(data.snapshot_id),
+            },
+        },
+    )
+    await repo.session.flush()
+    result = await agenda(repo, tenant_id, user_id, trip_id)
+    result["undo"] = {
+        "snapshot_id": str(data.snapshot_id),
+        "request_id": str(data.request_id),
+        "audit_id": str(audit.id),
+        "already_applied": False,
+    }
+    return result
 
 
 async def save_plan(
@@ -352,7 +762,15 @@ async def save_plan(
     source_message_id=None,
     request_id=None,
 ):
-    trip = (await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit"))["trip"]
+    decision = await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit")
+    validate_operation_binding(
+        data,
+        trip_id=trip_id,
+        user_id=user_id,
+        access_id=decision["access_id"],
+        access_mode=decision["mode"],
+    )
+    trip = decision["trip"]
     creation_hash = hashlib.sha256(
         json.dumps(data.model_dump(mode="json"), sort_keys=True).encode()
     ).hexdigest()
@@ -417,6 +835,13 @@ async def save_plan(
         "plan_managed": True,
         "plan_status": data.status,
         "plan_note": data.note,
+        "plan_provenance": deepcopy(data.provenance),
+        "plan_binding": {
+            "trip_id": str(trip_id),
+            "actor_user_id": str(user_id),
+            "access_id": str(decision["access_id"]) if decision["access_id"] else None,
+            "access_mode": decision["mode"],
+        },
         **(
             {
                 "place_id": data.place_id,
@@ -463,6 +888,7 @@ async def save_plan(
             "status": data.status,
             "change_kind": "moved" if moved else "saved",
             "source_message_id": str(source_message_id) if source_message_id else None,
+            "provenance": deepcopy(data.provenance),
         },
     )
     await repo.session.flush()
@@ -525,8 +951,8 @@ async def itinerary_scope(repo, token, *, required="view"):
     try:
         scope = await grant_scope(repo, token)
         if required == "edit":
-            return {"scope": scope, "mode": "owner", "kind": "grant"}
-        return {"scope": scope, "mode": "owner", "kind": "grant"}
+            return {"scope": scope, "mode": "owner", "access_id": None, "kind": "grant"}
+        return {"scope": scope, "mode": "owner", "access_id": None, "kind": "grant"}
     except TenantScopeError as grant_error:
         from .social import resolve_access_session
 

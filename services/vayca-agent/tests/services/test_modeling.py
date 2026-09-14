@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -13,6 +14,7 @@ from vayca_agent.services.modeling import (
     ModelTask,
     ModelTier,
     OllamaProvider,
+    OpenAIProvider,
 )
 
 
@@ -152,3 +154,34 @@ async def test_ollama_provider_fails_closed_for_invalid_structured_output():
 
     assert response.structured_output is None
     assert response.error == "ollama_invalid_structured_output: ValidationError"
+
+
+@pytest.mark.asyncio
+async def test_openai_provider_forwards_low_reasoning_and_usage_metadata():
+    calls = []
+
+    class Responses:
+        async def create(self, **options):
+            calls.append(options)
+            return SimpleNamespace(
+                id="response-1",
+                output_text="ok",
+                output=[],
+                usage={"input_tokens": 4, "output_tokens": 2},
+            )
+
+    provider = OpenAIProvider(SimpleNamespace(responses=Responses()), "gpt-5.6-luna")
+    response = await provider.generate(
+        ModelRequest(
+            [("human", "hello")],
+            ModelTask.FORMATTING.value,
+            max_output_tokens=2048,
+            reasoning_effort="low",
+            latency_requirement_ms=100,
+        ),
+        tier=ModelTier.FAST,
+    )
+
+    assert calls[0]["reasoning"] == {"effort": "low"}
+    assert calls[0]["max_output_tokens"] == 2048
+    assert response.provider_metadata == {"cost_status": "known", "usage_available": True}

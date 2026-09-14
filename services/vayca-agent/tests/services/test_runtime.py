@@ -90,6 +90,16 @@ class _CountingGraph:
         return await self.graph.ainvoke(state, config=config)
 
 
+def test_runtime_keeps_factory_settings_for_lab_services():
+    settings = SimpleNamespace(
+        eval_judge_model="ollama:llama3.2",
+        eval_daily_cloud_budget_usd="2.50",
+    )
+    runtime = Runtime(_MemoryCoordinator(), object(), settings=settings)
+
+    assert runtime.settings is settings
+
+
 @pytest.mark.asyncio
 async def test_private_api_message_cannot_rebind_authenticated_user():
     class Coordinator(_MemoryCoordinator):
@@ -563,3 +573,27 @@ async def test_whatsapp_query_uses_sender_trip_and_provider_data() -> None:
     await runtime.process_message(weather, thread_id="query-weather-thread")
 
     assert "Weather for ATL" in coordinator.replies[1]
+
+
+@pytest.mark.asyncio
+async def test_turn_trace_records_actual_handler_separately_from_selected_route():
+    events = []
+
+    class Coordinator(_MemoryCoordinator):
+        async def intake_reply(self, envelope):
+            return "Ignored the old flight."
+
+        async def record_telemetry(self, envelope, event, **details):
+            events.append((event, details))
+
+    runtime = Runtime(Coordinator(), _CountingGraph())
+    envelope = _envelope(uuid4()).model_copy(
+        update={
+            "provider": "private-api",
+            "text": "ignore this flight",
+        }
+    )
+    assert await runtime._answer_trip_query(envelope) == "Ignored the old flight."
+    assert events[0][0] == "turn_decision"
+    assert events[0][1]["route"] == "stop"
+    assert events[-1] == ("turn_dispatch", {"handler": "intake_reply", "run_id": None})

@@ -74,16 +74,22 @@ class Settings(BaseSettings):
         ),
     )
     eval_judge_model: str = Field(
-        default="ollama:llama3.2",
+        default="openai:gpt-5.6-luna",
         validation_alias=AliasChoices("VAYCA_EVAL_JUDGE_MODEL", "EVAL_JUDGE_MODEL"),
     )
     eval_comparator_model: str = Field(
-        default="openai:gpt-4o-mini",
+        default="openai:gpt-5.6-luna",
         validation_alias=AliasChoices("VAYCA_EVAL_COMPARATOR_MODEL", "EVAL_COMPARATOR_MODEL"),
     )
     eval_cloud_enabled: bool = Field(
         default=False,
         validation_alias=AliasChoices("VAYCA_EVAL_CLOUD_ENABLED", "EVAL_CLOUD_ENABLED"),
+    )
+    eval_calibration_dataset_version: str = Field(
+        default="operator-reviewed-v1",
+        min_length=1,
+        max_length=120,
+        validation_alias="VAYCA_EVAL_CALIBRATION_DATASET_VERSION",
     )
     eval_daily_cloud_budget_usd: Decimal = Field(
         default=Decimal("1.00"),
