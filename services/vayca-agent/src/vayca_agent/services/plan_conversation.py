@@ -11,12 +11,21 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, Field
 
+from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.recommendation import is_broad_sightseeing_request
 from vayca_agent.recommendation.intent import is_trip_planning_request
 
+from .itinerary_replanning import (
+    ReplanAccept,
+    ReplanInput,
+    apply_replan,
+    create_replan_proposal,
+    is_replan_request,
+    replan_text,
+)
 from .outbox import queue_reply
 from .planning_extraction import extract_planning_answers
-from .plans import PlanInput, agenda, issue_grant, owned_trip, save_plan
+from .plans import PlanInput, PlanUndo, agenda, issue_grant, owned_trip, save_plan, undo_plans
 from .sightseeing import (
     meal_slots_from_text,
     parse_answer,
@@ -461,6 +470,8 @@ def plan_intent(text):
     # Keep live flight/weather questions on their existing read-only routes.
     if re.search(r"\b(?:weather|forecast|flight status|flight delayed)\b", text):
         return None
+    if is_replan_request(text):
+        return "replan"
     if is_trip_planning_request(text):
         return "recommend"
     if is_trip_creation_request(text):
@@ -693,6 +704,164 @@ def agenda_text(view):
         lines.append("No plans yet. Tell me where you're going or what you'd like to do.")
     lines.extend(view["warnings"])
     return "\n".join(lines)[:3300]
+
+
+def _replan_message_id(envelope, purpose):
+    return uuid5(
+        NAMESPACE_URL,
+        f"vayca:{envelope.tenant_id}:{envelope.user_id}:replan:{purpose}:"
+        f"{envelope.external_message_id or envelope.envelope_id}",
+    )
+
+
+def _replan_selection(text, clicked, metadata):
+    proposal = metadata.get("replan_proposal")
+    value = clicked
+    if not value and isinstance(proposal, Mapping) and proposal.get("status") == "proposed":
+        match = re.fullmatch(
+            r"\s*(?:option|choice)?\s*(\d+|one|two|three|first|second|third)\s*[.!]?\s*",
+            text,
+            re.I,
+        )
+        if match:
+            index = {
+                "one": 1,
+                "first": 1,
+                "two": 2,
+                "second": 2,
+                "three": 3,
+                "third": 3,
+            }.get(match.group(1).casefold())
+            try:
+                index = index or int(match.group(1))
+            except ValueError:
+                index = None
+            options = proposal.get("options") or []
+            if index and 1 <= index <= len(options):
+                value = f"vayca:replan:{proposal['proposal_id']}:{options[index - 1]['id']}"
+    match = re.fullmatch(r"vayca:replan:([0-9a-fA-F-]{36}):([A-Za-z0-9_-]+)", value or "")
+    return (proposal, match.group(1), match.group(2)) if match else None
+
+
+def _replan_option(proposal, option_id):
+    return next(
+        (option for option in proposal.get("options", []) if option.get("id") == option_id),
+        None,
+    )
+
+
+async def _replan_proposal_reply(coordinator, envelope, trip_id, text):
+    async with coordinator._unit_of_work() as uow:
+        conversation = await uow.repository.find_conversation_by_thread(
+            envelope.tenant_id,
+            owner_user_id=envelope.user_id,
+            provider=envelope.provider,
+            channel=envelope.channel,
+            external_thread_id=envelope.external_thread_id,
+        )
+        if conversation is None or conversation.owner_user_id != envelope.user_id:
+            return None
+        await uow.repository.session.refresh(conversation, with_for_update=True)
+        view = await agenda(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
+        proposal = await create_replan_proposal(
+            uow.repository,
+            conversation,
+            tenant_id=envelope.tenant_id,
+            user_id=envelope.user_id,
+            trip_id=trip_id,
+            view=view,
+            data=ReplanInput(text=text, request_id=_replan_message_id(envelope, "proposal")),
+        )
+        choices = [
+            {
+                "id": f"vayca:replan:{proposal['proposal_id']}:{option['id']}",
+                "title": str(option.get("title") or f"Option {index}")[:20],
+            }
+            for index, option in enumerate(proposal.get("options") or [], 1)
+        ]
+        return await queue_reply(
+            coordinator,
+            uow.repository,
+            envelope,
+            replan_text(proposal),
+            choices=choices or None,
+        )
+
+
+async def _replan_accept_reply(coordinator, repo, envelope, conversation, proposal, option_id):
+    option = _replan_option(proposal, option_id)
+    if option is None:
+        return await queue_reply(
+            coordinator, repo, envelope, "That replan option expired. Ask for fresh alternatives."
+        )
+    try:
+        expected_revision = datetime.fromisoformat(proposal["input_revision"])
+        result = await apply_replan(
+            repo,
+            envelope.tenant_id,
+            envelope.user_id,
+            UUID(proposal["trip_id"]),
+            conversation,
+            ReplanAccept(
+                proposal_id=UUID(proposal["proposal_id"]),
+                option_id=option_id,
+                expected_revision=expected_revision,
+                request_id=_replan_message_id(
+                    envelope, f"accept:{proposal['proposal_id']}:{option_id}"
+                ),
+            ),
+        )
+    except (KeyError, TypeError, ValueError, TenantScopeError) as exc:
+        return await queue_reply(coordinator, repo, envelope, str(exc))
+    lines = [
+        f"Updated {result['replan']['day']}. "
+        f"{option.get('summary', 'Your selected option is saved.')}",
+        "No reservations were made or changed.",
+    ]
+    if coordinator.itinerary_base_url:
+        editor = await editor_reply(coordinator, repo, envelope, result)
+        link = next((line for line in editor.splitlines() if line.startswith("https://")), None)
+        if link:
+            lines.append("View the updated itinerary:\n" + link)
+    else:
+        lines.append(agenda_text(result))
+    snapshot_id = result.get("change", {}).get("snapshot_id")
+    choices = [{"id": f"vayca:undo:{snapshot_id}", "title": "Undo change"}] if snapshot_id else None
+    return await queue_reply(coordinator, repo, envelope, "\n".join(lines), choices=choices)
+
+
+async def _replan_undo_reply(coordinator, repo, envelope, conversation, clicked, metadata):
+    match = re.fullmatch(r"vayca:undo:([0-9a-fA-F-]{36})", clicked or "")
+    last = metadata.get("last_replan_change")
+    if not match or not isinstance(last, Mapping) or match.group(1) != last.get("snapshot_id"):
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            "That undo option expired. Open your itinerary to review it.",
+        )
+    try:
+        await undo_plans(
+            repo,
+            envelope.tenant_id,
+            envelope.user_id,
+            UUID(last["trip_id"]),
+            PlanUndo(
+                snapshot_id=UUID(last["snapshot_id"]),
+                expected_revision=datetime.fromisoformat(last["revision"]),
+                request_id=_replan_message_id(envelope, f"undo:{last['snapshot_id']}"),
+            ),
+        )
+    except (KeyError, TypeError, ValueError, TenantScopeError) as exc:
+        return await queue_reply(coordinator, repo, envelope, str(exc))
+    conversation.metadata_json = {**conversation.metadata_json, "last_replan_change": None}
+    return await queue_reply(
+        coordinator,
+        repo,
+        envelope,
+        "Undid the last replan. Your previous VAYCA-managed itinerary is restored; "
+        "reservations were not changed.",
+    )
 
 
 def _share_request(text):
@@ -1200,6 +1369,32 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     selected = selected.get("id") or selected.get("value")
                 if isinstance(selected, str) and selected.startswith("vayca:recommendation:"):
                     clicked = selected
+        replan_selection = _replan_selection(envelope.text, clicked, metadata)
+        if replan_selection:
+            proposal, proposal_id, option_id = replan_selection
+            if (
+                not isinstance(proposal, Mapping)
+                or proposal.get("proposal_id") != proposal_id
+                or proposal.get("status") != "proposed"
+            ):
+                return await queue_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    "That replan option expired. Ask for fresh alternatives.",
+                )
+            return await _replan_accept_reply(
+                coordinator,
+                repo,
+                envelope,
+                conversation,
+                proposal,
+                option_id,
+            )
+        if clicked.startswith("vayca:undo:"):
+            return await _replan_undo_reply(
+                coordinator, repo, envelope, conversation, clicked, metadata
+            )
         if clicked.startswith("vayca:recommendation:"):
             parts = clicked.split(":")
             recent = metadata.get("recommendation_options")
@@ -1427,9 +1622,14 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
         # Preserve the original request; the prefix keeps the existing questionnaire/draft path.
         text = f"Plan my trip. {text}"
         resolved_intent = "recommend"
-    elif resolved_intent in {"recommend", "view", "edit"}:
+    elif resolved_intent in {"recommend", "view", "edit", "replan"}:
         # Persist a routable query when the existing flow needs a later preference/trip answer.
-        prefix = {"recommend": "Recommend", "view": "Show my itinerary", "edit": "Change plan"}
+        prefix = {
+            "recommend": "Recommend",
+            "view": "Show my itinerary",
+            "edit": "Change plan",
+            "replan": "Replan",
+        }
         text = f"{prefix[resolved_intent]}: {text}"
     pending_creation = metadata.get("pending_trip_creation")
     creation = parse_trip_request(
@@ -1452,7 +1652,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
     # A stale creation prompt must not hijack an explicit request to plan an existing trip.
     explicit_trip_query = (
         is_trip_planning_request(text)
-        or plan_intent(text) in {"view", "recommend", "edit"}
+        or plan_intent(text) in {"view", "recommend", "edit", "replan"}
         or _query_intent(text) in {"trip", "travelers", "schedule", "status", "weather"}
         or (bool(trip_query_clues(text)) and plan_request(text))
     ) and not pending_date_reply
@@ -1567,6 +1767,8 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             metadata = {**metadata, "trip_interests": interests, "recommendation_question": None}
     lowered = text.casefold()
     intent = resolved_intent or plan_intent(text)
+    if intent == "replan":
+        return await _replan_proposal_reply(coordinator, envelope, trip_id, text)
     if intent == "recommend":
         from vayca_agent.recommendation import RecommendationMode
 

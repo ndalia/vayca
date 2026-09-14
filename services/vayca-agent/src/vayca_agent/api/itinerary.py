@@ -24,6 +24,12 @@ from vayca_agent.services.itinerary_drafts import (
 from vayca_agent.services.itinerary_drafts import (
     approve_day as approve_draft_day,
 )
+from vayca_agent.services.itinerary_replanning import (
+    ReplanAccept,
+    ReplanInput,
+    apply_replan,
+    create_replan_proposal,
+)
 from vayca_agent.services.plans import (
     PlanConflict,
     PlanCreate,
@@ -197,6 +203,15 @@ async def get_agenda(auth=Depends(access)):
             )
         else:
             result["recommendations"] = recent
+        proposal = metadata.get("replan_proposal") if isinstance(metadata, Mapping) else None
+        result["replan_proposal"] = (
+            proposal
+            if isinstance(proposal, Mapping) and proposal.get("status") == "proposed"
+            else None
+        )
+        result["last_replan_change"] = (
+            metadata.get("last_replan_change") if isinstance(metadata, Mapping) else None
+        )
         result["last_synced_at"] = datetime.now(UTC).isoformat()
         result["sync_age_seconds"] = 0
     return JSONResponse(result, headers=HEADERS)
@@ -205,6 +220,73 @@ async def get_agenda(auth=Depends(access)):
 @router.post("/api/items")
 async def add_item(data: PlanCreate, auth=Depends(access)):
     return await write_plan(data, auth)
+
+
+@router.post("/api/replan")
+async def replan(data: ReplanInput, auth=Depends(access)):
+    coordinator, scope, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+            scope = decision["scope"]
+            validate_operation_binding(
+                data,
+                trip_id=scope[2],
+                user_id=scope[1],
+                access_id=decision["access_id"],
+                access_mode=decision["mode"],
+            )
+            conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
+            if conversation is None:
+                raise ValueError("Open the itinerary from WhatsApp before requesting a replan.")
+            result = await create_replan_proposal(
+                uow.repository,
+                conversation,
+                tenant_id=scope[0],
+                user_id=scope[1],
+                trip_id=scope[2],
+                view=await agenda(uow.repository, *scope),
+                data=data,
+            )
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc
+    except PlanConflict as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
+
+
+@router.post("/api/replan/accept")
+async def accept_replan(data: ReplanAccept, auth=Depends(access)):
+    coordinator, scope, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+            scope = decision["scope"]
+            validate_operation_binding(
+                data,
+                trip_id=scope[2],
+                user_id=scope[1],
+                access_id=decision["access_id"],
+                access_mode=decision["mode"],
+            )
+            conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
+            if conversation is None:
+                raise ValueError("This replan proposal is no longer available.")
+            result = await apply_replan(
+                uow.repository,
+                *scope,
+                conversation,
+                data,
+            )
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc
+    except PlanConflict as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
 
 
 @router.post("/api/reorder")
@@ -247,6 +329,14 @@ async def undo(data: PlanUndo, auth=Depends(access)):
                 access_mode=decision["mode"],
             )
             result = await undo_plans(uow.repository, *scope, data)
+            conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
+            if conversation is not None:
+                last = (conversation.metadata_json or {}).get("last_replan_change")
+                if isinstance(last, Mapping) and last.get("snapshot_id") == str(data.snapshot_id):
+                    conversation.metadata_json = {
+                        **conversation.metadata_json,
+                        "last_replan_change": None,
+                    }
         return JSONResponse(result, headers=HEADERS)
     except TenantScopeError as exc:
         raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc

@@ -502,6 +502,7 @@ dialog {
   padding: 28px;
   width: min(560px, calc(100vw - 24px));
   max-height: 92dvh;
+  overflow: auto;
   border-radius: 6px;
 }
 dialog::backdrop {
@@ -681,6 +682,57 @@ a {
   color: var(--navy);
   font-size: 13px;
   margin: 12px 0;
+}
+
+.change-plan {
+  display: grid;
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+}
+.change-plan h2 {
+  font:
+    400 28px Georgia,
+    'Times New Roman',
+    serif;
+}
+.change-plan .dialog-actions {
+  justify-content: flex-start;
+  padding-top: 0;
+}
+.change-plan .dialog-actions > a {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 10px 0;
+}
+#replan-message {
+  color: var(--muted);
+  white-space: pre-wrap;
+  margin: 0;
+}
+#replan-options {
+  display: grid;
+  gap: 12px;
+}
+.replan-option {
+  padding: 16px;
+  border-top: 1px solid var(--sand);
+}
+.replan-option h3 {
+  margin-top: 4px;
+}
+.replan-option p {
+  margin: 7px 0;
+  color: var(--muted);
+  font-size: 13px;
+}
+.replan-option button {
+  margin-top: 8px;
+}
+#replan-undo {
+  border-top: 1px dashed var(--sand);
+  padding-top: 12px;
 }
 
 /* Sand and olive review direction, approved by the user. */

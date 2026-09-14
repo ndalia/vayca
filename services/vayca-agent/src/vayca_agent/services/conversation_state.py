@@ -7,6 +7,7 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from .itinerary_replanning import is_replan_request
 from .trip_creation import is_trip_creation_request
 
 
@@ -92,7 +93,7 @@ def decide_turn(text: str, metadata: Mapping[str, Any] | None = None) -> TurnDec
             selected_trip_id=clicked.removeprefix("vayca:trip:"),
             reason_codes=("explicit_trip_selection",),
         )
-    if re.search(
+    if is_replan_request(text) or re.search(
         r"\b(?:plan|organize|map out)\s+(?:my|our|the|this|that)\b|"
         r"\b(?:recommend|suggest|show|view|open|edit)\b|"
         r"\b(?:move|change|reschedule|shift|cancel|remove|swap)\b",

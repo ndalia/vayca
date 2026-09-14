@@ -598,7 +598,7 @@ async def reorder_plans(repo, tenant_id, user_id, trip_id, data):
 
 
 async def undo_plans(repo, tenant_id, user_id, trip_id, data):
-    """Restore a reorder's version-bound snapshot without touching fixed timings."""
+    """Restore a version-bound reorder or replan snapshot without touching fixed timings."""
 
     decision = await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit")
     validate_operation_binding(
@@ -647,11 +647,12 @@ async def undo_plans(repo, tenant_id, user_id, trip_id, data):
             AuditLog.id == data.snapshot_id,
             AuditLog.entity_type == "trip",
             AuditLog.entity_id == trip_id,
-            AuditLog.event_type == "agent.plan_reordered",
+            AuditLog.event_type.in_(("agent.plan_reordered", "agent.plan_replanned")),
         )
     )
     if source is None:
         raise TenantScopeError("itinerary snapshot is not in trip scope")
+    source_event = source.event_type
     source_details = source.details or {}
     snapshot = source_details.get("snapshot")
     if not isinstance(snapshot, dict) or snapshot.get("version") != 1:
@@ -694,10 +695,23 @@ async def undo_plans(repo, tenant_id, user_id, trip_id, data):
     snapshot_ids = [item.get("id") for item in snapshot_items if isinstance(item, dict)]
     if len(snapshot_ids) != len(snapshot_items) or set(snapshot_ids) - set(current_by_id):
         raise PlanConflict("The saved itinerary changed; this snapshot is stale.")
+    created_ids = {str(item_id) for item_id in source_details.get("created_item_ids", [])}
+    if source_event == "agent.plan_replanned" and any(
+        item_id not in current_by_id or _is_fixed(current_by_id[item_id]) for item_id in created_ids
+    ):
+        raise PlanConflict("A replanned item changed; this snapshot is stale.")
     for item in snapshot_items:
         row = current_by_id[item["id"]]
         if item.get("fixed") is not _is_fixed(row):
-            raise PlanConflict("A fixed itinerary item changed; this snapshot is stale.")
+            allowed_replan_cancel = (
+                source_event == "agent.plan_replanned"
+                and item.get("fixed") is False
+                and (row.metadata_json or {}).get("plan_status") == "cancelled"
+                and (row.metadata_json or {}).get("plan_replaced_by_replan")
+                == str(data.snapshot_id)
+            )
+            if not allowed_replan_cancel:
+                raise PlanConflict("A fixed itinerary item changed; this snapshot is stale.")
         if item.get("fixed"):
             current_fixed = {
                 "starts_at": row.starts_at.isoformat() if row.starts_at else None,
@@ -711,7 +725,17 @@ async def undo_plans(repo, tenant_id, user_id, trip_id, data):
     snapshot_by_id = {item["id"]: item for item in snapshot_items}
     for row in rows:
         item = snapshot_by_id.get(str(row.id))
-        if item is None or item.get("fixed"):
+        if item is None:
+            if source_event == "agent.plan_replanned" and str(row.id) in created_ids:
+                row.metadata_json = {
+                    **(row.metadata_json or {}),
+                    "plan_status": "cancelled",
+                    "plan_undo_of": str(data.snapshot_id),
+                }
+                row.updated_at = now
+                restored_ids.append(str(row.id))
+            continue
+        if item.get("fixed"):
             continue
         row.starts_at = datetime.fromisoformat(item["starts_at"]) if item.get("starts_at") else None
         row.ends_at = datetime.fromisoformat(item["ends_at"]) if item.get("ends_at") else None
@@ -734,7 +758,7 @@ async def undo_plans(repo, tenant_id, user_id, trip_id, data):
             "restored_item_ids": restored_ids,
             "provenance": {
                 "schema": "itinerary-undo-provenance.v1",
-                "source": "agent.plan_reordered",
+                "source": source_event,
                 "snapshot_id": str(data.snapshot_id),
             },
         },

@@ -28,6 +28,7 @@
             <option value="all">All days</option>
           </select>
           <nav id="day-tabs" class="day-tabs" aria-label="Itinerary days"></nav>
+          <button id="change-plan-toggle" class="primary" type="button">Change this plan</button>
           <details class="trip-tools">
             <summary aria-label="Trip tools">•••</summary>
             <div>
@@ -59,6 +60,46 @@
         </footer>
       </section>
     </main>
+    <dialog id="change-plan-dialog" aria-labelledby="change-plan-title">
+      <section id="change-plan-panel" class="change-plan">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">LIVE REPLAN</p>
+            <h2 id="change-plan-title">Tell Vayca what changed</h2>
+            <p class="hint">
+              Ask here for sourced alternatives around bookings, or text VAYCA in WhatsApp. Nothing
+              changes until you choose an option.
+            </p>
+          </div>
+          <button type="button" id="replan-cancel" class="quiet" aria-label="Close change planner">
+            ✕
+          </button>
+        </div>
+        <form id="replan-form">
+          <label
+            >Change request<input
+              id="replan-text"
+              name="text"
+              maxlength="500"
+              required
+              placeholder="I’m tired — make this afternoon easier, but keep dinner"
+          /></label>
+          <div class="dialog-actions">
+            <a
+              id="replan-whatsapp"
+              class="quiet"
+              href="https://wa.me/?text=I%20need%20help%20changing%20my%20itinerary."
+              target="_blank"
+              rel="noopener noreferrer"
+              >Text Vayca instead</a
+            ><button id="replan-submit" class="primary">Find alternatives</button>
+          </div>
+        </form>
+        <p id="replan-message" role="status"></p>
+        <div id="replan-options" aria-live="polite"></div>
+        <div id="replan-undo"></div>
+      </section>
+    </dialog>
     <dialog id="editor" aria-labelledby="editor-title">
       <form id="plan-form">
         <div class="dialog-heading">

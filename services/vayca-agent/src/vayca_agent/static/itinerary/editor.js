@@ -67,6 +67,7 @@ function mutationPath(path) {
     path.startsWith('/items') ||
     path === '/reorder' ||
     path === '/undo' ||
+    path === '/replan/accept' ||
     path.startsWith('/drafts/')
   );
 }
@@ -202,8 +203,10 @@ let view,
   savingReorder = false,
   pendingReorder = false,
   recalculationDay = null,
-  pointerDrag = null;
+  pointerDrag = null,
+  replanBusy = false;
 const form = $('plan-form');
+const replanForm = $('replan-form');
 const element = (tag, text, cls) => {
   const node = document.createElement(tag);
   if (text != null) node.textContent = text;
@@ -418,6 +421,7 @@ function renderCachedView(cached) {
   renderDayTabs();
   $('warnings').replaceChildren(...(view.warnings || []).map((warning) => element('p', warning)));
   renderRecommendations(null);
+  renderReplan();
   syncText('Offline · last synced ' + new Date(cached.savedAt).toLocaleString());
 }
 async function load() {
@@ -478,6 +482,7 @@ async function load() {
     renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
     renderRecommendations(view.recommendations);
+    renderReplan();
     await flushMutations();
   } catch (error) {
     const cached = await readSnapshot();
@@ -488,6 +493,105 @@ async function load() {
     }
   } finally {
     loading = false;
+  }
+}
+function renderReplan() {
+  const toggle = $('change-plan-toggle');
+  const editable = Boolean(view && view.trip.access_mode !== 'view');
+  const proposal = view?.replan_proposal;
+  toggle.hidden = !editable;
+  toggle.textContent = proposal ? 'Review change' : 'Change this plan';
+  if (!editable && $('change-plan-dialog').open) $('change-plan-dialog').close();
+  $('replan-options').replaceChildren();
+  $('replan-message').textContent = proposal?.reason || '';
+  if (proposal?.options?.length) {
+    $('replan-message').textContent =
+      'Choose one option. Your current itinerary is unchanged for now.';
+    proposal.options.forEach((option, index) => {
+      const card = element('article', null, 'replan-option');
+      card.append(element('span', 'OPTION ' + (index + 1), 'draft-time'));
+      card.append(element('h3', option.title || 'Alternative'));
+      card.append(element('p', option.summary || '', 'place-description'));
+      const changes = option.changes || {};
+      if (changes.removed?.length)
+        card.append(element('p', 'Replaces: ' + changes.removed.join(', ')));
+      if (changes.added?.length) card.append(element('p', 'Adds: ' + changes.added.join(', ')));
+      if (changes.preserved?.length)
+        card.append(element('p', 'Keeps: ' + changes.preserved.join(', ')));
+      (option.uncertainties || []).forEach((warning) =>
+        card.append(element('p', warning, 'optional')),
+      );
+      const sources = element('p', null, 'hint');
+      (option.source_urls || []).forEach((url, sourceIndex) => {
+        const link = element('a', sourceIndex ? ' · source' : 'Source');
+        link.href = url;
+        link.target = '_blank';
+        link.rel = 'noopener noreferrer';
+        sources.append(link);
+      });
+      if (option.source_urls?.length) card.append(sources);
+      const choose = element('button', 'Use this option', 'primary');
+      choose.type = 'button';
+      choose.addEventListener('click', async () => {
+        if (replanBusy) return;
+        replanBusy = true;
+        $('replan-options')
+          .querySelectorAll('button')
+          .forEach((button) => (button.disabled = true));
+        $('replan-message').textContent = 'Saving the selected change…';
+        try {
+          const result = await api('/replan/accept', {
+            method: 'POST',
+            body: JSON.stringify({
+              proposal_id: proposal.proposal_id,
+              option_id: option.id,
+              expected_revision: proposal.input_revision,
+              request_id: crypto.randomUUID(),
+            }),
+          });
+          await load();
+          $('message').textContent =
+            'Updated ' + (result.replan?.day || 'your plan') + '. Reservations were not changed.';
+          $('change-plan-dialog').close();
+        } catch (error) {
+          $('replan-message').textContent = error.queued
+            ? 'This change is queued and will apply when you reconnect.'
+            : error.message;
+        } finally {
+          replanBusy = false;
+          renderReplan();
+        }
+      });
+      card.append(choose);
+      $('replan-options').append(card);
+    });
+  }
+  const undo = $('replan-undo');
+  undo.replaceChildren();
+  const change = view?.last_replan_change;
+  if (editable && change?.snapshot_id && change?.revision) {
+    const button = element('button', 'Undo last replan', 'quiet');
+    button.type = 'button';
+    button.addEventListener('click', async () => {
+      button.disabled = true;
+      try {
+        await api('/undo', {
+          method: 'POST',
+          body: JSON.stringify({
+            snapshot_id: change.snapshot_id,
+            expected_revision: view.trip.revision,
+            request_id: crypto.randomUUID(),
+          }),
+        });
+        await load();
+        $('change-plan-dialog').close();
+        $('message').textContent = 'Undid the last replan. Reservations were not changed.';
+      } catch (error) {
+        $('replan-message').textContent = error.message;
+        button.disabled = false;
+      }
+    });
+    undo.append(button);
   }
 }
 function canReorder(item) {
@@ -895,9 +999,59 @@ $('day').addEventListener('change', () => {
   reorderMode = false;
   renderDayTabs();
   renderRecommendations(view.recommendations);
+  renderReplan();
 });
 $('add').addEventListener('click', () => openEditor());
 $('refresh').addEventListener('click', load);
+$('change-plan-toggle').addEventListener('click', () => {
+  const dialog = $('change-plan-dialog');
+  if (dialog.open) {
+    dialog.close();
+  } else {
+    renderReplan();
+    dialog.showModal();
+    $('replan-text').focus();
+  }
+});
+$('replan-cancel').addEventListener('click', () => {
+  $('change-plan-dialog').close();
+});
+const replanWhatsApp = $('replan-whatsapp');
+function syncReplanWhatsAppLink() {
+  const text = replanForm?.elements?.text?.value?.trim() || 'I need help changing my itinerary.';
+  if (replanWhatsApp) replanWhatsApp.href = 'https://wa.me/?text=' + encodeURIComponent(text);
+}
+replanForm?.elements?.text?.addEventListener('input', syncReplanWhatsAppLink);
+syncReplanWhatsAppLink();
+$('change-plan-dialog').addEventListener('click', (event) => {
+  if (event.target === $('change-plan-dialog')) $('change-plan-dialog').close();
+});
+replanForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (replanBusy) return;
+  replanBusy = true;
+  $('replan-submit').disabled = true;
+  $('replan-message').textContent = 'Finding sourced alternatives…';
+  const day = $('day').value;
+  try {
+    const proposal = await api('/replan', {
+      method: 'POST',
+      body: JSON.stringify({
+        text: replanForm.elements.text.value,
+        day: day !== 'all' && day !== 'unscheduled' ? day : null,
+        request_id: crypto.randomUUID(),
+      }),
+    });
+    view.replan_proposal = proposal;
+    renderReplan();
+    if (proposal.options?.length) $('replan-options').querySelector('button')?.focus();
+  } catch (error) {
+    $('replan-message').textContent = error.message;
+  } finally {
+    replanBusy = false;
+    $('replan-submit').disabled = false;
+  }
+});
 $('reorder').addEventListener('click', () => {
   if (savingReorder) return;
   reorderMode = !reorderMode;

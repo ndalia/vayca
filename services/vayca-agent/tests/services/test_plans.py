@@ -40,6 +40,11 @@ def test_conversational_plan_routes_and_private_button():
     ):
         assert plan_intent(query) == "recommend", query
     for query in (
+        "I'm tired. Make this afternoon easier, but keep dinner.",
+        "Make this cheaper but keep the hotel.",
+    ):
+        assert plan_intent(query) == "replan", query
+    for query in (
         "Move it back an hour",
         "Cancel lunch",
         "Add the second option",

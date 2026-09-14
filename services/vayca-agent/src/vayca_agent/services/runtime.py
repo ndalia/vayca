@@ -492,7 +492,7 @@ class Runtime:
                     if lab_mock or learning_attempted
                     else await classify(self.coordinator, envelope)
                 )
-                if intent in {"full_plan", "recommend", "view", "edit", "create"}:
+                if intent in {"full_plan", "recommend", "view", "edit", "replan", "create"}:
                     reply = await plan_reply(self.coordinator, envelope, resolved_intent=intent)
                     return await dispatched(
                         reply if reply is not None else await clarify(self.coordinator, envelope),

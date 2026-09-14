@@ -12,14 +12,21 @@ from tests.integration.test_inbox import runtime_for
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
 from vayca_agent.api.itinerary import get_agenda
-from vayca_agent.db.models import Conversation, OutboundDelivery, TripItem
+from vayca_agent.db.models import AuditLog, Conversation, OutboundDelivery, TripItem
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.recommendation import Place, StaticPlaceProvider
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.inbox import process, receive
 from vayca_agent.services.modeling import ModelRouter, ModelTier
 from vayca_agent.services.plan_conversation import plan_reply
-from vayca_agent.services.plans import PlanInput, issue_grant, save_plan
+from vayca_agent.services.plans import (
+    PlanInput,
+    PlanUndo,
+    agenda,
+    issue_grant,
+    save_plan,
+    undo_plans,
+)
 
 
 @pytest.mark.asyncio
@@ -550,3 +557,191 @@ async def test_new_trip_date_reply_uses_pending_destination(engine):  # noqa: F8
     second = await send("oct 10 - 15")
     assert "Created your Amsterdam trip" in second["text"]
     assert "Oct 10–15, 2026" in second["text"]
+
+
+@pytest.mark.asyncio
+async def test_replan_proposal_accept_refresh_followup_and_undo(engine):  # noqa: F811
+    import json
+
+    from vayca_agent.recommendation.models import SightseeingPreferences
+    from vayca_agent.services.itinerary_replanning import (
+        ReplanAccept,
+        ReplanInput,
+        apply_replan,
+        create_replan_proposal,
+    )
+    from vayca_agent.services.sightseeing import build_day_draft
+
+    factory, tenant, _, owner, _ = await setup(engine)
+    coordinator = ApplicationCoordinator(factory)
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    message, _ = await coordinator.persist_message(source, thread_id=source.external_thread_id)
+    day = date(2030, 1, 2)
+    frozen_now = datetime(2030, 1, 1, 12, tzinfo=UTC)
+    options = [
+        {
+            "title": f"Museum {index}",
+            "kind": "activity",
+            "location": "Paris, France",
+            "source_url": f"https://example.com/museum/{index}",
+            "source_title": "Synthetic city guide",
+            "latitude": 48.85 + index * 0.0001,
+            "longitude": 2.3,
+            "categories": ["museum"],
+            "verification_level": "checked",
+        }
+        for index in range(6)
+    ]
+    async with UnitOfWork(factory) as uow:
+        trip = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Paris",
+            destination="Paris",
+            starts_on=day,
+            ends_on=day,
+            timezone="Europe/Paris",
+        )
+        await save_plan(
+            uow.repo,
+            tenant,
+            owner,
+            trip.id,
+            PlanInput(
+                title="Long walking activity",
+                kind="activity",
+                status="planned",
+                location="Paris, France",
+                starts_local="2030-01-02T13:00",
+                duration_minutes=120,
+                timezone="Europe/Paris",
+            ),
+        )
+        await save_plan(
+            uow.repo,
+            tenant,
+            owner,
+            trip.id,
+            PlanInput(
+                title="Dinner",
+                kind="dining",
+                status="booked",
+                location="Paris, France",
+                starts_local="2030-01-02T19:30",
+                duration_minutes=60,
+                timezone="Europe/Paris",
+            ),
+        )
+        view = await agenda(uow.repo, tenant, owner, trip.id)
+        draft = {
+            "draft_id": str(uuid4()),
+            "version": 1,
+            "options": options,
+            "itinerary": build_day_draft(
+                options,
+                {
+                    "trip": {
+                        "starts_on": day.isoformat(),
+                        "ends_on": day.isoformat(),
+                        "timezone": "Europe/Paris",
+                        "destination": "Paris",
+                    },
+                    "items": view["items"],
+                },
+                SightseeingPreferences(famous_share=0, stops_per_day=2),
+            ),
+        }
+        row = await uow.session.get(Conversation, message.conversation_id)
+        row.metadata_json = {
+            "active_trip_id": str(trip.id),
+            "itinerary_drafts": {str(trip.id): draft},
+        }
+        token = await issue_grant(uow.repo, source, trip.id)
+        proposal = await create_replan_proposal(
+            uow.repo,
+            row,
+            tenant_id=tenant,
+            user_id=owner,
+            trip_id=trip.id,
+            view=view,
+            data=ReplanInput(
+                text="I'm tired. Make this afternoon easier, but keep dinner.",
+                day=day,
+                request_id=uuid4(),
+            ),
+            now=frozen_now,
+        )
+        before = await uow.repo.list_trip_items(tenant, trip.id)
+        assert len(before) == 2
+        assert proposal["options"]
+        assert proposal["affected_item_ids"]
+        assert proposal["preserved_item_ids"]
+
+    option = proposal["options"][0]
+    accept = ReplanAccept(
+        proposal_id=UUID(proposal["proposal_id"]),
+        option_id=option["id"],
+        expected_revision=datetime.fromisoformat(proposal["input_revision"]),
+        request_id=uuid4(),
+    )
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        result = await apply_replan(uow.repo, tenant, owner, trip.id, row, accept)
+        statuses = {item["title"]: item["status"] for item in result["items"]}
+        assert statuses["Long walking activity"] == "cancelled"
+        assert statuses["Dinner"] == "booked"
+        assert any(
+            item["status"] == "planned" and item["title"].startswith("Museum")
+            for item in result["items"]
+        )
+        assert result["change"]["after_revision"] == result["trip"]["revision"]
+
+    refreshed = json.loads((await get_agenda((coordinator, (tenant, owner, trip.id), token))).body)
+    assert any(
+        item["title"].startswith("Museum") and item["status"] == "planned"
+        for item in refreshed["items"]
+    )
+    assert any(
+        item["title"] == "Dinner" and item["status"] == "booked" for item in refreshed["items"]
+    )
+    followup = await plan_reply(
+        coordinator,
+        source.model_copy(
+            update={
+                "envelope_id": uuid4(),
+                "external_message_id": "replan-followup",
+                "text": "What's my plan?",
+            }
+        ),
+    )
+    assert "Museum" in followup and "Dinner" in followup
+
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        repeated = await apply_replan(uow.repo, tenant, owner, trip.id, row, accept)
+        assert repeated["change"]["already_applied"] is True
+        undo = await undo_plans(
+            uow.repo,
+            tenant,
+            owner,
+            trip.id,
+            PlanUndo(
+                snapshot_id=UUID(result["change"]["snapshot_id"]),
+                expected_revision=datetime.fromisoformat(result["trip"]["revision"]),
+                request_id=uuid4(),
+            ),
+        )
+        restored = {item["title"]: item["status"] for item in undo["items"]}
+        assert restored["Long walking activity"] == "planned"
+        assert restored["Dinner"] == "booked"
+        assert any(
+            title.startswith("Museum") and status == "cancelled"
+            for title, status in restored.items()
+        )
+        assert await uow.session.scalar(
+            select(AuditLog).where(
+                AuditLog.tenant_id == tenant,
+                AuditLog.entity_id == trip.id,
+                AuditLog.event_type == "agent.plan_replanned",
+            )
+        )
