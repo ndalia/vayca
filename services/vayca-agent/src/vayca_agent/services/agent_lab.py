@@ -41,6 +41,8 @@ LAB_PROVIDER = "private-api"
 LAB_THREAD_PREFIX = "agent-lab:"
 LAB_MODES = frozenset({"mock", "live"})
 DEFAULT_DAILY_MODEL_BUDGET_USD = Decimal("1.00")
+EVALUATION_HISTORY_LIMIT = 100
+CANDIDATE_HISTORY_LIMIT = 100
 
 
 class AgentLabBudgetExceeded(ValueError):
@@ -551,33 +553,50 @@ class AgentLab:
                 "provenance": row.provenance,
             }
 
-    async def history(self, session_id: UUID) -> dict[str, Any]:
+    async def history(self, session_id: UUID, offset: int = 0) -> dict[str, Any]:
+        if offset < 0:
+            raise ValueError("history offset must be non-negative")
         _, user_id, _ = await self._session(session_id)
         async with self._uow() as uow:
-            evaluations = list(
+            evaluation_rows = list(
                 await uow.session.scalars(
                     select(AgentEvaluation)
                     .where(
                         AgentEvaluation.tenant_id == LAB_TENANT_ID,
                         AgentEvaluation.created_by_user_id == user_id,
                     )
-                    .order_by(AgentEvaluation.created_at.desc())
-                    .limit(100)
+                    .order_by(AgentEvaluation.created_at.desc(), AgentEvaluation.id.desc())
+                    .offset(offset)
+                    .limit(EVALUATION_HISTORY_LIMIT + 1)
                 )
             )
-            candidates = list(
+            evaluations = evaluation_rows[:EVALUATION_HISTORY_LIMIT]
+            candidates_rows = list(
                 await uow.session.scalars(
                     select(ImprovementCandidate)
                     .where(
                         ImprovementCandidate.tenant_id == LAB_TENANT_ID,
                         ImprovementCandidate.created_by_user_id == user_id,
                     )
-                    .order_by(ImprovementCandidate.created_at.desc())
-                    .limit(100)
+                    .order_by(
+                        ImprovementCandidate.created_at.desc(), ImprovementCandidate.id.desc()
+                    )
+                    .limit(CANDIDATE_HISTORY_LIMIT + 1)
                 )
             )
+            candidates = candidates_rows[:CANDIDATE_HISTORY_LIMIT]
             return {
                 "session_id": str(session_id),
+                "offset": offset,
+                "limit": EVALUATION_HISTORY_LIMIT,
+                "has_more": len(evaluation_rows) > EVALUATION_HISTORY_LIMIT,
+                "next_offset": (
+                    offset + EVALUATION_HISTORY_LIMIT
+                    if len(evaluation_rows) > EVALUATION_HISTORY_LIMIT
+                    else None
+                ),
+                "candidates_limit": CANDIDATE_HISTORY_LIMIT,
+                "candidates_has_more": len(candidates_rows) > CANDIDATE_HISTORY_LIMIT,
                 "evaluations": [
                     {
                         "evaluation_id": str(r.id),

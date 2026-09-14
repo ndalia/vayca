@@ -8,7 +8,17 @@
     evalResult: null,
     evalDetails: new Map(),
     suiteResult: null,
-    history: { evaluations: [], candidates: [] },
+    history: {
+      evaluations: [],
+      candidates: [],
+      hasMore: false,
+      candidatesHasMore: false,
+      nextOffset: null,
+      pageSize: null,
+    },
+    historyLoading: false,
+    historyLoadingMore: false,
+    selectedEvaluationId: null,
     calibrationExamples: null,
   };
   const $ = (id) => document.getElementById(id);
@@ -35,6 +45,10 @@
     'budget',
     'message',
     'history',
+    'history-search',
+    'history-filter',
+    'history-load-more',
+    'run-metrics',
     'overview-history-count',
     'history-status',
     'improvement-candidates',
@@ -133,9 +147,9 @@
   function formatCost(value, costStatus) {
     const normalizedStatus = String(costStatus || '').toLowerCase();
     if (normalizedStatus === 'unavailable' || normalizedStatus === 'unknown') return 'Unavailable';
-    if (value === null || value === undefined || value === '') return '—';
+    if (value === null || value === undefined || value === '') return 'Unavailable';
     const amount = Number(value);
-    if (!Number.isFinite(amount)) return `$${String(value)}`;
+    if (!Number.isFinite(amount)) return 'Unavailable';
     return `$${amount === 0 ? '0.00' : Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
   }
 
@@ -151,7 +165,7 @@
 
   function summarizeCosts(items) {
     let total = 0;
-    let unavailable = false;
+    let unavailable = !(items || []).length;
     (items || []).forEach((item) => {
       const value = costValue(item);
       const status = String(costStatus(item) || '').toLowerCase();
@@ -177,6 +191,14 @@
     return summary.unavailable ? 'Unavailable' : formatCost(summary.total, 'estimated');
   }
 
+  function recordedCost(item) {
+    const value = costValue(item);
+    const status = costStatus(item);
+    if (item?.cost_available === false || value === null || value === undefined || value === '')
+      return 'Unavailable';
+    return formatCost(value, status || 'estimated');
+  }
+
   function formatTime(value) {
     if (!value) return 'time unavailable';
     const date = new Date(value);
@@ -191,6 +213,56 @@
     return values.find((value) => value !== undefined && value !== null && value !== '');
   }
 
+  function caseTitle(item) {
+    const direct = firstDefined(item?.title, item?.case_title, item?.name);
+    if (direct) return String(direct);
+    const suite = (state.suiteResult?.suites || []).find(
+      (candidate) => candidate.suite_id === item?.suite_id,
+    );
+    const fixture = (suite?.cases || []).find((candidate) => candidate.case_id === item?.case_id);
+    if (fixture?.title) return fixture.title;
+    const id = String(item?.case_id || 'evaluation case');
+    return (
+      id
+        .replace(/[._:-]+/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim() || 'Evaluation case'
+    );
+  }
+
+  function hardCheckText(item) {
+    if (item?.hard_passed === true || item?.report?.hard_passed === true)
+      return 'Hard checks passed';
+    if (item?.hard_passed === false || item?.report?.hard_passed === false)
+      return 'Hard checks failed';
+    return 'Hard checks not recorded';
+  }
+
+  function qualityText(item) {
+    const score = firstDefined(item?.quality_score, item?.report?.quality?.mean_score);
+    return score === undefined || score === null || score === ''
+      ? 'Quality not scored'
+      : `Quality ${score}`;
+  }
+
+  function historyRecordKey(item, kind) {
+    const id = firstDefined(item?.evaluation_id, item?.candidate_id);
+    return `${kind}:${id || JSON.stringify(item)}`;
+  }
+
+  function historyMatches(item, kind) {
+    const filter = $('history-filter').value || 'all';
+    const search = $('history-search').value.trim().toLowerCase();
+    const status = String(item?.status || 'unknown').toLowerCase();
+    if (filter !== 'all' && status !== filter) return false;
+    if (!search) return true;
+    const text = [caseTitle(item), item?.case_id, item?.suite_id, item?.candidate_id, item?.note]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return text.includes(search);
+  }
+
   function safeJson(value) {
     return JSON.stringify(value, null, 2);
   }
@@ -202,6 +274,7 @@
       'failed',
       'blocked',
       'unverified',
+      'running',
       'draft',
       'accepted_case',
       'approved_candidate',
@@ -230,7 +303,16 @@
       const panel = $(`panel-${tab}`);
       if (panel) panel.hidden = tab !== selected;
     });
+    if (window.location.hash !== `#panel-${selected}`) {
+      window.history.replaceState(null, '', `#panel-${selected}`);
+    }
     if (focus) $(`tab-${selected}`).focus();
+  }
+
+  function tabFromHash() {
+    const hash = window.location.hash.slice(1);
+    const name = hash.startsWith('panel-') ? hash.slice('panel-'.length) : hash;
+    return tabs.includes(name) ? name : null;
   }
 
   function setupTabs() {
@@ -254,15 +336,26 @@
       event.preventDefault();
       selectTab('playground', true);
     });
+    window.addEventListener('hashchange', () => {
+      const tab = tabFromHash();
+      if (tab) selectTab(tab);
+    });
   }
 
   function updateActionState() {
     $('send').disabled = !state.sessionId || state.polling;
     $('reset-session').disabled = !state.sessionId || state.polling;
     $('export').disabled = !state.sessionId || state.polling;
+    $('quick-run-evaluation').disabled = state.evaluationRunning;
     $('run-evaluation').disabled = state.evaluationRunning;
     $('run-calibration').disabled = state.evaluationRunning;
     $('run-comparison').disabled = state.evaluationRunning;
+    $('refresh-history').disabled = state.historyLoading || state.historyLoadingMore;
+    $('history-load-more').disabled =
+      state.historyLoading || state.historyLoadingMore || !state.history.hasMore;
+    $('history-load-more').textContent = state.historyLoadingMore
+      ? 'Loading older runs…'
+      : 'Load older runs';
   }
 
   function failureMessages(item) {
@@ -725,49 +818,131 @@
     return row;
   }
 
-  function renderHistory(data) {
-    state.history = {
-      evaluations: Array.isArray(data.evaluations) ? data.evaluations : [],
-      candidates: Array.isArray(data.candidates) ? data.candidates : [],
-    };
+  function mergeHistoryRecords(existing, incoming, kind) {
+    const records = [];
+    const seen = new Set();
+    [...(existing || []), ...(incoming || [])].forEach((item) => {
+      const key = historyRecordKey(item, kind);
+      if (seen.has(key)) return;
+      seen.add(key);
+      records.push(item);
+    });
+    return records;
+  }
+
+  function renderRunMetrics() {
+    const evaluations = state.history.evaluations || [];
+    const counts = evaluations.reduce((result, item) => {
+      const status = String(item?.status || 'unknown').toLowerCase();
+      result[status] = (result[status] || 0) + 1;
+      return result;
+    }, {});
+    const metrics = [
+      ['Saved results', evaluations.length, 'total'],
+      ['Passed', counts.passed || 0, 'passed'],
+      ['Failed', counts.failed || 0, 'failed'],
+      ['Blocked', counts.blocked || 0, 'blocked'],
+      ['Unverified', counts.unverified || 0, 'unverified'],
+      ['Running', counts.running || 0, 'running'],
+    ];
+    if (counts.unknown) metrics.push(['Other', counts.unknown, 'unknown']);
+    const target = $('run-metrics');
+    target.replaceChildren();
+    metrics.forEach(([label, count, status]) => {
+      const metric = document.createElement('div');
+      metric.className = 'run-metric';
+      metric.dataset.status = status;
+      const value = document.createElement('strong');
+      value.textContent = String(count);
+      const name = document.createElement('span');
+      name.textContent = label;
+      metric.append(value, name);
+      target.append(metric);
+    });
+  }
+
+  function renderEvaluationHistoryItem(item) {
+    const row = document.createElement('article');
+    row.className = 'history-item evaluation-history-item';
+    row.dataset.historyKind = 'evaluation';
+    if (item.evaluation_id) row.dataset.evaluationId = item.evaluation_id;
+    if (item.evaluation_id === state.selectedEvaluationId) row.classList.add('is-selected');
+
+    const heading = document.createElement('div');
+    heading.className = 'history-item-heading';
+    const title = document.createElement('strong');
+    title.textContent = caseTitle(item);
+    heading.append(title, badge(item.status || 'unknown', item.status));
+
+    const meta = document.createElement('span');
+    const count = firstDefined(item.observation_count, item.turn_count, item.count);
+    const parts = [hardCheckText(item), qualityText(item), `Cost ${recordedCost(item)}`];
+    if (count !== undefined && count !== null && count !== '') {
+      parts.splice(2, 0, `${count} observation${Number(count) === 1 ? '' : 's'}`);
+    }
+    if (item.latency_ms !== undefined && item.latency_ms !== null)
+      parts.push(`${item.latency_ms}ms`);
+    meta.textContent = parts.join(' · ');
+
+    const time = document.createElement('small');
+    time.textContent = `${formatTime(item.created_at)} · ${shortId(item.evaluation_id)}`;
+
+    const open = document.createElement('button');
+    open.className = 'button quiet';
+    open.type = 'button';
+    open.textContent = 'Open result';
+    open.disabled = !item.evaluation_id;
+    open.addEventListener('click', () => openHistoryEvaluation(item));
+    row.append(heading, meta, time, open);
+    return row;
+  }
+
+  function renderHistory() {
     const history = $('history');
     history.replaceChildren();
     const evaluations = state.history.evaluations;
     const candidates = state.history.candidates;
     $('overview-history-count').textContent = String(evaluations.length + candidates.length);
+    renderRunMetrics();
     populateEvaluationSelects(evaluations);
+    const visibleEvaluations = evaluations.filter((item) => historyMatches(item, 'evaluation'));
+    const visibleCandidates = candidates.filter((item) => historyMatches(item, 'candidate'));
+    const loadedCount = evaluations.length + candidates.length;
+    const pageSize = ` · ${state.history.pageSize || 100}-record pages`;
+    const older = state.history.hasMore ? ' · older records available' : '';
+    const candidateCap = state.history.candidatesHasMore
+      ? ' · candidate history is capped at the server page limit'
+      : '';
     $('history-status').textContent = state.evaluationRunning
-      ? 'Evaluation is in progress; persisted case rows refresh every 2 seconds.'
-      : 'Loaded from the authenticated server session.';
-    if (!evaluations.length && !candidates.length) {
-      history.textContent = 'No persisted evaluation or improvement records yet.';
+      ? `Synthetic session history · evaluation in progress · ${loadedCount} loaded record${loadedCount === 1 ? '' : 's'}${older}${candidateCap}`
+      : `Synthetic session history · ${loadedCount} loaded record${loadedCount === 1 ? '' : 's'}${pageSize}${older}${candidateCap}`;
+    $('history-load-more').hidden = !state.history.hasMore;
+    if (!loadedCount) {
+      history.textContent = 'No persisted synthetic session history yet.';
       renderCandidates();
+      updateActionState();
       return;
     }
-    if (evaluations.length) {
-      const heading = document.createElement('h3');
-      heading.textContent = 'Evaluations';
-      history.append(heading);
-      evaluations.forEach((item) => {
-        const row = document.createElement('div');
-        row.className = 'history-item';
-        const title = document.createElement('strong');
-        title.textContent = `${item.case_id || 'case'} · ${item.status || 'unknown'}`;
-        const meta = document.createElement('span');
-        meta.textContent = `${item.suite_id || 'suite'} · ${item.mode || 'mode'} · hard checks ${item.hard_passed ? 'passed' : 'failed'} · quality ${item.quality_score ?? '—'} · ${formatCost(item.estimated_cost, item.cost_status)}`;
-        const time = document.createElement('small');
-        time.textContent = `${shortId(item.evaluation_id)} · ${formatTime(item.created_at)} · ${item.candidate_version || 'version unavailable'}`;
-        row.append(title, meta, time);
-        history.append(row);
-      });
+    if (!visibleEvaluations.length && !visibleCandidates.length) {
+      history.textContent = 'No history matches the current search and status filter.';
+      renderCandidates();
+      updateActionState();
+      return;
     }
-    if (candidates.length) {
+    if (visibleEvaluations.length) {
+      const heading = document.createElement('h3');
+      heading.textContent = 'Evaluation results';
+      history.append(heading);
+      visibleEvaluations.forEach((item) => history.append(renderEvaluationHistoryItem(item)));
+    }
+    if (visibleCandidates.length) {
       const heading = document.createElement('h3');
       heading.textContent = 'Improvement candidates';
       history.append(heading);
-      candidates.forEach((candidate) => history.append(renderCandidate(candidate)));
+      visibleCandidates.forEach((candidate) => history.append(renderCandidate(candidate)));
     }
     renderCandidates();
+    updateActionState();
   }
 
   function renderCandidates() {
@@ -781,22 +956,63 @@
     candidates.forEach((candidate) => target.append(renderCandidate(candidate)));
   }
 
-  async function refreshHistory() {
+  async function refreshHistory({ reset = true } = {}) {
     if (!state.sessionId) {
       $('history-status').textContent = 'Start a synthetic session to load persisted history.';
       return;
     }
+    if (state.historyLoading) return;
+    const offset = reset ? 0 : state.history.nextOffset;
+    if (!reset && !Number.isInteger(offset)) return;
+    state.historyLoading = true;
+    state.historyLoadingMore = !reset;
+    updateActionState();
     try {
-      const data = await request(
-        `/v1/admin/lab/history?session_id=${encodeURIComponent(state.sessionId)}`,
-      );
-      renderHistory(data);
+      const query = new URLSearchParams({
+        session_id: state.sessionId,
+        ...(offset ? { offset: String(offset) } : {}),
+      });
+      const data = await request(`/v1/admin/lab/history?${query.toString()}`);
+      const evaluations = Array.isArray(data.evaluations) ? data.evaluations : [];
+      const candidates = Array.isArray(data.candidates) ? data.candidates : [];
+      const pageSizeValue = Number(firstDefined(data.page_size, data.limit));
+      const nextOffsetValue =
+        data.next_offset === null || data.next_offset === undefined
+          ? null
+          : Number(data.next_offset);
+      state.history = {
+        evaluations: reset
+          ? evaluations
+          : mergeHistoryRecords(state.history.evaluations, evaluations, 'evaluation'),
+        candidates: reset
+          ? candidates
+          : mergeHistoryRecords(state.history.candidates, candidates, 'candidate'),
+        hasMore: data.has_more === true && Number.isInteger(nextOffsetValue),
+        candidatesHasMore: data.candidates_has_more === true,
+        nextOffset:
+          data.has_more === true && Number.isInteger(nextOffsetValue) ? nextOffsetValue : null,
+        pageSize:
+          Number.isInteger(pageSizeValue) && pageSizeValue > 0
+            ? pageSizeValue
+            : Number(data.candidates_limit) || 100,
+      };
+      state.historyLoading = false;
+      state.historyLoadingMore = false;
+      renderHistory();
       $('history').classList.remove('is-error');
     } catch (error) {
+      state.historyLoading = false;
+      state.historyLoadingMore = false;
       $('history-status').textContent = `History unavailable: ${error.message}`;
-      $('history').textContent = 'The session view is available; history could not be loaded.';
+      $('history').textContent = 'Synthetic session history could not be loaded.';
       $('history').classList.add('is-error');
+      updateActionState();
     }
+  }
+
+  async function loadMoreHistory() {
+    if (state.historyLoading || state.historyLoadingMore || !state.history.hasMore) return;
+    await refreshHistory({ reset: false });
   }
 
   async function pollHistoryDuringEvaluation(control) {
@@ -848,6 +1064,7 @@
       saveSessionId(result.session_id);
       state.evalResult = null;
       state.evalDetails.clear();
+      state.selectedEvaluationId = null;
       await refresh();
       $('mode').value = result.mode || mode;
       setStatus(`Ready in ${result.mode || mode} mode. No channel delivery is enabled.`);
@@ -939,6 +1156,42 @@
       }),
     );
     renderEvaluation();
+  }
+
+  async function openHistoryEvaluation(item) {
+    const evaluationId = item?.evaluation_id;
+    if (!evaluationId || !state.sessionId) return;
+    state.selectedEvaluationId = evaluationId;
+    renderHistory();
+    try {
+      setStatus(`Loading ${caseTitle(item)} result…`);
+      const detail = await request(
+        `/v1/admin/lab/evaluations/${encodeURIComponent(evaluationId)}?session_id=${encodeURIComponent(state.sessionId)}`,
+      );
+      state.evalDetails.set(evaluationId, detail);
+      const provenance = detail.provenance || {};
+      state.evalResult = {
+        evaluation_id: evaluationId,
+        session_id: state.sessionId,
+        suite_id: detail.suite_id,
+        status: detail.status,
+        execution_mode: firstDefined(detail.execution_mode, provenance.execution_mode),
+        judge_mode: firstDefined(detail.judge_mode, provenance.judge_mode, detail.mode),
+        purpose: firstDefined(detail.purpose, provenance.purpose),
+        estimated_cost: detail.estimated_cost,
+        cost_status: detail.cost_status,
+        evaluations: [detail],
+      };
+      renderEvaluation();
+      selectTab('evaluations');
+      const evidence = $(evaluationEvidenceId(detail));
+      evidence?.scrollIntoView({ block: 'nearest' });
+      setStatus(
+        `${caseTitle(detail)} result opened. Hard checks and quality evidence are shown below.`,
+      );
+    } catch (error) {
+      setStatus(`Could not open ${caseTitle(item)} result: ${error.message}`, true);
+    }
   }
 
   function renderEvaluationActions() {
@@ -1046,11 +1299,10 @@
     const list = document.createElement('ul');
     checks.forEach((check) => {
       const item = document.createElement('li');
+      const result =
+        check?.passed === true ? 'passed' : check?.passed === false ? 'failed' : 'unverified';
       item.append(
-        badge(
-          check?.passed === true ? 'passed' : 'failed',
-          check?.passed === true ? 'passed' : 'failed',
-        ),
+        badge(result, result),
         document.createTextNode(` ${check?.message || check?.rule_id || 'Hard check'}`),
       );
       list.append(item);
@@ -1122,7 +1374,7 @@
     meta.append(
       badge(detail.status || report.status || 'unknown', detail.status || report.status),
       document.createTextNode(
-        `hard checks ${detail.hard_passed === true || report.hard_passed === true ? 'passed' : 'failed'} · ${observations.length} observation${observations.length === 1 ? '' : 's'}`,
+        `${hardCheckText(detail)} · ${qualityText(detail)} · ${observations.length} observation${observations.length === 1 ? '' : 's'} · Cost ${recordedCost(detail)}`,
       ),
     );
     heading.append(title, meta);
@@ -1151,26 +1403,67 @@
       });
     }
     article.append(timeline);
+    if (detail.evaluation_id === state.selectedEvaluationId) {
+      const firstObservation = timeline.querySelector('details');
+      if (firstObservation) firstObservation.open = true;
+    }
     return article;
+  }
+
+  function renderEvaluationOutcome(detail) {
+    const status = detail.status || 'unknown';
+    const messages = failureMessages(detail);
+    const card = document.createElement('article');
+    card.className =
+      status === 'failed'
+        ? 'failure'
+        : status === 'passed'
+          ? 'evaluation-outcome'
+          : 'review-warning';
+    if (detail.evaluation_id) card.dataset.evaluationId = detail.evaluation_id;
+    const heading = document.createElement('strong');
+    heading.append(caseTitle(detail), document.createTextNode(' · '), badge(status, status));
+    const facts = document.createElement('p');
+    facts.textContent = `${hardCheckText(detail)} · ${qualityText(detail)} · Cost ${recordedCost(detail)}`;
+    card.append(heading, facts);
+    if (messages.length) {
+      const list = document.createElement('ul');
+      messages.forEach((message) => {
+        const entry = document.createElement('li');
+        entry.textContent = message;
+        list.append(entry);
+      });
+      card.append(list);
+    } else if (status === 'blocked') {
+      const note = document.createElement('p');
+      note.textContent = 'Evaluation was blocked before semantic review.';
+      card.append(note);
+    }
+    const evidenceLink = document.createElement('a');
+    evidenceLink.className = 'evidence-link';
+    evidenceLink.href = `#${evaluationEvidenceId(detail)}`;
+    evidenceLink.textContent = 'View per-turn evidence';
+    card.append(evidenceLink);
+    return card;
   }
 
   function renderEvaluation() {
     const summary = $('evaluation-summary');
-    const failures = $('evaluation-failures');
+    const outcomes = $('evaluation-failures');
     const evidence = $('evaluation-evidence');
     const result = state.evalResult;
     summary.replaceChildren();
-    failures.replaceChildren();
+    outcomes.replaceChildren();
     evidence.replaceChildren();
     if (!result) {
       summary.textContent = 'No evaluation run yet.';
-      failures.textContent = 'No evaluation failures.';
+      outcomes.textContent = 'No case outcomes yet.';
       evidence.textContent = 'No per-turn evidence yet.';
       $('evaluation').textContent = 'No evaluation run yet.';
       $('evaluation-actions').replaceChildren();
       return;
     }
-    const evaluations = result.evaluations || [];
+    const evaluations = Array.isArray(result.evaluations) ? result.evaluations : [];
     const resultCost = Object.prototype.hasOwnProperty.call(result, 'estimated_cost')
       ? result.estimated_cost
       : firstDefined(result.total_cost, result.cost);
@@ -1183,89 +1476,34 @@
       resultCost !== null && resultCost !== undefined && resultCost !== ''
         ? formatCost(resultCost, resultCostStatus)
         : summarizedCost(detailedEvaluations);
+    const provenance = detailedEvaluations[0]?.provenance || {};
     const metadata = document.createElement('div');
     metadata.className = 'result-summary-line';
     metadata.append(
       badge(result.status || 'unknown', result.status),
       document.createTextNode(
-        `${evaluations.length} case${evaluations.length === 1 ? '' : 's'} · execution ${result.execution_mode || 'mock'} · judge ${result.judge_mode || 'none'} · purpose ${result.purpose || 'regression'} · cost ${aggregateCost}`,
+        `Evaluation rows ${evaluations.length} · execution ${firstDefined(result.execution_mode, provenance.execution_mode, 'not recorded')} · judge ${firstDefined(result.judge_mode, provenance.judge_mode, 'not recorded')} · purpose ${firstDefined(result.purpose, provenance.purpose, 'not recorded')} · cost ${aggregateCost}`,
       ),
     );
     summary.append(metadata);
     if (!evaluations.length) {
-      failures.textContent = 'No case results returned.';
+      outcomes.textContent = 'No case results returned.';
     } else {
-      let failureCount = 0;
-      evaluations.forEach((item) => {
-        const detail = { ...item, ...(state.evalDetails.get(item.evaluation_id) || {}) };
-        const messages = failureMessages(detail);
-        if (detail.status !== 'passed' || messages.length) {
-          failureCount += 1;
-          const card = document.createElement('div');
-          card.className = detail.status === 'failed' ? 'failure' : 'review-warning';
-          const heading = document.createElement('strong');
-          heading.textContent = `${detail.case_id || 'case'} · ${detail.status || 'unknown'} · hard checks ${detail.hard_passed ? 'passed' : 'failed'} · ${formatCost(detail.estimated_cost, detail.cost_status)}`;
-          card.append(heading);
-          if (messages.length) {
-            const list = document.createElement('ul');
-            messages.forEach((message) => {
-              const entry = document.createElement('li');
-              entry.textContent = message;
-              list.append(entry);
-            });
-            card.append(list);
-          } else {
-            const note = document.createElement('p');
-            note.textContent =
-              detail.status === 'blocked'
-                ? 'Evaluation was blocked before semantic review.'
-                : 'No failure detail was returned.';
-            card.append(note);
-          }
-          const evidenceLink = document.createElement('a');
-          evidenceLink.className = 'evidence-link';
-          evidenceLink.href = `#${evaluationEvidenceId(detail)}`;
-          evidenceLink.textContent = 'View per-turn evidence';
-          card.append(evidenceLink);
-          failures.append(card);
-        }
-      });
-      if (!failureCount)
-        failures.textContent = `No failures returned. Total evaluation cost: ${aggregateCost}.`;
+      detailedEvaluations.forEach((detail) => outcomes.append(renderEvaluationOutcome(detail)));
     }
     detailedEvaluations.forEach((detail) => evidence.append(renderEvaluationEvidence(detail)));
     $('evaluation').textContent = safeJson(result);
     renderEvaluationActions();
   }
 
-  async function runEvaluation() {
-    if (!state.sessionId) await create($('execution-mode').value);
-    if (!state.sessionId) return;
-    const caseIds = selectedCaseIds();
-    if (!caseIds.length) {
-      setStatus('Select at least one evaluation case.', true);
-      selectTab('evaluations', true);
-      return;
-    }
-    state.evaluationRunning = true;
-    updateActionState();
+  async function submitEvaluation(body, progressMessage) {
     const historyControl = { done: false };
     const historyWatcher = pollHistoryDuringEvaluation(historyControl);
-    const calibrationId = $('regression-calibration-id').value.trim() || null;
-    const body = {
-      session_id: state.sessionId,
-      suite_id: $('suite-id').value || 'traveler-protected',
-      case_ids: caseIds,
-      execution_mode: $('execution-mode').value,
-      judge_mode: $('judge-mode').value,
-      purpose: $('purpose').value,
-      calibration_id: calibrationId,
-    };
+    historyWatcher.catch(() => {});
+    let result;
     try {
-      setStatus(
-        'Regression suite is running; persisted case rows will appear in Overview as they finish.',
-      );
-      const result = await request('/v1/admin/lab/evaluations', {
+      setStatus(progressMessage);
+      result = await request('/v1/admin/lab/evaluations', {
         method: 'POST',
         body: JSON.stringify(body),
       });
@@ -1274,15 +1512,93 @@
       renderEvaluation();
       await hydrateEvaluationDetails(result);
       await refreshHistory();
+    } finally {
+      historyControl.done = true;
+    }
+    return result;
+  }
+
+  async function runEvaluation() {
+    if (state.evaluationRunning) return;
+    state.evaluationRunning = true;
+    updateActionState();
+    try {
+      if (!state.sessionId) await create($('execution-mode').value);
+      if (!state.sessionId) return;
+      const caseIds = selectedCaseIds();
+      if (!caseIds.length) {
+        setStatus('Select at least one evaluation case.', true);
+        selectTab('evaluations', true);
+        return;
+      }
+      const calibrationId = $('regression-calibration-id').value.trim() || null;
+      const result = await submitEvaluation(
+        {
+          session_id: state.sessionId,
+          suite_id: $('suite-id').value || 'traveler-protected',
+          case_ids: caseIds,
+          execution_mode: $('execution-mode').value,
+          judge_mode: $('judge-mode').value,
+          purpose: $('purpose').value,
+          calibration_id: calibrationId,
+        },
+        'Regression suite is running; persisted case rows will appear in synthetic session history as they finish.',
+      );
       setStatus(
         `Evaluation finished: ${result.status || 'unknown'}. Hard checks remain authoritative.`,
       );
     } catch (error) {
       setStatus(error.message, true);
     } finally {
-      historyControl.done = true;
-      await historyWatcher;
       state.evaluationRunning = false;
+      renderHistory();
+      updateActionState();
+    }
+  }
+
+  async function runQuickEvaluation() {
+    if (state.evaluationRunning) return;
+    state.evaluationRunning = true;
+    updateActionState();
+    try {
+      $('execution-mode').value = 'mock';
+      $('judge-mode').value = 'none';
+      $('purpose').value = 'regression';
+      $('regression-calibration-id').value = '';
+      if (!state.sessionId) await create('mock');
+      if (!state.sessionId) return;
+      if (!state.suiteResult) await loadSuites();
+      const suite = (state.suiteResult?.suites || []).find(
+        (item) => item.suite_id === 'traveler-protected',
+      );
+      const caseIds = (suite?.cases || []).map((item) => item.case_id).filter(Boolean);
+      if (!caseIds.length) throw new Error('The protected traveler suite has no runnable cases.');
+      $('suite-id').value = 'traveler-protected';
+      const result = await submitEvaluation(
+        {
+          session_id: state.sessionId,
+          suite_id: 'traveler-protected',
+          mode: 'mock',
+          case_ids: caseIds,
+          execution_mode: 'mock',
+          judge_mode: 'none',
+          purpose: 'regression',
+        },
+        'Quick protected regression is running in mock mode; no paid judge or model call is enabled.',
+      );
+      const firstEvaluationId = result.evaluations?.[0]?.evaluation_id;
+      if (firstEvaluationId) {
+        state.selectedEvaluationId = firstEvaluationId;
+        renderEvaluation();
+      }
+      setStatus(
+        `Quick evaluation finished: ${result.status || 'unknown'}. Mock hard checks remain authoritative.`,
+      );
+    } catch (error) {
+      setStatus(error.message, true);
+    } finally {
+      state.evaluationRunning = false;
+      renderHistory();
       updateActionState();
     }
   }
@@ -1487,10 +1803,14 @@
 
   assertDomContract();
   $('new-session').addEventListener('click', () => create());
+  $('quick-run-evaluation').addEventListener('click', runQuickEvaluation);
   $('run-evaluation').addEventListener('click', runEvaluation);
   $('run-calibration').addEventListener('click', runCalibration);
   $('run-comparison').addEventListener('click', runComparison);
   $('refresh-history').addEventListener('click', refreshHistory);
+  $('history-load-more').addEventListener('click', loadMoreHistory);
+  $('history-search').addEventListener('input', renderHistory);
+  $('history-filter').addEventListener('change', renderHistory);
   $('export').addEventListener('click', saveRegression);
   $('calibration-file').addEventListener('change', loadCalibrationFile);
   $('suite-id').addEventListener('change', () => {
@@ -1508,6 +1828,7 @@
       saveSessionId(result.session_id);
       state.evalResult = null;
       state.evalDetails.clear();
+      state.selectedEvaluationId = null;
       await refresh();
       setStatus('Reset complete: this is a new isolated synthetic session.');
     } catch (error) {
@@ -1544,7 +1865,7 @@
 
   async function start() {
     setupTabs();
-    selectTab('overview');
+    selectTab(tabFromHash() || 'evaluations');
     const suitePromise = loadSuites();
     if (state.sessionId) {
       try {
@@ -1558,6 +1879,7 @@
       await create($('mode').value);
     }
     await suitePromise;
+    renderHistory();
     updateActionState();
   }
 

@@ -938,11 +938,12 @@ def create_app(
     async def agent_lab_history(
         request: Request,
         session_id: UUID = Query(...),
+        offset: int = Query(0, ge=0),
         active: AppContainer = Depends(get_container),
     ) -> JSONResponse:
         lab = _lab_service(request, active)
         try:
-            result = await lab.history(session_id)
+            result = await lab.history(session_id, offset=offset)
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
         return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})

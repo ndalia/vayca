@@ -58,9 +58,19 @@ class _FakeLab:
             "evaluations": [{"case_id": "case-1", "status": "passed", "hard_passed": True}],
         }
 
-    async def history(self, session_id):
-        self.calls.append(("history", session_id))
-        return {"session_id": str(session_id), "evaluations": [], "candidates": []}
+    async def history(self, session_id, *, offset=0):
+        self.calls.append(("history", (session_id, offset)))
+        return {
+            "session_id": str(session_id),
+            "offset": offset,
+            "limit": 100,
+            "has_more": False,
+            "next_offset": None,
+            "candidates_limit": 100,
+            "candidates_has_more": False,
+            "evaluations": [],
+            "candidates": [],
+        }
 
     def judge_provider(self):
         provider = _Provider()
@@ -168,6 +178,16 @@ async def test_lab_evidence_routes_forward_contracts_and_close_judges(lab_app, m
         history = await client.get(
             "/v1/admin/lab/history", auth=_auth(), params={"session_id": str(SESSION_ID)}
         )
+        history_page = await client.get(
+            "/v1/admin/lab/history",
+            auth=_auth(),
+            params={"session_id": str(SESSION_ID), "offset": 100},
+        )
+        invalid_history_page = await client.get(
+            "/v1/admin/lab/history",
+            auth=_auth(),
+            params={"session_id": str(SESSION_ID), "offset": -1},
+        )
         calibration = await client.post(
             "/v1/admin/lab/calibration",
             auth=_auth(),
@@ -213,6 +233,10 @@ async def test_lab_evidence_routes_forward_contracts_and_close_judges(lab_app, m
     assert evaluation.status_code == 201
     assert history.status_code == 200
     assert history.json()["session_id"] == str(SESSION_ID)
+    assert history.json()["offset"] == 0
+    assert history_page.status_code == 200
+    assert history_page.json()["offset"] == 100
+    assert invalid_history_page.status_code == 422
     assert calibration.status_code == 201
     assert comparison.status_code == 201
     assert regression.status_code == 201
@@ -223,6 +247,8 @@ async def test_lab_evidence_routes_forward_contracts_and_close_judges(lab_app, m
     assert evaluate_call["judge_mode"] == "none"
     assert evaluate_call["purpose"] == "regression"
     assert evaluate_call["calibration_id"] == BASELINE_ID
+    history_calls = [value for name, value in _FakeLab.calls if name == "history"]
+    assert history_calls == [(SESSION_ID, 0), (SESSION_ID, 100)]
     assert calibration_calls[0][1:] == (
         SESSION_ID,
         examples,
