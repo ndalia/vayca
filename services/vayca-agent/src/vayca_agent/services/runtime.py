@@ -1180,7 +1180,7 @@ def create_runtime(
                 model_id=configured,
             )
 
-        providers = {
+        model_providers = {
             tier: provider
             for tier, model_value, configured in (
                 (ModelTier.FAST, fast_model, settings.model_for_tier("fast")),
@@ -1189,9 +1189,9 @@ def create_runtime(
             )
             if (provider := provider_for(model_value, configured)) is not None
         }
-        if providers:
+        if model_providers:
             coordinator.model_router = ModelRouter(
-                providers,
+                model_providers,
                 observer=coordinator.record_model_call,
             )
     if has_openai and getattr(settings, "openai_extraction_fallback", True):
