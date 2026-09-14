@@ -50,6 +50,7 @@ class Runtime:
     graph: Any
     attachment_service: AttachmentService | None = None
     reservation_extractor: ReservationExtractor | None = None
+    settings: Any | None = None
     _attachment_batches: dict[
         str, tuple[IncomingEnvelope, list[ReservationExtraction], str | None]
     ] = field(default_factory=dict, init=False, repr=False)
@@ -418,8 +419,22 @@ class Runtime:
                 pending_question=decision.pending_question,
                 selected_trip_id=decision.selected_trip_id,
                 superseded=decision.superseded,
+                active_flow_id=decision.active_flow_id,
+                flow_type=decision.flow_type,
                 run_id=envelope.metadata.get("agent_run_id"),
             )
+
+        async def dispatched(reply, handler):
+            if callable(record):
+                await record(
+                    envelope,
+                    "turn_dispatch",
+                    handler=handler,
+                    run_id=envelope.metadata.get("agent_run_id"),
+                )
+            return reply
+
+        # Existing-trip selection and memory edits are resolved by intake before planning.
         planning_first = decision.route in {
             "new_trip",
             "trip_creation_answer",
@@ -427,6 +442,12 @@ class Runtime:
             "planning_or_clarify",
             "pending_answer_candidate",
         }
+        if isinstance(self.coordinator, ApplicationCoordinator) and decision.route != "new_trip":
+            from .text_reorder import reorder_reply
+
+            reply = await reorder_reply(self.coordinator, envelope, decision_metadata)
+            if reply is not None:
+                return await dispatched(reply, "reorder_reply")
         plan_attempted = False
         if planning_first and isinstance(self.coordinator, ApplicationCoordinator):
             from .plan_conversation import plan_reply
@@ -434,18 +455,18 @@ class Runtime:
             plan_attempted = True
             reply = await plan_reply(self.coordinator, envelope)
             if reply is not None:
-                return reply
+                return await dispatched(reply, "plan_reply")
         intake = getattr(self.coordinator, "intake_reply", None)
         if callable(intake):
             reply = await intake(envelope)
             if reply is not None:
-                return reply
+                return await dispatched(reply, "intake_reply")
         if isinstance(self.coordinator, ApplicationCoordinator) and not plan_attempted:
             from .plan_conversation import plan_reply
 
             reply = await plan_reply(self.coordinator, envelope)
             if reply is not None:
-                return reply
+                return await dispatched(reply, "plan_reply")
         if intent is None:
             from .conversation_learning import learning_candidate
 
@@ -459,7 +480,7 @@ class Runtime:
             if not lab_mock and callable(learner):
                 reply = await learner(envelope)
                 if reply is not None:
-                    return reply
+                    return await dispatched(reply, "learn_from_message")
             if any(
                 word in envelope.text.casefold()
                 for word in ("delay", "cancel", "missed", "disruption")
@@ -473,12 +494,16 @@ class Runtime:
                 )
                 if intent in {"full_plan", "recommend", "view", "edit", "create"}:
                     reply = await plan_reply(self.coordinator, envelope, resolved_intent=intent)
-                    return reply if reply is not None else await clarify(self.coordinator, envelope)
+                    return await dispatched(
+                        reply if reply is not None else await clarify(self.coordinator, envelope),
+                        "plan_reply" if reply is not None else "clarify",
+                    )
                 if intent is None:
-                    return await clarify(self.coordinator, envelope)
+                    return await dispatched(await clarify(self.coordinator, envelope), "clarify")
             else:
                 return "Would you like to plan your days, find recommendations, or view your trip?"
         selector = getattr(self.coordinator, "get_query_trip", None)
+        await dispatched(None, "query:" + str(intent))
         getter = getattr(self.coordinator, "get_latest_trip", None)
         if getter is None:
             return None
@@ -1199,6 +1224,7 @@ def create_runtime(
         graph=graph,
         attachment_service=attachment_service,
         reservation_extractor=reservation_extractor,
+        settings=settings,
     )
 
 

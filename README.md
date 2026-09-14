@@ -4,7 +4,12 @@ VAYCA turns photos from a trip someone actually took into a private, editable, s
 
 This first build is mobile-first. There is no separate web app yet. The Expo app can export a browser preview for verification, and the shared domain/contracts are kept portable so a future promo site or web mode can reuse the same IDs and API boundary.
 
-## Run the mobile app
+## Start here / current traveler and operator
+
+- Traveler itinerary: the Python service in `services/vayca-agent` is the canonical itinerary implementation today. Native integration is pending; the Expo surface below is the legacy/native photo-discovery preview.
+- Operator workflow: use the private [Agent Lab](#local-agent-lab-operator-only) for synthetic sessions, evaluation evidence, and reviewed regression capture.
+
+## Run the legacy/native photo-discovery preview
 
 Requirements: Node 24, pnpm 12, and (optionally) Docker for local Postgres/MinIO.
 
@@ -88,7 +93,7 @@ The local API starts with an empty store. Test-only demo fixtures use stable IDs
 
 ## Repository shape
 
-- `apps/mobile` — Expo Router product app and the only user-facing app in this phase.
+- `apps/mobile` — Expo Router legacy/native photo-discovery preview; native integration with the Python canonical itinerary is pending.
 - `apps/api` — Fastify `/v1` API with local demo repository and authorization boundary.
 - `apps/worker` — bounded reconstruction worker entry point.
 - `packages/domain` — framework-independent IDs, tenant-aware trip types, clustering, confidence, and cloning rules.
@@ -109,6 +114,41 @@ docker compose up --build
 ```
 
 For the GKE Autopilot sandbox, follow [docs/DEPLOY_GCP.md](docs/DEPLOY_GCP.md).
+
+## Local Agent Lab (operator-only)
+
+The Agent Lab is a private browser tool for synthetic conversation testing and
+regression evidence. It is not a traveler-facing web app and it does not verify
+map or itinerary visuals; use the native Expo app for those checks.
+
+Prepare the database explicitly, then let the launcher supervise only the API
+and synthetic worker:
+
+```bash
+cd services/vayca-agent
+uv sync --dev
+cp .env.example .env
+docker compose up -d postgres
+uv run alembic upgrade head
+uv run python -c 'import asyncio; from vayca_agent.db.checkpoints import setup_checkpoints; asyncio.run(setup_checkpoints())'
+ADMIN_USERNAME=operator ADMIN_PASSWORD='local-only' uv run python scripts/run_lab.py
+```
+
+The launcher defaults to `127.0.0.1`, checks the Alembic and checkpoint schema,
+and never migrates, seeds, restarts into a different mode, or prints secrets.
+Open `http://127.0.0.1:8000/admin/lab` and complete the existing Basic Auth
+prompt. The four tabs provide the Playground, persisted history from
+`GET /v1/admin/lab/history?session_id=...`, evaluation modes and costs/failures,
+reviewed calibration/comparison, and reviewed regression capture. Negative
+feedback creates a draft with source references; review it in the Playground
+and submit an expected JSON artifact before accepting a regression.
+
+Calibration uses the active `VAYCA_EVAL_CALIBRATION_DATASET_VERSION` (default
+`operator-reviewed-v1`) and the server requires a matching version plus a
+dataset hash. Changing the dataset version requires a new calibration, just as
+prompt, model, or rubric changes do. Run the local mock suite first. Cloud
+evaluation remains disabled by default; enable it explicitly with the existing
+server-side `OPENAI_API_KEY` only after that mock pass, never from browser code.
 
 ## Places knowledge foundation
 

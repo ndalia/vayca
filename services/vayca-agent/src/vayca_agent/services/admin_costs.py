@@ -21,6 +21,8 @@ from vayca_agent.db.models import (
 )
 
 ZERO = Decimal("0")
+UNKNOWN_COST_STATUS = "unknown"
+UNAVAILABLE_COST_STATUS = "unavailable"
 
 
 def _decimal(value: Any) -> Decimal:
@@ -48,6 +50,41 @@ def _user_key(tenant_id: UUID, user_id: UUID) -> str:
 
 def _enum_value(value: Any) -> str | None:
     return str(getattr(value, "value", value)) if value is not None else None
+
+
+def _provider_cost_status(metadata: Any) -> str | None:
+    """Read the provider estimate status without exposing provider payloads."""
+
+    if not isinstance(metadata, Mapping):
+        return None
+    provider_metadata = metadata.get("provider_metadata")
+    if not isinstance(provider_metadata, Mapping):
+        return None
+    status = provider_metadata.get("cost_status")
+    return str(status) if status is not None else None
+
+
+def _cost_unavailable(event: Mapping[str, Any]) -> bool:
+    status = str(event.get("cost_status") or "").lower()
+    return status in {UNKNOWN_COST_STATUS, UNAVAILABLE_COST_STATUS} or (
+        event.get("source") == "model_call"
+        and event.get("priced") is False
+        and event.get("cost_status") is None
+    )
+
+
+def _explicit_cost_unavailable(event: Mapping[str, Any]) -> bool:
+    return str(event.get("cost_status") or "").lower() == UNKNOWN_COST_STATUS
+
+
+def _cost_row(row: Mapping[str, Any], unavailable: bool) -> dict[str, Any]:
+    result = {
+        **row,
+        "cost_usd": None if unavailable else _money(row["cost_usd"]),
+    }
+    if unavailable:
+        result["cost_status"] = UNAVAILABLE_COST_STATUS
+    return result
 
 
 def _profiles(rows: Sequence[tuple[User, ChannelIdentity | None]]) -> dict[str, dict[str, Any]]:
@@ -103,6 +140,7 @@ def _event_successful(event: Mapping[str, Any]) -> bool:
 
 def _daily(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = {}
+    unavailable: dict[str, bool] = {}
     for event in events:
         day = str(event.get("occurred_at") or "unknown")[:10]
         row = groups.setdefault(
@@ -121,8 +159,9 @@ def _daily(events: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
         row["calls"] += int(event.get("calls") or 0)
         row["input_tokens"] += int(event.get("input_tokens") or 0)
         row["output_tokens"] += int(event.get("output_tokens") or 0)
+        unavailable[day] = unavailable.get(day, False) or _explicit_cost_unavailable(event)
     return [
-        {**row, "cost_usd": _money(row["cost_usd"])}
+        _cost_row(row, unavailable.get(row["date"], False))
         for row in sorted(groups.values(), key=lambda item: item["date"], reverse=True)
     ]
 
@@ -168,6 +207,7 @@ def _run_summaries(
         activity = [str(event["occurred_at"]) for event in run_events if event.get("occurred_at")]
         activity.append(_timestamp(run.updated_at) or _timestamp(run.created_at) or "")
         cost = sum((_decimal(event.get("amount_usd")) for event in run_events), ZERO)
+        cost_unavailable = any(_cost_unavailable(event) for event in run_events)
         latency = int(run.latency_ms or 0) or sum(
             int(event.get("latency_ms") or 0) for event in run_events
         )
@@ -182,7 +222,8 @@ def _run_summaries(
                 "status": run.status,
                 "created_at": _timestamp(run.created_at),
                 "last_activity_at": max(activity) if activity else None,
-                "cost_usd": _money(cost),
+                "cost_usd": None if cost_unavailable else _money(cost),
+                "cost_status": UNAVAILABLE_COST_STATUS if cost_unavailable else "estimated",
                 "events": len(run_events),
                 "model_calls": sum(
                     1 for event in run_events if event.get("source") == "model_call"
@@ -234,6 +275,9 @@ def _user_summaries(
         user_runs = runs_by_user.get(key, [])
         if not user_events and not user_runs:
             continue
+        cost_unavailable = any(_cost_unavailable(event) for event in user_events) or any(
+            run.get("cost_status") == UNAVAILABLE_COST_STATUS for run in user_runs
+        )
         successful_runs = sum(
             1 for run in user_runs if str(run.get("status")) in {"completed", "success"}
         )
@@ -254,9 +298,14 @@ def _user_summaries(
                 "events": len(user_events),
                 "calls": sum(int(event.get("calls") or 0) for event in user_events),
                 "runs": len(user_runs),
-                "cost_usd": _money(
-                    sum((_decimal(event.get("amount_usd")) for event in user_events), ZERO)
+                "cost_usd": (
+                    None
+                    if cost_unavailable
+                    else _money(
+                        sum((_decimal(event.get("amount_usd")) for event in user_events), ZERO)
+                    )
                 ),
+                "cost_status": UNAVAILABLE_COST_STATUS if cost_unavailable else "estimated",
                 "input_tokens": sum(int(event.get("input_tokens") or 0) for event in user_events),
                 "output_tokens": sum(int(event.get("output_tokens") or 0) for event in user_events),
                 "failed_runs": sum(
@@ -280,6 +329,7 @@ def _user_summaries(
 
 def _group(events: Iterable[Mapping[str, Any]], key: str) -> list[dict[str, Any]]:
     groups: dict[str, dict[str, Any]] = {}
+    unavailable: dict[str, bool] = {}
     for event in events:
         label = str(event.get(key) or "Unknown")
         row = groups.setdefault(
@@ -298,11 +348,9 @@ def _group(events: Iterable[Mapping[str, Any]], key: str) -> list[dict[str, Any]
         row["calls"] += int(event.get("calls") or 0)
         row["input_tokens"] += int(event.get("input_tokens") or 0)
         row["output_tokens"] += int(event.get("output_tokens") or 0)
+        unavailable[label] = unavailable.get(label, False) or _explicit_cost_unavailable(event)
     return [
-        {
-            **row,
-            "cost_usd": _money(row["cost_usd"]),
-        }
+        _cost_row(row, unavailable.get(row["label"], False))
         for row in sorted(groups.values(), key=lambda item: (-item["cost_usd"], item["label"]))
     ]
 
@@ -336,25 +384,33 @@ def aggregate_cost_events(events: list[Mapping[str, Any]], *, days: int) -> dict
     unpriced_model_calls = sum(
         1
         for event in events
-        if event.get("source") == "model_call" and not event.get("priced", False)
+        if event.get("source") == "model_call"
+        and (
+            str(event.get("cost_status") or "").lower() == UNKNOWN_COST_STATUS
+            or not event.get("priced", False)
+        )
     )
+    cost_unavailable = any(_explicit_cost_unavailable(event) for event in events)
+    totals = {
+        "known_cost_usd": None if cost_unavailable else _money(total),
+        "model_cost_usd": None if cost_unavailable else _money(model_cost),
+        "external_api_cost_usd": _money(external_cost),
+        "events": len(events),
+        "model_calls": sum(1 for event in events if event.get("source") == "model_call"),
+        "provider_calls": sum(int(event.get("calls") or 0) for event in events),
+        "runs": len(run_ids),
+        "users": len(user_ids),
+        "input_tokens": sum(int(event.get("input_tokens") or 0) for event in events),
+        "output_tokens": sum(int(event.get("output_tokens") or 0) for event in events),
+        "unpriced_model_calls": unpriced_model_calls,
+    }
+    if cost_unavailable:
+        totals["cost_status"] = UNAVAILABLE_COST_STATUS
 
     return {
         "generated_at": datetime.now(UTC).isoformat(),
         "window": {"days": days},
-        "totals": {
-            "known_cost_usd": _money(total),
-            "model_cost_usd": _money(model_cost),
-            "external_api_cost_usd": _money(external_cost),
-            "events": len(events),
-            "model_calls": sum(1 for event in events if event.get("source") == "model_call"),
-            "provider_calls": sum(int(event.get("calls") or 0) for event in events),
-            "runs": len(run_ids),
-            "users": len(user_ids),
-            "input_tokens": sum(int(event.get("input_tokens") or 0) for event in events),
-            "output_tokens": sum(int(event.get("output_tokens") or 0) for event in events),
-            "unpriced_model_calls": unpriced_model_calls,
-        },
+        "totals": totals,
         "by_provider": _group(events, "provider"),
         "by_task": _group(events, "task"),
         "by_tool": _group(events, "tool"),
@@ -375,7 +431,14 @@ def aggregate_cost_events(events: list[Mapping[str, Any]], *, days: int) -> dict
                 "user_id": event.get("user_id"),
                 "run_id": event.get("run_id"),
                 "step_id": event.get("step_id"),
-                "amount_usd": _money(_decimal(event.get("amount_usd"))),
+                "amount_usd": (
+                    None if _cost_unavailable(event) else _money(_decimal(event.get("amount_usd")))
+                ),
+                "cost_status": (
+                    UNAVAILABLE_COST_STATUS
+                    if _cost_unavailable(event)
+                    else event.get("cost_status")
+                ),
                 "source": event.get("source"),
                 "status": event.get("status"),
                 "latency_ms": event.get("latency_ms"),
@@ -519,6 +582,7 @@ async def build_cost_report(
     events: list[dict[str, Any]] = []
     for call, run, step in model_rows:
         amount = _decimal(call.estimated_cost)
+        cost_status = _provider_cost_status(call.metadata_json)
         user_key = _user_key(run.tenant_id, run.user_id)
         profile = _profile_for(profiles, user_key)
         events.append(
@@ -546,7 +610,8 @@ async def build_cost_report(
                 "escalations": 1 if call.escalation_reason else 0,
                 "request_id": call.provider_request_id,
                 "error_code": call.error_code,
-                "priced": amount > ZERO,
+                "cost_status": cost_status,
+                "priced": cost_status != UNKNOWN_COST_STATUS and amount > ZERO,
                 "status": "success" if call.success else "failed",
             }
         )
@@ -588,6 +653,7 @@ async def build_cost_report(
                 "escalations": 0,
                 "request_id": None,
                 "error_code": None,
+                "cost_status": "known",
                 "priced": amount > ZERO,
                 "status": row.status,
             }
@@ -678,6 +744,9 @@ async def build_run_trace(session_factory: Any, run_id: UUID) -> dict[str, Any] 
             "retry_count": call.retry_count,
             "escalations": 1 if call.escalation_reason else 0,
             "status": "success" if call.success else "failed",
+            "cost_status": _provider_cost_status(call.metadata_json),
+            "priced": _provider_cost_status(call.metadata_json) != UNKNOWN_COST_STATUS
+            and _decimal(call.estimated_cost) > ZERO,
             "occurred_at": _timestamp(call.requested_at),
             "product": call.model,
             "provider": call.provider,
@@ -700,6 +769,8 @@ async def build_run_trace(session_factory: Any, run_id: UUID) -> dict[str, Any] 
                 "retry_count": 0,
                 "escalations": 0,
                 "status": recommendation.status,
+                "cost_status": "known",
+                "priced": _decimal(provenance.get("provider_estimated_cost")) > ZERO,
                 "occurred_at": _timestamp(recommendation.created_at),
                 "product": "recommendation provider",
                 "provider": "Google APIs",
@@ -711,6 +782,9 @@ async def build_run_trace(session_factory: Any, run_id: UUID) -> dict[str, Any] 
     timeline: list[dict[str, Any]] = []
     for step in steps:
         call = calls_by_step.get(str(step.id))
+        call_cost_unavailable = bool(
+            call and _provider_cost_status(call.metadata_json) == UNKNOWN_COST_STATUS
+        )
         timeline.append(
             {
                 "sequence": step.sequence,
@@ -723,7 +797,16 @@ async def build_run_trace(session_factory: Any, run_id: UUID) -> dict[str, Any] 
                 "model": call.model if call else None,
                 "provider": call.provider if call else None,
                 "latency_ms": call.latency_ms if call else None,
-                "cost_usd": _money(_decimal(call.estimated_cost)) if call else "0.00000000",
+                "cost_usd": (
+                    None
+                    if call_cost_unavailable
+                    else (_money(_decimal(call.estimated_cost)) if call else "0.00000000")
+                ),
+                "cost_status": (
+                    UNAVAILABLE_COST_STATUS
+                    if call_cost_unavailable
+                    else ("estimated" if call else "not_applicable")
+                ),
                 "status": "success"
                 if call and call.success
                 else ("failed" if call else "recorded"),
@@ -747,6 +830,7 @@ async def build_run_trace(session_factory: Any, run_id: UUID) -> dict[str, Any] 
                 "provider": "Google APIs",
                 "latency_ms": None,
                 "cost_usd": _money(_decimal(provenance.get("provider_estimated_cost"))),
+                "cost_status": "estimated",
                 "status": recommendation.status,
                 "retry_count": 0,
                 "provider_request_id": None,

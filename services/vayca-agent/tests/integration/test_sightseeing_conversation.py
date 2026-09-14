@@ -2,7 +2,7 @@
 
 from datetime import UTC, date, datetime, timedelta
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from sqlalchemy import select
@@ -253,16 +253,25 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
             ),
         )
     refreshed = await get_agenda((runtime.coordinator, (tenant, owner, trip.id), token))
-    first_day = json.loads(refreshed.body)["recommendations"]["itinerary"]["days"][0]
-    assert len(first_day["existing_item_ids"]) == 1
-    for stop in first_day["schedule"]:
-        assert (
-            stop["ends_local"] <= "2026-10-01T11:00" or stop["starts_local"] >= "2026-10-01T15:00"
-        )
+    # Reading a reviewed draft must not silently regenerate it around a new booking.
+    frozen = json.loads(response.body)["recommendations"]
+    refreshed_view = json.loads(refreshed.body)
+    assert refreshed_view["recommendations"] == frozen
+    assert any(item["title"] == "Long lunch with friends" for item in refreshed_view["items"])
     from fastapi import HTTPException
 
-    from vayca_agent.api.itinerary import recommendations
+    from vayca_agent.api.itinerary import approve_day, recommendations
+    from vayca_agent.services.itinerary_drafts import DraftDayApproval
     from vayca_agent.services.recommendations import RecommendationRequest
+
+    with pytest.raises(HTTPException) as conflicted:
+        await approve_day(
+            UUID(frozen["draft_id"]),
+            date(2026, 10, 1),
+            DraftDayApproval(draft_version=frozen["version"], request_id=uuid4()),
+            (runtime.coordinator, (tenant, owner, trip.id), token),
+        )
+    assert conflicted.value.status_code == 409
 
     with pytest.raises(HTTPException) as web_planning:
         await recommendations(

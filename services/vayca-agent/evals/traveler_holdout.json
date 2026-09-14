@@ -1,0 +1,86 @@
+[
+  {
+    "case_id": "traveler-holdout.personal-seat-preference",
+    "title": "An explicit seat preference is saved and recalled",
+    "tags": ["holdout", "family:personal-memory", "route:memory"],
+    "turns": [
+      {
+        "text": "I prefer aisle seats",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Saved aisle"],
+          "pending_question": null,
+          "state": {
+            "trip_count": 0,
+            "pending_question": null
+          }
+        }
+      },
+      {
+        "text": "What is my seat preference?",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["seat preference", "aisle"],
+          "pending_question": null,
+          "state": {
+            "trip_count": 0,
+            "pending_question": null
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 0,
+        "trip_destinations": [],
+        "pending_question": null
+      },
+      "expected_reply_fragments": ["Saved aisle", "aisle"],
+      "no_repeated_questions": true
+    }
+  },
+  {
+    "case_id": "traveler-holdout.creation-cancellation",
+    "title": "Canceling itinerary shaping pauses after trip creation",
+    "tags": ["holdout", "family:creation-cancellation", "route:stop"],
+    "turns": [
+      {
+        "text": "Plan a new trip to Lisbon on October 20 through 24, 2026",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Created your Lisbon trip", "What balance"],
+          "pending_question": "famous_share",
+          "state": {
+            "trip_created": true,
+            "destination": "Lisbon",
+            "starts_on": "2026-10-20",
+            "ends_on": "2026-10-24",
+            "pending_question": "famous_share"
+          }
+        }
+      },
+      {
+        "text": "cancel planning",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Planning paused"],
+          "pending_question": null,
+          "state": {
+            "trip_created": true,
+            "destination": "Lisbon",
+            "pending_question": null
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 1,
+        "trip_destinations": ["Lisbon"],
+        "pending_question": null
+      },
+      "expected_reply_fragments": ["Created your Lisbon trip", "Planning paused"],
+      "no_repeated_questions": true
+    }
+  }
+]

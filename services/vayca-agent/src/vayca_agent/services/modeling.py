@@ -19,6 +19,13 @@ from typing import Any, Protocol
 
 import httpx
 
+from .evaluation_budget import (
+    EvaluationBudgetError,
+    invoke_with_evaluation_budget,
+    model_cost,
+    model_cost_status,
+)
+
 
 class ModelTier(StrEnum):
     FAST = "fast"
@@ -158,6 +165,26 @@ def _usage(source: Any) -> tuple[int, int, int]:
     return tuple(max(int(value or 0), 0) for value in (input_tokens, output_tokens, cached))
 
 
+def _usage_available(source: Any) -> bool:
+    for value in (
+        getattr(source, "usage_metadata", None),
+        getattr(source, "usage", None),
+    ):
+        if value is None:
+            continue
+        if isinstance(value, Mapping):
+            if ("input_tokens" in value or "prompt_tokens" in value) and (
+                "output_tokens" in value or "completion_tokens" in value
+            ):
+                return True
+            continue
+        if all(hasattr(value, name) for name in ("input_tokens", "output_tokens")):
+            return True
+        if all(hasattr(value, name) for name in ("prompt_tokens", "completion_tokens")):
+            return True
+    return False
+
+
 def _content(value: Any) -> str:
     content = getattr(value, "content", value)
     if isinstance(content, str):
@@ -170,18 +197,9 @@ def _content(value: Any) -> str:
 
 
 def _cost(model: str, input_tokens: int, output_tokens: int, cached_tokens: int) -> Decimal:
-    """Conservative estimate; unknown/future models intentionally report zero."""
+    """Keep the legacy numeric field while exposing unknown pricing explicitly."""
 
-    rates = {
-        "gpt-4o-mini": (Decimal("0.15"), Decimal("0.60")),
-        "gpt-4.1-mini": (Decimal("0.40"), Decimal("1.60")),
-    }
-    key = model.rsplit("/", 1)[-1].rsplit(":", 1)[-1]
-    input_rate, output_rate = rates.get(key, (Decimal("0"), Decimal("0")))
-    billable_input = max(input_tokens - cached_tokens, 0)
-    return (Decimal(billable_input) * input_rate + Decimal(output_tokens) * output_rate) / Decimal(
-        1_000_000
-    )
+    return model_cost(model, input_tokens, output_tokens, cached_tokens) or Decimal("0")
 
 
 class LangChainProvider:
@@ -209,6 +227,10 @@ class LangChainProvider:
             estimated_cost=_cost(self.model_id, input_tokens, output_tokens, cached_tokens),
             latency_ms=round((monotonic() - started) * 1000),
             provider_request_id=(getattr(result, "response_metadata", {}) or {}).get("id"),
+            provider_metadata={
+                "cost_status": model_cost_status(self.model_id),
+                "usage_available": _usage_available(result),
+            },
         )
 
     async def generate_structured(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
@@ -234,6 +256,10 @@ class LangChainProvider:
             estimated_cost=_cost(self.model_id, input_tokens, output_tokens, cached_tokens),
             latency_ms=round((monotonic() - started) * 1000),
             provider_request_id=(getattr(raw, "response_metadata", {}) or {}).get("id"),
+            provider_metadata={
+                "cost_status": model_cost_status(self.model_id),
+                "usage_available": _usage_available(raw),
+            },
         )
 
     async def stream(
@@ -331,6 +357,7 @@ class OllamaProvider:
                 tier=ModelTier.FAST,
                 latency_ms=round((monotonic() - started) * 1000),
                 error=f"ollama_unavailable: {type(exc).__name__}",
+                provider_metadata={"local": True, "cost_status": "not_applicable"},
             )
         message = body.get("message", {}) if isinstance(body, Mapping) else {}
         text = str(message.get("content") or "") if isinstance(message, Mapping) else ""
@@ -347,7 +374,16 @@ class OllamaProvider:
             provider_request_id=str(body.get("created_at") or "") or None
             if isinstance(body, Mapping)
             else None,
-            provider_metadata={"local": True, "base_url": self.base_url},
+            provider_metadata={
+                "local": True,
+                "base_url": self.base_url,
+                "cost_status": "not_applicable",
+                "usage_available": (
+                    isinstance(body, Mapping)
+                    and "prompt_eval_count" in body
+                    and "eval_count" in body
+                ),
+            },
         )
         if schema is not None:
             try:
@@ -430,6 +466,12 @@ class OpenAIProvider:
         self.model = model
 
     async def generate(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
+        async def invoke(bounded_request: ModelRequest) -> ModelResponse:
+            return await self._generate(bounded_request, tier=tier)
+
+        return await invoke_with_evaluation_budget(self, request, invoke)
+
+    async def _generate(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
         started = monotonic()
         options: dict[str, Any] = {
             "model": self.model,
@@ -442,7 +484,14 @@ class OpenAIProvider:
             options["tool_choice"] = request.tool_choice
         if request.max_output_tokens is not None:
             options["max_output_tokens"] = request.max_output_tokens
-        result = await self.client.responses.create(**options)
+        if request.reasoning_effort is not None:
+            options["reasoning"] = {"effort": request.reasoning_effort}
+        call = self.client.responses.create(**options)
+        result = (
+            await asyncio.wait_for(call, timeout=request.latency_requirement_ms / 1000)
+            if request.latency_requirement_ms
+            else await call
+        )
         input_tokens, output_tokens, cached_tokens = _usage(result)
         return ModelResponse(
             provider=self.name,
@@ -456,9 +505,21 @@ class OpenAIProvider:
             estimated_cost=_cost(self.model, input_tokens, output_tokens, cached_tokens),
             latency_ms=round((monotonic() - started) * 1000),
             provider_request_id=getattr(result, "id", None),
+            provider_metadata={
+                "cost_status": model_cost_status(self.model),
+                "usage_available": _usage_available(result),
+            },
         )
 
     async def generate_structured(self, request: ModelRequest, *, tier: ModelTier) -> ModelResponse:
+        async def invoke(bounded_request: ModelRequest) -> ModelResponse:
+            return await self._generate_structured(bounded_request, tier=tier)
+
+        return await invoke_with_evaluation_budget(self, request, invoke)
+
+    async def _generate_structured(
+        self, request: ModelRequest, *, tier: ModelTier
+    ) -> ModelResponse:
         if request.response_schema is None:
             raise ValueError("structured model requests require response_schema")
         started = monotonic()
@@ -478,7 +539,14 @@ class OpenAIProvider:
                 parse_options[key] = options[key]
         if request.max_output_tokens is not None:
             parse_options["max_output_tokens"] = request.max_output_tokens
-        result = await self.client.responses.parse(**parse_options)
+        if request.reasoning_effort is not None:
+            parse_options["reasoning"] = {"effort": request.reasoning_effort}
+        call = self.client.responses.parse(**parse_options)
+        result = (
+            await asyncio.wait_for(call, timeout=request.latency_requirement_ms / 1000)
+            if request.latency_requirement_ms
+            else await call
+        )
         input_tokens, output_tokens, cached_tokens = _usage(result)
         sources = _response_sources(result)
         return ModelResponse(
@@ -494,7 +562,11 @@ class OpenAIProvider:
             estimated_cost=_cost(self.model, input_tokens, output_tokens, cached_tokens),
             latency_ms=round((monotonic() - started) * 1000),
             provider_request_id=getattr(result, "id", None),
-            provider_metadata={"source_urls": sources},
+            provider_metadata={
+                "source_urls": sources,
+                "cost_status": model_cost_status(self.model),
+                "usage_available": _usage_available(result),
+            },
         )
 
     def supports_tools(self) -> bool:
@@ -771,15 +843,21 @@ class ModelRouter:
             response: ModelResponse | None = None
             error: Exception | None = None
             try:
-                call = (
-                    provider.generate_structured(request, tier=tier)
-                    if structured
-                    else provider.generate(request, tier=tier)
-                )
-                timeout = request.latency_requirement_ms
-                response = (
-                    await asyncio.wait_for(call, timeout=timeout / 1000) if timeout else await call
-                )
+
+                async def invoke(bounded_request: ModelRequest) -> ModelResponse:
+                    call = (
+                        provider.generate_structured(bounded_request, tier=tier)
+                        if structured
+                        else provider.generate(bounded_request, tier=tier)
+                    )
+                    timeout = bounded_request.latency_requirement_ms
+                    return (
+                        await asyncio.wait_for(call, timeout=timeout / 1000)
+                        if timeout
+                        else await call
+                    )
+
+                response = await invoke_with_evaluation_budget(provider, request, invoke)
                 normalize = getattr(provider, "normalize_response", None)
                 if normalize is not None:
                     response = normalize(response, tier=tier)
@@ -801,6 +879,8 @@ class ModelRouter:
                     )
                     await self._observe(request, response, final, None)
                     return response
+            except EvaluationBudgetError:
+                raise
             except Exception as exc:
                 error = exc
                 reasons.append(_error_reason(exc))

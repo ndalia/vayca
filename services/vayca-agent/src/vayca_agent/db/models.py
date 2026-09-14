@@ -1030,6 +1030,53 @@ class ModelCall(UUIDMixin, TenantMixin, Base):
     )
 
 
+class EvalBudgetReservation(UUIDMixin, TenantMixin, Base):
+    """One committed reservation for one paid evaluation model call."""
+
+    __tablename__ = "evaluation_budget_reservations"
+    __table_args__ = (
+        CheckConstraint("reserved_cost_usd >= 0", name="ck_eval_budget_reserved_cost"),
+        CheckConstraint(
+            "settled_cost_usd IS NULL OR settled_cost_usd >= 0",
+            name="ck_eval_budget_settled_cost",
+        ),
+        CheckConstraint("input_bytes >= 0", name="ck_eval_budget_input_bytes"),
+        CheckConstraint(
+            "max_output_tokens BETWEEN 0 AND 2048",
+            name="ck_eval_budget_output_tokens",
+        ),
+        CheckConstraint(
+            "status IN ('reserved', 'settled', 'uncertain')",
+            name="ck_eval_budget_status",
+        ),
+        CheckConstraint(
+            "uncertainty_reason IS NULL OR uncertainty_reason IN "
+            "('provider_error', 'unknown_pricing', 'usage_unavailable')",
+            name="ck_eval_budget_uncertainty_reason",
+        ),
+        Index(
+            "ix_eval_budget_reservations_tenant_date",
+            "tenant_id",
+            "usage_date",
+        ),
+    )
+
+    usage_date: Mapped[date] = mapped_column(Date, nullable=False)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    model: Mapped[str] = mapped_column(String(200), nullable=False)
+    reserved_cost_usd: Mapped[Decimal] = mapped_column(
+        Numeric(12, 8), nullable=False, default=Decimal("0")
+    )
+    settled_cost_usd: Mapped[Decimal | None] = mapped_column(Numeric(12, 8), nullable=True)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default="reserved")
+    input_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    max_output_tokens: Mapped[int] = mapped_column(Integer, nullable=False)
+    actual_input_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actual_output_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    actual_cached_tokens: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    uncertainty_reason: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
 class UserFeedback(UUIDMixin, TenantMixin, Base):
     """Explicit or implicit feedback associated with an observable run."""
 

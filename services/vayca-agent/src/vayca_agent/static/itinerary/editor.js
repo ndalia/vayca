@@ -8,15 +8,19 @@ if (location.hash) {
   sessionStorage.setItem(storageKey, token);
 }
 const offlineDbName = 'vayca.itinerary.v1';
+const offlineSchemaVersion = 2;
 let offlineDbPromise;
 function offlineDb() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   if (!offlineDbPromise)
     offlineDbPromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open(offlineDbName, 1);
+      const request = indexedDB.open(offlineDbName, offlineSchemaVersion);
       request.onupgradeneeded = () => {
-        request.result.createObjectStore('snapshots', { keyPath: 'tripId' });
-        request.result.createObjectStore('mutations', { keyPath: 'requestId' });
+        const database = request.result;
+        if (!database.objectStoreNames.contains('snapshots'))
+          database.createObjectStore('snapshots', { keyPath: 'tripId' });
+        if (!database.objectStoreNames.contains('mutations'))
+          database.createObjectStore('mutations', { keyPath: 'requestId' });
       };
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
@@ -44,17 +48,61 @@ async function snapshotId() {
   for (const char of value) hash = (hash * 31 + char.charCodeAt(0)) | 0;
   return expectedTrip + ':' + hash.toString(16);
 }
+function hasOwn(value, key) {
+  return Boolean(value && Object.prototype.hasOwnProperty.call(value, key));
+}
+function currentBinding() {
+  const trip = view?.trip;
+  if (!trip || !expectedTrip || trip.id !== expectedTrip) return null;
+  if (!hasOwn(trip, 'actor_user_id') || !hasOwn(trip, 'access_mode')) return null;
+  return {
+    tripId: trip.id,
+    actorUserId: trip.actor_user_id || null,
+    accessId: hasOwn(trip, 'access_id') ? trip.access_id : null,
+    accessMode: trip.access_mode || null,
+  };
+}
+function mutationPath(path) {
+  return (
+    path.startsWith('/items') ||
+    path === '/reorder' ||
+    path === '/undo' ||
+    path.startsWith('/drafts/')
+  );
+}
+function boundBody(body) {
+  const binding = currentBinding();
+  return binding
+    ? {
+        ...body,
+        trip_id: binding.tripId,
+        actor_user_id: binding.actorUserId,
+        access_id: binding.accessId,
+        access_mode: binding.accessMode,
+      }
+    : body;
+}
 async function readSnapshot() {
   const db = await offlineDb();
   if (!db || !expectedTrip) return null;
   const id = await snapshotId();
-  return offlineRequest(db.transaction('snapshots').objectStore('snapshots'), (store) =>
-    store.get(id),
+  const snapshot = await offlineRequest(
+    db.transaction('snapshots').objectStore('snapshots'),
+    (store) => store.get(id),
   );
+  const trip = snapshot?.view?.trip;
+  return snapshot?.schemaVersion === offlineSchemaVersion &&
+    snapshot?.binding?.tripId === expectedTrip &&
+    hasOwn(trip, 'actor_user_id') &&
+    hasOwn(trip, 'access_mode')
+    ? snapshot
+    : null;
 }
 async function writeSnapshot(snapshot) {
   const db = await offlineDb();
   if (!db || !view?.trip?.id) return;
+  const binding = currentBinding();
+  if (!binding) return;
   const id = await snapshotId();
   const safeView = {
     trip: { ...view.trip },
@@ -62,29 +110,65 @@ async function writeSnapshot(snapshot) {
     warnings: [...(view.warnings || [])],
   };
   await offlineRequest(db.transaction('snapshots', 'readwrite').objectStore('snapshots'), (store) =>
-    store.put({ tripId: id, savedAt: new Date().toISOString(), view: safeView }),
+    store.put({
+      tripId: id,
+      schemaVersion: offlineSchemaVersion,
+      binding,
+      snapshotVersion: view.trip.revision,
+      savedAt: new Date().toISOString(),
+      view: safeView,
+    }),
   );
 }
 async function queuedMutations() {
   const db = await offlineDb();
   if (!db) return [];
-  return offlineRequest(db.transaction('mutations').objectStore('mutations'), (store) =>
+  const rows = await offlineRequest(db.transaction('mutations').objectStore('mutations'), (store) =>
     store.getAll(),
   );
+  const binding = currentBinding();
+  if (!binding) return [];
+  const credentialId = await snapshotId();
+  const eligible = [];
+  for (const row of rows) {
+    if (!['queued', 'conflict'].includes(row.status)) continue;
+    const valid =
+      row.schemaVersion === offlineSchemaVersion &&
+      row.credentialId === credentialId &&
+      row.tripId === binding.tripId &&
+      row.actorUserId === binding.actorUserId &&
+      row.accessId === binding.accessId &&
+      row.accessMode === binding.accessMode;
+    if (!valid) {
+      row.status = 'quarantined';
+      row.quarantineReason = 'legacy_or_different_itinerary_scope';
+      row.quarantinedAt = new Date().toISOString();
+      await updateMutation(row);
+      continue;
+    }
+    eligible.push(row);
+  }
+  return eligible;
 }
 async function queueMutation(path, options) {
   const db = await offlineDb();
-  if (!db) return false;
+  const binding = currentBinding();
+  if (!db || !binding) return false;
   const body = JSON.parse(options.body);
+  const credentialId = await snapshotId();
   await offlineRequest(db.transaction('mutations', 'readwrite').objectStore('mutations'), (store) =>
     store.put({
       requestId: body.request_id || body.expected_revision + ':' + path,
+      schemaVersion: offlineSchemaVersion,
       path,
       method: options.method,
       body,
       baseRevision: body.expected_revision || view.trip.revision,
-      actorUserId: view.trip.actor_user_id || null,
-      accessId: view.trip.access_id || null,
+      tripId: binding.tripId,
+      actorUserId: binding.actorUserId,
+      accessId: binding.accessId,
+      accessMode: binding.accessMode,
+      credentialId,
       status: 'queued',
       queuedAt: new Date().toISOString(),
     }),
@@ -199,19 +283,25 @@ function mapsLinks(item, previous) {
   return links.filter((link) => link.url.length <= 2048);
 }
 async function api(path = '', options = {}) {
+  const isMutation = Boolean(options.method && options.method !== 'GET' && mutationPath(path));
+  const requestOptions = { ...options };
+  if (isMutation && typeof options.body === 'string') {
+    try {
+      requestOptions.body = JSON.stringify(boundBody(JSON.parse(options.body)));
+    } catch (_error) {
+      requestOptions.body = options.body;
+    }
+  }
   let response;
   try {
     response = await fetch('/itinerary/api' + path, {
-      ...options,
+      ...requestOptions,
       cache: 'no-store',
       headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
     });
   } catch (error) {
-    if (
-      options.method &&
-      ['/items', '/items/', '/reorder'].some((prefix) => path.startsWith(prefix))
-    ) {
-      const queued = await queueMutation(path, options);
+    if (isMutation) {
+      const queued = await queueMutation(path, requestOptions);
       if (queued) {
         const offlineError = new Error('Offline. Your VAYCA plan change is queued to sync.');
         offlineError.queued = true;
@@ -282,6 +372,13 @@ async function flushMutations() {
           row.conflictAt = new Date().toISOString();
           await updateMutation(row);
           conflictChoice(row);
+          break;
+        }
+        if (response.status === 401 || response.status === 403) {
+          row.status = 'quarantined';
+          row.quarantineReason = 'access_rejected';
+          row.quarantinedAt = new Date().toISOString();
+          await updateMutation(row);
           break;
         }
         if (!response.ok) break;
@@ -426,7 +523,11 @@ function applyLocalOrder(day, orderedIds) {
 function moveItem(day, sourceId, targetId, before = true) {
   if (savingReorder) return;
   const items = dayItems(day);
-  if (!items.some((item) => item.id === sourceId && canReorder(item))) return;
+  if (
+    !items.some((item) => item.id === sourceId && canReorder(item)) ||
+    !items.some((item) => item.id === targetId && canReorder(item))
+  )
+    return;
   const ordered = reorderItems(items, sourceId, targetId, before);
   if (ordered.map((item) => item.id).join() === items.map((item) => item.id).join()) return;
   applyLocalOrder(
@@ -1092,8 +1193,16 @@ function dayMap(stops, transport = 'walking') {
   figure.append(caption);
   return figure;
 }
-async function saveDay(plans) {
-  for (const plan of plans) await api('/items', { method: 'POST', body: JSON.stringify(plan) });
+async function saveDay(draft, day, approvalRequestId) {
+  const draftId = draft?.draft_id || draft?.id;
+  if (!draftId || !draft.version) throw new Error('This draft is missing its durable version.');
+  return api(
+    '/drafts/' + encodeURIComponent(draftId) + '/days/' + encodeURIComponent(day) + '/approve',
+    {
+      method: 'POST',
+      body: JSON.stringify({ draft_version: draft.version, request_id: approvalRequestId }),
+    },
+  );
 }
 function applyLocalPlan(data) {
   const local = {
@@ -1453,16 +1562,8 @@ function renderRecommendations(result) {
               'hint',
             ),
           );
-        const scheduledPlans = (day.schedule || []).map((stop) => ({
-          ...recommendationPlan(
-            result.options[stop.option_index],
-            day.date,
-            stop,
-            view.trip.timezone,
-          ),
-          request_id: crypto.randomUUID(),
-        }));
-        if (scheduledPlans.length) {
+        if ((day.schedule || []).length) {
+          const approvalRequestId = crypto.randomUUID();
           const approval = element('div', null, 'day-approval');
           const approve = element('button', 'Approve this day', 'primary');
           const status = element('p', '', 'hint');
@@ -1474,12 +1575,16 @@ function renderRecommendations(result) {
               .forEach((button) => (button.disabled = true));
             status.textContent = 'Saving your day…';
             try {
-              await saveDay(scheduledPlans);
+              await saveDay(result, day.date, approvalRequestId);
               savingDay = false;
               await load();
               $('message').textContent = 'Day approved. Your stops are saved.';
             } catch (error) {
-              status.textContent = error.message + ' Any saved stops are kept; retry to finish.';
+              if (error.queued) {
+                status.textContent =
+                  'Saved on this device. The day approval will sync when you reconnect.';
+                $('message').textContent = 'Day approval queued to sync when you reconnect.';
+              } else status.textContent = error.message + ' Retry to finish.';
             } finally {
               savingDay = false;
               $('workspace')

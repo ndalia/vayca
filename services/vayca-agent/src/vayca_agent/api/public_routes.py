@@ -2,8 +2,34 @@
 
 import re
 
+UUID_PATH = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+
 
 def allowed(method: str, path: str) -> bool:
+    # These handlers still enforce operator authentication or itinerary access tokens.
+    if method == "GET" and (
+        path in {"/v1/admin/lab/suites", "/v1/admin/lab/history"}
+        or re.fullmatch(r"/v1/admin/lab/evaluations/" + UUID_PATH, path)
+    ):
+        return True
+    if method == "POST" and (
+        path
+        in {
+            "/v1/admin/lab/evaluations",
+            "/v1/admin/lab/calibration",
+            "/v1/admin/lab/comparison",
+            "/v1/admin/lab/regression",
+            "/itinerary/api/undo",
+        }
+        or re.fullmatch(
+            r"/v1/admin/lab/candidates/" + UUID_PATH + r"/(?:approve|reject|release)", path
+        )
+        or re.fullmatch(r"/v1/admin/lab/cases/[A-Za-z0-9_.:-]{1,200}/accept", path)
+        or re.fullmatch(
+            r"/itinerary/api/drafts/" + UUID_PATH + r"/days/\d{4}-\d{2}-\d{2}/approve", path
+        )
+    ):
+        return True
     if path == "/webhooks/whatsapp":
         return method in {"GET", "POST"}
     if method == "GET" and re.fullmatch(r"/v1/shares/[A-Za-z0-9_-]+", path):

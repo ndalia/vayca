@@ -16,6 +16,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY services/vayca-agent/src ./src
 COPY services/vayca-agent/migrations ./migrations
 COPY services/vayca-agent/scripts ./scripts
+COPY services/vayca-agent/evals ./evals
 COPY services/vayca-agent/alembic.ini ./alembic.ini
 COPY services/vayca-agent/docker ./docker
 COPY marketing ./marketing
@@ -36,6 +37,7 @@ COPY --from=builder --chown=vayca:vayca /app/.venv /app/.venv
 COPY --from=builder --chown=vayca:vayca /app/src /app/src
 COPY --from=builder --chown=vayca:vayca /app/migrations /app/migrations
 COPY --from=builder --chown=vayca:vayca /app/scripts /app/scripts
+COPY --from=builder --chown=vayca:vayca /app/evals /app/evals
 COPY --from=builder --chown=vayca:vayca /app/alembic.ini /app/alembic.ini
 COPY --from=builder --chown=vayca:vayca /app/docker /app/docker
 COPY --from=builder --chown=vayca:vayca /app/marketing /app/marketing

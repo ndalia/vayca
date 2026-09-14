@@ -116,6 +116,10 @@ def test_ci_jobs_require_database_editor_and_secret_checks():
     assert "uv run --frozen ruff check src tests scripts evals" in shared_gate
     assert "uv run --frozen ruff format --check src tests scripts evals" in shared_gate
     assert (
+        "uv run --frozen pytest -q tests/integration/test_traveler_harness.py --tb=short"
+        in shared_gate
+    )
+    assert (
         "sudo apt-get update && sudo apt-get install -y postgresql-client gettext-base" in commands
     )
     assert "uv run --frozen pytest -q --tb=short" in shared_gate
@@ -136,3 +140,9 @@ def test_ci_refuses_missing_database():
     )
     assert result.returncode != 0
     assert b"CI requires TEST_DATABASE_URL" in result.stderr
+
+
+def test_agent_dockerfile_copies_evals_into_builder_and_runtime():
+    dockerfile = (SERVICE / "Dockerfile").read_text()
+    assert "COPY services/vayca-agent/evals ./evals" in dockerfile
+    assert "COPY --from=builder --chown=vayca:vayca /app/evals /app/evals" in dockerfile

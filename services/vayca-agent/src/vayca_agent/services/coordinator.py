@@ -97,6 +97,9 @@ _TELEMETRY_FIELDS = {
     "pending_question",
     "selected_trip_id",
     "superseded",
+    "handler",
+    "active_flow_id",
+    "flow_type",
 }
 
 
@@ -1283,7 +1286,7 @@ class ApplicationCoordinator:
         # Operational telemetry must not turn a successful user reply into a retry.
         try:
             async with self._unit_of_work() as uow:
-                if event == "turn_decision":
+                if event in {"turn_decision", "turn_dispatch"}:
                     run_id = _optional_uuid(details.get("run_id"))
                     if run_id is not None:
                         run = await uow.session.scalar(
@@ -1295,11 +1298,20 @@ class ApplicationCoordinator:
                         )
                         if run is not None:
                             run.routing_decision = {
-                                "route": details.get("route"),
-                                "reason_codes": list(details.get("reason_codes") or []),
-                                "pending_question": details.get("pending_question"),
-                                "selected_trip_id": details.get("selected_trip_id"),
-                                "superseded": bool(details.get("superseded", False)),
+                                **(run.routing_decision or {}),
+                                **(
+                                    {"handler": details.get("handler")}
+                                    if event == "turn_dispatch"
+                                    else {
+                                        "route": details.get("route"),
+                                        "reason_codes": list(details.get("reason_codes") or []),
+                                        "pending_question": details.get("pending_question"),
+                                        "selected_trip_id": details.get("selected_trip_id"),
+                                        "superseded": bool(details.get("superseded", False)),
+                                        "active_flow_id": details.get("active_flow_id"),
+                                        "flow_type": details.get("flow_type"),
+                                    }
+                                ),
                             }
                 await _repo(uow).create_audit_log(
                     envelope.tenant_id,

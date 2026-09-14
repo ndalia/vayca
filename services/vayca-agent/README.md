@@ -116,18 +116,68 @@ location); it does not invent a document when the app cannot be imported.
 ## Agent Lab
 
 The private operator Agent Lab exercises the same durable private inbox without
-WhatsApp or email. Enable it alongside the existing admin credentials:
+WhatsApp or email. Migrate application tables and create the separate LangGraph
+checkpoint tables explicitly before starting it; the launcher only verifies
+those prerequisites:
 
 ```sh
-AGENT_LAB_ENABLED=true ADMIN_USERNAME=operator ADMIN_PASSWORD='local-only' \
-  uv run python scripts/run_api.py
-uv run python scripts/run_inbox_worker.py --tenant-id 00000000-0000-0000-0000-00000000a001
+uv run alembic upgrade head
+uv run python -c 'import asyncio; from vayca_agent.db.checkpoints import setup_checkpoints; asyncio.run(setup_checkpoints())'
+ADMIN_USERNAME=operator ADMIN_PASSWORD='local-only' uv run python scripts/run_lab.py
 ```
 
+`run_lab.py` binds to `127.0.0.1` by default, forces the API into enabled
+synthetic-only mode, starts the API and the lab inbox worker, and waits for
+`/health` then `/ready`. It does not run migrations, create checkpoint tables,
+seed a session, restart failed processes, or print credentials/connection
+strings. Pass `--host` only for a trusted private network; the operator UI is
+protected by the existing HTTP Basic Auth credentials and a non-loopback bind
+prints a warning.
+
+Before starting the runtime, the dependency-free DOM contract check can be run
+without a database:
+
+```sh
+uv run python scripts/run_lab.py --check-dom
+```
+
+It verifies every static `$('id')` binding in `app.js` has a matching element in
+the Lab HTML.
+
 Open `/admin/lab`, choose deterministic mock mode, and start with `Plan my trip`.
-The lab creates server-owned synthetic identities, polls the durable job, keeps
-actions approval-gated, and exports reviewed JSONL cases. Mock mode skips model
-calls; live mode is available only when the existing model router is configured.
+The four native-button tabs separate Overview, Playground, Evaluations, and
+Improvements. Overview reads persisted rows from
+`GET /v1/admin/lab/history?session_id=...`; while an evaluation POST is pending,
+the browser refreshes that history about every two seconds so completed case
+rows appear without claiming the run is finished. The UI shows hard-pass status,
+failure details, and cost status; an unavailable model-call cost is shown as
+`Unavailable`, never as zero. The separate evaluation budget ledger shows
+`used`, `reserved`, `remaining`, and `limit` values.
+
+Evaluations submit `session_id`, `suite_id`, `case_ids`, `execution_mode`
+(`mock`/`live`), `judge_mode` (`none`/`openai`/`ollama`), `purpose=regression`,
+and an optional calibration ID. Comparison selects baseline and candidate
+evaluation IDs and a calibration ID. Calibration uploads exactly 40 reviewed,
+balanced examples as JSON. The active dataset version defaults to
+`VAYCA_EVAL_CALIBRATION_DATASET_VERSION=operator-reviewed-v1`; the server accepts
+calibration only when the version matches, a dataset hash is present, and the
+bound prompt/model/rubric/policy evidence still matches. Changing the dataset
+version requires a new calibration, as do prompt, model, or rubric changes.
+
+Negative feedback may create a draft regression candidate with source session/run
+references but no copied raw feedback text. A draft regression cannot be
+approved blindly: use **Review in Playground**, inspect the source conversation,
+enter the expected JSON artifact, check the reviewed box, and submit
+`POST /v1/admin/lab/regression`. That endpoint creates the Git-reviewable case;
+it does not edit Git or prompts. Mock mode skips model calls; live mode is
+available only when the existing model router is configured.
+
+Candidate release controls only record operator evidence through
+`POST /v1/admin/lab/candidates/{id}/release`. They require the approved → merged
+→ deployed sequence and the same evaluated 40-character commit. The recorded
+evidence includes `operator_attested=true` and `synthetic_smoke=unverified`;
+the UI never invokes Git or deploys code.
+
 Replay an exported case with:
 
 ```sh
@@ -144,10 +194,11 @@ uv run python scripts/run_traveler_eval.py --mode ollama --calibration-ok --json
 
 Mock mode is the pull-request gate and makes zero model calls. Ollama mode is
 local and reports `blocked` when Ollama is unavailable; semantic results remain
-`unverified` until the operator calibration set is accepted. OpenAI comparison
-requires `VAYCA_EVAL_CLOUD_ENABLED=true`, is capped at three cases, and is never
-an automatic fallback. Set `VAYCA_EVAL_DAILY_CLOUD_BUDGET_USD` to its hard daily
-estimate cap.
+`unverified` until the operator calibration set is accepted. Cloud evaluation
+is disabled by default. Enable it explicitly with the existing server-side
+`OPENAI_API_KEY` only after the local mock suite passes; it is never an
+automatic fallback. `VAYCA_EVAL_DAILY_CLOUD_BUDGET_USD` is the bounded ledger
+limit for paid evaluation reservations and settled use.
 
 Feedback is review input, not truth. The lab does not auto-promote corrections,
 modify prompts, send external messages, or create new persistence tables.

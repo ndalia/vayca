@@ -14,6 +14,21 @@ function money(value) {
   return currency.format(Number(value || 0));
 }
 
+function reportCostUnavailable(data) {
+  return Number(data?.totals?.unpriced_model_calls || 0) > 0;
+}
+
+function costText(value, unavailable = false) {
+  return unavailable || value == null ? 'Unavailable' : money(value);
+}
+
+function itemCostText(item, unavailable = false) {
+  return costText(
+    item?.cost_usd,
+    unavailable || item?.cost_status === 'unknown' || item?.cost_status === 'unavailable',
+  );
+}
+
 function number(value) {
   return integer.format(Number(value || 0));
 }
@@ -142,9 +157,18 @@ function populateFilters(data) {
 function renderMetrics(data) {
   const totals = data.totals || {};
   const health = data.observability || {};
+  const costUnavailable = reportCostUnavailable(data);
   const metrics = [
-    ['Known estimate', money(totals.known_cost_usd), `${number(totals.events)} measured events`],
-    ['Model calls', number(totals.model_calls), `${money(totals.model_cost_usd)} model estimate`],
+    [
+      'Known estimate',
+      costText(totals.known_cost_usd, costUnavailable),
+      `${number(totals.events)} measured events`,
+    ],
+    [
+      'Model calls',
+      number(totals.model_calls),
+      `${costText(totals.model_cost_usd, costUnavailable)} model estimate`,
+    ],
     [
       'Provider calls',
       number(totals.provider_calls),
@@ -186,7 +210,7 @@ function renderMetrics(data) {
   });
 }
 
-function renderBars(targetId, items, labelFor, valueFor) {
+function renderBars(targetId, items, labelFor, valueFor, unavailable = false) {
   const target = clear(targetId);
   if (!items.length) {
     const empty = document.createElement('p');
@@ -204,7 +228,7 @@ function renderBars(targetId, items, labelFor, valueFor) {
     const name = document.createElement('span');
     name.textContent = labelFor(item);
     const amount = document.createElement('span');
-    amount.textContent = money(valueFor(item));
+    amount.textContent = itemCostText(item, unavailable);
     label.append(name, amount);
     const track = document.createElement('div');
     track.className = 'bar-track';
@@ -223,12 +247,14 @@ function renderDaily(data) {
     [...(data.daily || [])].reverse(),
     (item) => `${item.date} · ${number(item.events)} events`,
     (item) => item.cost_usd,
+    reportCostUnavailable(data),
   );
 }
 
 function renderProviders(data) {
   const target = clear('providers');
   const items = data.by_provider || [];
+  const costUnavailable = reportCostUnavailable(data);
   if (!items.length) {
     const empty = document.createElement('p');
     empty.className = 'empty';
@@ -244,7 +270,7 @@ function renderProviders(data) {
     label.className = 'bar-label';
     const filter = button(item.label, 'provider', item.label, 'link-button bar-link');
     const amount = document.createElement('span');
-    amount.textContent = money(item.cost_usd);
+    amount.textContent = itemCostText(item, costUnavailable);
     label.append(filter, amount);
     const track = document.createElement('div');
     track.className = 'bar-track';
@@ -271,6 +297,7 @@ function renderCoverage(data) {
 
 function renderTables(data) {
   const query = $('search').value.trim().toLowerCase();
+  const costUnavailable = reportCostUnavailable(data);
   const tasks = clear('tasks');
   (data.by_task || []).forEach((item) => {
     if (!matches(item.label, query)) return;
@@ -279,7 +306,7 @@ function renderTables(data) {
         [item.label],
         [number(item.calls)],
         [number(item.input_tokens + item.output_tokens)],
-        [money(item.cost_usd), 'money'],
+        [itemCostText(item, costUnavailable), 'money'],
       ]),
     );
   });
@@ -293,7 +320,7 @@ function renderTables(data) {
         [item.label],
         [number(item.events)],
         [number(item.calls)],
-        [money(item.cost_usd), 'money'],
+        [itemCostText(item, costUnavailable), 'money'],
       ]),
     );
   });
@@ -309,7 +336,7 @@ function renderTables(data) {
         [percent(user.success_rate_pct)],
         [duration(user.avg_latency_ms)],
         [number(user.retries)],
-        [money(user.cost_usd), 'money'],
+        [itemCostText(user, costUnavailable), 'money'],
       ]),
     );
   });
@@ -334,7 +361,7 @@ function renderTables(data) {
         ],
         [number(run.steps)],
         [duration(run.latency_ms)],
-        [money(run.cost_usd), 'money'],
+        [itemCostText(run, costUnavailable), 'money'],
         trace,
       ]),
     );
@@ -368,7 +395,7 @@ function renderTables(data) {
         user,
         provider,
         [event.task],
-        [money(event.amount_usd), 'money'],
+        [itemCostText({ cost_usd: event.amount_usd, cost_status: event.cost_status }), 'money'],
         [event.status || '—', event.status === 'failed' ? 'status-cell failed' : 'status-cell'],
       ]),
     );
@@ -399,7 +426,7 @@ function renderTrace(trace) {
   [
     ['User', `${run.user_name || 'Unknown user'} · ${run.contact || shortId(run.user_id)}`],
     ['Status', run.status],
-    ['Cost', money(run.cost_usd)],
+    ['Cost', itemCostText(run)],
     ['Latency', duration(run.latency_ms)],
     ['Events', number(run.events)],
     ['Steps', number(run.steps)],
@@ -426,7 +453,7 @@ function renderTrace(trace) {
       ['Provider', item.provider],
       ['Model', item.model],
       ['Outcome', item.outcome],
-      ['Cost', money(item.cost_usd)],
+      ['Cost', itemCostText(item)],
       ['Latency', duration(item.latency_ms)],
       ['Retries', item.retry_count],
       ['Redaction', item.redaction_status],

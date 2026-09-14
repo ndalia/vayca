@@ -6,7 +6,15 @@ from datetime import UTC, datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
-from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AliasChoices,
+    BaseModel,
+    ConfigDict,
+    Field,
+    HttpUrl,
+    field_validator,
+    model_validator,
+)
 
 from vayca_agent.domain.enums import Channel
 from vayca_agent.domain.messages import MessageAttachment
@@ -176,6 +184,39 @@ class AgentLabEvaluationRequest(APIRequestModel):
     case_ids: list[str] = Field(default_factory=list, max_length=50)
     session_id: UUID | None = None
     calibration_ok: bool = False
+    execution_mode: Literal["mock", "live"] = "mock"
+    judge_mode: Literal["none", "openai", "ollama"] | None = None
+    purpose: Literal["regression", "replay"] = "regression"
+    calibration_id: UUID | None = None
+
+
+class AgentLabComparisonRequest(APIRequestModel):
+    session_id: UUID
+    baseline_ids: list[UUID] = Field(min_length=1, max_length=100)
+    candidate_ids: list[UUID] = Field(min_length=1, max_length=100)
+    calibration_id: UUID
+
+
+class AgentLabCalibrationRequest(APIRequestModel):
+    session_id: UUID
+    examples: list[dict[str, Any]] = Field(min_length=40, max_length=100)
+    dataset_version: str = Field(min_length=1, max_length=120)
+
+
+class AgentLabRegressionRequest(APIRequestModel):
+    session_id: UUID
+    expected: dict[str, Any]
+    note: str = Field(default="", max_length=1000)
+    reviewed: bool = False
+
+
+class AgentLabReleaseRequest(APIRequestModel):
+    session_id: UUID
+    status: Literal["merged", "deployed"]
+    commit: str = Field(pattern=r"^[0-9a-f]{40}$")
+    review_url: HttpUrl
+    deployment_url: HttpUrl | None = None
+    rollback_commit: str | None = Field(default=None, pattern=r"^[0-9a-f]{40}$")
 
 
 class AgentLabCandidateDecisionRequest(APIRequestModel):
@@ -207,11 +248,15 @@ __all__ = [
     "ApprovalResponse",
     "AccessSessionRequest",
     "AgentLabApprovalRequest",
+    "AgentLabCalibrationRequest",
     "AgentLabCandidateDecisionRequest",
+    "AgentLabComparisonRequest",
     "AgentLabEvaluationRequest",
     "AgentLabExportRequest",
     "AgentLabFeedbackRequest",
     "AgentLabMessageRequest",
+    "AgentLabReleaseRequest",
+    "AgentLabRegressionRequest",
     "AgentLabSessionRequest",
     "EventRequest",
     "FriendRequestCreate",
