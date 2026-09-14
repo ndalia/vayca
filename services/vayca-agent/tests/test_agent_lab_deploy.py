@@ -50,8 +50,14 @@ def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
     assert "--no-allow-unauthenticated" not in service
     assert "--iap" not in service
     service_env = next(value for value in service if value.startswith("--set-env-vars="))
+    job_env = next(value for value in job if value.startswith("--set-env-vars="))
     assert "AGENT_LAB_ONLY=true" in service_env
     assert "AGENT_LAB_WORKER_JOB_NAME=vayca-agent-lab-worker" in service_env
+    assert "VAYCA_MODEL_FAST=openai:gpt-4o-mini" in service_env
+    assert "VAYCA_MODEL_FAST=openai:gpt-4o-mini" in job_env
+    assert "VAYCA_EVAL_CLOUD_ENABLED=true" in service_env
+    assert "VAYCA_EVAL_JUDGE_MODEL=openai:gpt-5.6-luna" in service_env
+    assert "VAYCA_EVAL_COMPARATOR_MODEL=openai:gpt-5.6-luna" in service_env
     assert all("WHATSAPP" not in value for value in service + job)
     assert any(
         command[:4] == ["run", "jobs", "add-iam-policy-binding", "vayca-agent-lab-worker"]

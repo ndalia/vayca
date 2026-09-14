@@ -195,7 +195,8 @@ uv run python scripts/run_traveler_eval.py --mode ollama --calibration-ok --json
 Mock mode is the pull-request gate and makes zero model calls. Ollama mode is
 local and reports `blocked` when Ollama is unavailable; semantic results remain
 `unverified` until the operator calibration set is accepted. Cloud evaluation
-is disabled by default. Enable it explicitly with the existing server-side
+is disabled by default in local configuration. The hosted Agent Lab deployment
+enables bounded OpenAI evaluation with the existing server-side
 `OPENAI_API_KEY` only after the local mock suite passes; it is never an
 automatic fallback. `VAYCA_EVAL_DAILY_CLOUD_BUDGET_USD` is the bounded ledger
 limit for paid evaluation reservations and settled use.

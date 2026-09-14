@@ -196,6 +196,30 @@ def _content(value: Any) -> str:
     return "" if content is None else str(content)
 
 
+def _openai_messages(messages: Any) -> list[dict[str, Any]]:
+    values = (
+        messages
+        if isinstance(messages, Sequence) and not isinstance(messages, (str, bytes))
+        else [messages]
+    )
+    result = []
+    for value in values:
+        if isinstance(value, Mapping):
+            result.append(dict(value))
+            continue
+        if isinstance(value, (tuple, list)) and len(value) == 2:
+            role, content = value
+        else:
+            role, content = "user", value
+        result.append(
+            {
+                "role": {"human": "user", "ai": "assistant"}.get(str(role), str(role)),
+                "content": _content(content),
+            }
+        )
+    return result
+
+
 def _cost(model: str, input_tokens: int, output_tokens: int, cached_tokens: int) -> Decimal:
     """Keep the legacy numeric field while exposing unknown pricing explicitly."""
 
@@ -475,7 +499,7 @@ class OpenAIProvider:
         started = monotonic()
         options: dict[str, Any] = {
             "model": self.model,
-            "input": request.messages,
+            "input": _openai_messages(request.messages),
             "store": False,
         }
         if request.tool_definitions:
@@ -528,7 +552,7 @@ class OpenAIProvider:
             "model": self.model,
             "store": False,
             "text_format": request.response_schema,
-            "input": request.messages,
+            "input": _openai_messages(request.messages),
         }
         if request.tool_definitions:
             parse_options["tools"] = list(request.tool_definitions)

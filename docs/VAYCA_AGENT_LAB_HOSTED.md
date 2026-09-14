@@ -93,9 +93,10 @@ prove that schema or worker readiness gates passed.
    while the POST is pending; the UI does not claim the evaluation finished
    until that POST resolves.
 7. Use a fresh `Live` session only when a model provider is configured. Run
-   Ollama locally when possible. Cloud evaluation remains disabled by default;
-   enable it explicitly with the existing server-side `OPENAI_API_KEY` only
-   after local mock evidence passes.
+   Ollama locally when possible. The hosted deploy enables bounded cloud
+   evaluation with the existing server-side `OPENAI_API_KEY`; local defaults
+   remain disabled. Select `Live` execution plus `OpenAI judge` only after the
+   mock evidence passes.
 
 Calibration uses the active
 `VAYCA_EVAL_CALIBRATION_DATASET_VERSION`, defaulting to

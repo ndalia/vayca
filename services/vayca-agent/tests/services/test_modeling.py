@@ -184,4 +184,5 @@ async def test_openai_provider_forwards_low_reasoning_and_usage_metadata():
 
     assert calls[0]["reasoning"] == {"effort": "low"}
     assert calls[0]["max_output_tokens"] == 2048
+    assert calls[0]["input"] == [{"role": "user", "content": "hello"}]
     assert response.provider_metadata == {"cost_status": "known", "usage_available": True}

@@ -526,6 +526,7 @@
 
   function render(view) {
     const mode = view.mode || view.execution_mode || 'mock';
+    if (mode === 'mock' || mode === 'live') $('mode').value = mode;
     const sessionText = `${mode} · ${shortId(view.session_id)}`;
     $('session-label').textContent = sessionText;
     $('overview-session-mode').textContent = mode;
@@ -1052,6 +1053,38 @@
       state.polling = false;
       updateActionState();
     }
+  }
+
+  async function processWorkerResult(result) {
+    const triggerStatus = result.worker_trigger?.status;
+    if (triggerStatus === 'failed') {
+      setStatus('Worker start failed; retrying the durable job…', true);
+      const retry = await request(
+        `/v1/admin/lab/jobs/${result.work_id}/trigger?session_id=${encodeURIComponent(state.sessionId)}`,
+        { method: 'POST' },
+      );
+      if (retry.status !== 'started') {
+        setStatus(
+          `Worker unavailable (${retry.status || 'unknown'}); the durable job was retained.`,
+          true,
+        );
+        await refresh();
+        return;
+      }
+    } else if (triggerStatus !== 'started') {
+      setStatus(
+        triggerStatus === 'not_configured'
+          ? 'Worker is not configured; the durable job was retained.'
+          : `Worker could not be started (${triggerStatus || 'unknown'}); the durable job was retained.`,
+        true,
+      );
+      await refresh();
+      return;
+    } else {
+      setStatus('Queued on the durable inbox…');
+    }
+    if (result.status_url) await poll(result.status_url);
+    else await refresh();
   }
 
   async function create(mode = $('mode').value) {
@@ -1699,14 +1732,7 @@
           body: JSON.stringify({ approved, response: '' }),
         },
       );
-      if (result.worker_trigger?.status === 'failed') {
-        await request(
-          `/v1/admin/lab/jobs/${result.work_id}/trigger?session_id=${encodeURIComponent(state.sessionId)}`,
-          { method: 'POST' },
-        );
-      }
-      if (result.status_url) await poll(result.status_url);
-      else await refresh();
+      await processWorkerResult(result);
     } catch (error) {
       setStatus(error.message, true);
     }
@@ -1848,16 +1874,7 @@
           body: JSON.stringify({ text }),
         },
       );
-      if (result.worker_trigger?.status === 'failed') {
-        setStatus('Worker start failed; retrying the durable job…', true);
-        await request(
-          `/v1/admin/lab/jobs/${result.work_id}/trigger?session_id=${encodeURIComponent(state.sessionId)}`,
-          { method: 'POST' },
-        );
-      } else {
-        setStatus('Queued on the durable inbox…');
-      }
-      await poll(result.status_url);
+      await processWorkerResult(result);
     } catch (error) {
       setStatus(error.message, true);
     }
