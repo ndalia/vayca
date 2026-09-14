@@ -151,6 +151,10 @@ prompt, model, or rubric changes do. Run the local mock suite first. Cloud
 evaluation remains disabled by default; enable it explicitly with the existing
 server-side `OPENAI_API_KEY` only after that mock pass, never from browser code.
 
+For the isolated, stdio-MCP travel-replanning experiment and its bounded
+synthetic variations, see
+[services/vayca-agent/docs/VAYCA_LAB.md](services/vayca-agent/docs/VAYCA_LAB.md).
+
 ## Places knowledge foundation
 
 The travel agent now has an opt-in local-first Places API with FSQ Parquet ingestion,

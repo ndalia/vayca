@@ -86,7 +86,7 @@ def is_replan_request(text: str) -> bool:
             r"\b(?:replan|re-plan|less walking|avoid walking|make .{0,25}easier|"
             r"i(?:'m| am) tired|running late|running early|cheaper|lower spend|"
             r"unexpected spend|keep\s+(?:the\s+)?(?:dinner|lunch|breakfast|hotel|flight)|"
-            r"keep .{0,50}(?:fixed|unchanged|as is))\b",
+            r"keep .{0,50}(?:fixed|unchanged|as is|exactly\s+as\s+it\s+is))\b",
             lowered,
         )
     )

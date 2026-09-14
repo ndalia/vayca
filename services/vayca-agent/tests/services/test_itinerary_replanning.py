@@ -64,6 +64,17 @@ def test_replan_parser_is_request_scoped_and_keeps_named_commitment():
     assert (intent.window_start, intent.window_end) == (720, 1080)
 
 
+def test_replan_parser_accepts_explicit_timed_commitment_request():
+    intent = parse_replan_request(
+        "Our train now gets in at 4:00. Please repair the afternoon, "
+        "but keep our 7:30 dinner exactly as it is. Don't book or cancel anything."
+    )
+
+    assert intent is not None
+    assert any("dinner" in term for term in intent.preserve_terms)
+    assert (intent.window_start, intent.window_end) == (720, 1080)
+
+
 def test_replan_reuses_sourced_options_inside_window_and_preserves_dinner():
     options = [
         {

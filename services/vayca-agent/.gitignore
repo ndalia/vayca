@@ -9,4 +9,6 @@ __pycache__/
 *.py[cod]
 dist/
 var/
+lab/runs/
+lab/batches/
 .coverage

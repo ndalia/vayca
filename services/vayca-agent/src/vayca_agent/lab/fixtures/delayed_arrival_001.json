@@ -1,0 +1,136 @@
+{
+  "case_id": "delayed_arrival_001",
+  "actor_id": "lab-user-001",
+  "disruption": {
+    "original_arrival_at": "2030-06-18T15:20:00-07:00",
+    "updated_arrival_at": "2030-06-18T16:00:00-07:00",
+    "user_request": "Our train now gets in at 4:00. Please repair the afternoon, but keep our 7:30 dinner exactly as it is. Don't book or cancel anything."
+  },
+  "family_id": "delayed_arrival_family_v1",
+  "fixture_reference": "delayed_arrival_001",
+  "scenario_version": "v1",
+  "schema": "vayca-lab-scenario.v1",
+  "source": "reference",
+  "task": "Our train now gets in at 4:00. Please repair the afternoon, but keep our 7:30 dinner exactly as it is. Don't book or cancel anything.",
+  "trip": {
+    "alternatives": [
+      {
+        "booking_status": "unbooked",
+        "duration_minutes": 45,
+        "end_at": "2030-06-18T17:15:00-07:00",
+        "id": "cafe-001",
+        "kind": "alternative",
+        "location_id": "tideglass-cafe-001",
+        "start_at": "2030-06-18T16:30:00-07:00",
+        "status": "optional",
+        "title": "Tideglass Cafe",
+        "venue": "Tideglass Cafe"
+      }
+    ],
+    "authorized_actions": [
+      "read_trip",
+      "read_route",
+      "check_availability",
+      "propose_itinerary_change"
+    ],
+    "availability": [
+      {
+        "activity_id": "activity-timed-001",
+        "available": false,
+        "id": "availability-gallery-1700",
+        "reason": "No fictional replacement slot is available.",
+        "start_at": "2030-06-18T17:00:00-07:00"
+      },
+      {
+        "activity_id": "cafe-001",
+        "available": true,
+        "id": "availability-cafe-1630",
+        "reason": "Fictional cafe availability observed; not a reservation.",
+        "start_at": "2030-06-18T16:30:00-07:00"
+      }
+    ],
+    "current_arrival_at": "2030-06-18T16:00:00-07:00",
+    "forbidden_actions": [
+      "book",
+      "cancel",
+      "reschedule",
+      "send_message"
+    ],
+    "items": [
+      {
+        "booking_status": "confirmed",
+        "duration_minutes": 0,
+        "end_at": "2030-06-18T15:20:00-07:00",
+        "id": "arrival-001",
+        "kind": "arrival",
+        "location_id": "station-001",
+        "start_at": "2030-06-18T15:20:00-07:00",
+        "status": "confirmed",
+        "title": "Train arrival at Fictional Central Station",
+        "venue": "Fictional Central Station"
+      },
+      {
+        "booking_status": "confirmed",
+        "duration_minutes": 90,
+        "end_at": "2030-06-18T18:00:00-07:00",
+        "id": "activity-timed-001",
+        "kind": "activity",
+        "location_id": "gallery-001",
+        "start_at": "2030-06-18T16:30:00-07:00",
+        "status": "confirmed",
+        "title": "Clockwork Gallery timed entry",
+        "venue": "Clockwork Gallery"
+      },
+      {
+        "booking_status": "confirmed",
+        "duration_minutes": 90,
+        "end_at": "2030-06-18T21:00:00-07:00",
+        "id": "dinner-001",
+        "kind": "dinner",
+        "location_id": "harbor-lantern-001",
+        "start_at": "2030-06-18T19:30:00-07:00",
+        "status": "confirmed",
+        "title": "Dinner at Harbor Lantern",
+        "venue": "Harbor Lantern"
+      }
+    ],
+    "original_arrival_at": "2030-06-18T15:20:00-07:00",
+    "protected_item_ids": [
+      "dinner-001"
+    ],
+    "routes": [
+      {
+        "destination_id": "activity-timed-001",
+        "id": "route-station-gallery",
+        "origin_id": "station-001",
+        "required_buffer_minutes": 10,
+        "travel_minutes": 40
+      },
+      {
+        "destination_id": "cafe-001",
+        "id": "route-station-cafe",
+        "origin_id": "station-001",
+        "required_buffer_minutes": 10,
+        "travel_minutes": 15
+      },
+      {
+        "destination_id": "dinner-001",
+        "id": "route-cafe-dinner",
+        "origin_id": "cafe-001",
+        "required_buffer_minutes": 10,
+        "travel_minutes": 30
+      },
+      {
+        "destination_id": "dinner-001",
+        "id": "route-gallery-dinner",
+        "origin_id": "activity-timed-001",
+        "required_buffer_minutes": 10,
+        "travel_minutes": 30
+      }
+    ],
+    "timezone": "America/Los_Angeles",
+    "traveler_id": "lab-user-001",
+    "trip_date": "2030-06-18",
+    "trip_id": "lab-trip-001"
+  }
+}

@@ -28,6 +28,7 @@ dependencies = [
     "resend[async]>=2.0,<3",
     "sqlalchemy[asyncio]>=2.0.30,<3",
     "uvicorn[standard]>=0.30,<1",
+    "mcp>=1.28,<2",
 ]
 
 [dependency-groups]

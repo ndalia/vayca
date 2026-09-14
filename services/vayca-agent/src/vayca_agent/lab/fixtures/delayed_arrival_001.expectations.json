@@ -1,0 +1,9 @@
+{
+  "case_id": "delayed_arrival_001",
+  "expected_alternative_available": true,
+  "expected_category": "repair_available",
+  "expected_conflict": true,
+  "family_id": "delayed_arrival_family_v1",
+  "infeasible_item_id": "activity-timed-001",
+  "schema": "vayca-lab-expectations.v1"
+}
