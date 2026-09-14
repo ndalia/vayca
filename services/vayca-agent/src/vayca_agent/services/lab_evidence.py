@@ -25,7 +25,7 @@ def release_versions() -> dict[str, Any]:
     from alembic.script import ScriptDirectory
     from evals.traveler_quality import JUDGE_PROMPT
 
-    root = Path(__file__).resolve().parents[5]
+    root = Path(__file__).resolve().parent
     commit = os.getenv("VAYCA_RELEASE_COMMIT", "unverified")
     clean = False
     try:
