@@ -69,7 +69,8 @@ us-west1-docker.pkg.dev/project-d7d262e6-00ab-4204-b27/vayca/agent@sha256:…
 ```
 
 Provision the service account named by `RUNTIME_SERVICE_ACCOUNT` (or the
-default `vayca-agent-lab@PROJECT_ID.iam.gserviceaccount.com`) before deployment.
+existing runtime account `vayca-agent@PROJECT_ID.iam.gserviceaccount.com`) before
+deployment.
 The deploy script requires permission to deploy Cloud Run services/jobs and
 grant the job invoker binding. It does not grant a Google-user invoker role,
 configure IAP, or migrate the database.

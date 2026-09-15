@@ -14,7 +14,7 @@ set -eu
 REGION="${REGION:-us-west1}"
 SERVICE=vayca-agent-lab
 JOB=vayca-agent-lab-worker
-RUNTIME="${RUNTIME_SERVICE_ACCOUNT:-vayca-agent-lab@$PROJECT_ID.iam.gserviceaccount.com}"
+RUNTIME="${RUNTIME_SERVICE_ACCOUNT:-vayca-agent@$PROJECT_ID.iam.gserviceaccount.com}"
 SQL="$PROJECT_ID:$REGION:vayca-db"
 LAB_TENANT_ID=00000000-0000-0000-0000-00000000a001
 

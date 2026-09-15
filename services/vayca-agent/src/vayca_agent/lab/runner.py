@@ -48,7 +48,13 @@ def _write_json(path: Path, value: Any) -> None:
 
 
 def _code_revision() -> str:
-    repo_root = Path(__file__).resolve().parents[5]
+    source_path = Path(__file__).resolve()
+    repo_root = next(
+        (parent for parent in source_path.parents if (parent / ".git").exists()),
+        None,
+    )
+    if repo_root is None:
+        return "unavailable"
     try:
         result = subprocess.run(
             ["git", "rev-parse", "--short", "HEAD"],

@@ -107,7 +107,7 @@ MARKETING_HEADERS = {
 }
 ADMIN_DIRECTORY = Path(__file__).resolve().parent / "static" / "admin"
 LAB_DIRECTORY = Path(__file__).resolve().parent / "static" / "lab"
-LAB_RUNTIME_DIRECTORY = Path(__file__).resolve().parents[2] / "lab" / "runs" / "ui"
+LAB_RUNTIME_DIRECTORY = Path(__file__).resolve().parents[2] / "var" / "lab" / "runs" / "ui"
 ADMIN_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; "
