@@ -160,7 +160,6 @@
 .replanning-app .result-header h2,
 .replanning-app .empty-result h2 {
   color: var(--lab-text);
-  font-family: inherit;
   font-size: 14px;
   font-weight: 550;
   letter-spacing: -0.01em;
@@ -609,9 +608,5 @@
   .empty-result {
     min-height: 280px;
     padding: 22px;
-  }
-
-  .replanning-app .lab-page-heading h1 {
-    font-size: 31px;
   }
 }
