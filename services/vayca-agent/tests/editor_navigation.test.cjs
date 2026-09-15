@@ -176,6 +176,36 @@ test('scheduled duplicate places are grouped without dropping individual plans',
   );
 });
 
+test('stale proposed cards do not repeat a saved stop at the same time and place', () => {
+  const b = browser();
+  b.context.savedStop = {
+    title: 'Rijksmuseum',
+    location: 'Museumstraat 1, 1071 XX Amsterdam, Netherlands',
+    starts_local: '2030-06-18T09:00',
+    status: 'planned',
+  };
+  b.context.proposedStop = {
+    title: ' Rijksmuseum ',
+    location: 'Museumstraat 1, 1071 XX Amsterdam, Netherlands',
+  };
+  b.context.schedule = { starts_local: '2030-06-18T09:00' };
+  assert.equal(
+    vm.runInContext('isSavedProposalDuplicate(proposedStop, schedule, [savedStop])', b.context),
+    true,
+  );
+  b.context.schedule = { starts_local: '2030-06-18T10:00' };
+  assert.equal(
+    vm.runInContext('isSavedProposalDuplicate(proposedStop, schedule, [savedStop])', b.context),
+    false,
+  );
+  b.context.schedule = { starts_local: '2030-06-18T09:00' };
+  b.context.proposedStop.location = 'Nieuwezijds Voorburgwal 1, Amsterdam, Netherlands';
+  assert.equal(
+    vm.runInContext('isSavedProposalDuplicate(proposedStop, schedule, [savedStop])', b.context),
+    false,
+  );
+});
+
 test('day chapter numbers count calendar days from trip start across years and DST', () => {
   const b = browser();
   b.context.document.createElement = (tag) => ({

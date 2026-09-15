@@ -1815,6 +1815,27 @@ function applyLocalPlan(data) {
     return (a.starts_local || '').localeCompare(b.starts_local || '') || a.id.localeCompare(b.id);
   });
 }
+function comparableStopValue(value) {
+  return typeof value === 'string' ? value.trim().toLowerCase().replace(/\s+/g, ' ') : '';
+}
+function isSavedProposalDuplicate(option, scheduled, savedItems) {
+  const title = comparableStopValue(option?.title);
+  const start = comparableStopValue(scheduled?.starts_local).slice(0, 16);
+  if (!title || !start) return false;
+  const optionPlace = comparableStopValue(option?.place_id || option?.google_place_id);
+  const optionLocation = comparableStopValue(option?.location);
+  return savedItems.some((item) => {
+    if (item.status === 'cancelled') return false;
+    if (comparableStopValue(item.title) !== title) return false;
+    if (comparableStopValue(item.starts_local).slice(0, 16) !== start) return false;
+    const itemPlace = comparableStopValue(item.place_id);
+    const itemLocation = comparableStopValue(item.location);
+    return Boolean(
+      (optionPlace && itemPlace && optionPlace === itemPlace) ||
+        (optionLocation && itemLocation && optionLocation === itemLocation),
+    );
+  });
+}
 function renderRecommendations(result) {
   view.recommendations = result;
   render();
@@ -2090,20 +2111,24 @@ function renderRecommendations(result) {
           (section) => section.dataset.day === day.date,
         );
         const savedRows = savedGroup ? [...savedGroup.querySelectorAll('.plan')] : [];
+        const savedItems = view.items.filter(
+          (item) => item.starts_local?.slice(0, 10) === day.date,
+        );
+        const visibleOptionIndices = day.option_indices.filter((index) => {
+          const scheduled = day.schedule?.find((stop) => stop.option_index === index);
+          return !isSavedProposalDuplicate(result.options[index], scheduled, savedItems);
+        });
         const group = savedGroup || element('section');
         group.className = 'day-section draft-day';
         group.dataset.day = day.date;
         group.replaceChildren(
           dayHeader(
             day.date,
-            savedRows.length + ' saved · ' + day.option_indices.length + ' proposed',
+            savedRows.length + ' saved · ' + visibleOptionIndices.length + ' proposed',
             day,
           ),
         );
-        const savedItems = view.items.filter(
-          (item) => item.starts_local?.slice(0, 10) === day.date,
-        );
-        const proposedItems = day.option_indices.map((index) => ({
+        const proposedItems = visibleOptionIndices.map((index) => ({
           ...result.options[index],
           starts_local: day.schedule?.find((stop) => stop.option_index === index)?.starts_local,
         }));
@@ -2115,7 +2140,7 @@ function renderRecommendations(result) {
         );
         if (map) group.append(map);
         group.append(...savedRows);
-        day.option_indices.forEach((index, position) =>
+        visibleOptionIndices.forEach((index, position) =>
           renderOption(
             result.options[index],
             group,
