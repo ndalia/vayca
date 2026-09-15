@@ -28,6 +28,7 @@ def allowed(method: str, path: str) -> bool:
             "/v1/admin/lab/replanning/run",
             "/v1/admin/lab/replanning/batch",
             "/itinerary/api/undo",
+            "/itinerary/api/share",
         }
         or re.fullmatch(
             r"/v1/admin/lab/candidates/" + UUID_PATH + r"/(?:approve|reject|release)", path

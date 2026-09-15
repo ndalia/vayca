@@ -1,8 +1,17 @@
 'use strict';
 const $ = (id) => document.getElementById(id);
 const expectedTrip = new URLSearchParams(location.search).get('trip');
-const storageKey = 'vayca.itinerary' + (expectedTrip ? ':' + expectedTrip : '');
-let token = location.hash.slice(1) || sessionStorage.getItem(storageKey) || '';
+const initialHash = location.hash.slice(1);
+const initialShareToken = initialHash.startsWith('share:') ? initialHash.slice(6) : '';
+const initialOwnerToken = initialHash && !initialShareToken ? initialHash : '';
+const sharedStorageKey = 'vayca.itinerary:shared' + (expectedTrip ? ':' + expectedTrip : '');
+const sharedAccess = Boolean(
+  initialShareToken || (!initialHash && sessionStorage.getItem(sharedStorageKey)),
+);
+const storageKey = sharedAccess
+  ? sharedStorageKey
+  : 'vayca.itinerary' + (expectedTrip ? ':' + expectedTrip : '');
+let token = initialShareToken || initialOwnerToken || sessionStorage.getItem(storageKey) || '';
 if (location.hash) {
   history.replaceState(null, '', location.pathname + location.search);
   sessionStorage.setItem(storageKey, token);
@@ -285,6 +294,9 @@ function mapsLinks(item, previous) {
   }
   return links.filter((link) => link.url.length <= 2048);
 }
+function authorizationToken() {
+  return sharedAccess ? 'share:' + token : token;
+}
 async function api(path = '', options = {}) {
   const isMutation = Boolean(options.method && options.method !== 'GET' && mutationPath(path));
   const requestOptions = { ...options };
@@ -300,7 +312,10 @@ async function api(path = '', options = {}) {
     response = await fetch('/itinerary/api' + path, {
       ...requestOptions,
       cache: 'no-store',
-      headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+      headers: {
+        Authorization: 'Bearer ' + authorizationToken(),
+        'Content-Type': 'application/json',
+      },
     });
   } catch (error) {
     if (isMutation) {
@@ -327,6 +342,45 @@ async function api(path = '', options = {}) {
   }
   return data;
 }
+let shareBusy = false;
+async function openShareDialog() {
+  const dialog = $('share-dialog');
+  const input = $('share-url');
+  const message = $('share-message');
+  if (!dialog || !input || !message || shareBusy) return;
+  shareBusy = true;
+  input.value = '';
+  message.textContent = 'Creating a view-only link…';
+  if (dialog.showModal && !dialog.open) dialog.showModal();
+  try {
+    const result = await api('/share', { method: 'POST', body: '{}' });
+    input.value = result.share_url || '';
+    message.textContent = result.expires_at
+      ? 'Ready. This link expires on ' +
+        dayText(result.expires_at, { month: 'short', day: 'numeric', year: 'numeric' }) +
+        '.'
+      : 'Ready to copy.';
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    shareBusy = false;
+  }
+}
+$('share-trip')?.addEventListener('click', openShareDialog);
+$('copy-share-link')?.addEventListener('click', async () => {
+  const input = $('share-url');
+  const message = $('share-message');
+  if (!input?.value || !message) return;
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(input.value);
+    message.textContent = 'Copied. Anyone with the link can view this itinerary until it expires.';
+  } catch (_error) {
+    input.focus();
+    input.select();
+    message.textContent = 'Select the link above and copy it to share.';
+  }
+});
 let flushing = false;
 let activeSection = 'plan';
 async function updateMutation(row) {
@@ -368,7 +422,10 @@ async function flushMutations() {
         const response = await fetch('/itinerary/api' + row.path, {
           method: row.method,
           cache: 'no-store',
-          headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          headers: {
+            Authorization: 'Bearer ' + authorizationToken(),
+            'Content-Type': 'application/json',
+          },
           body: JSON.stringify(row.body),
         });
         if (response.status === 409) {
@@ -423,6 +480,7 @@ function renderCachedView(cached) {
   $('warnings').replaceChildren(...(view.warnings || []).map((warning) => element('p', warning)));
   renderRecommendations(null);
   renderReplan();
+  renderShareControl();
   syncText('Offline · last synced ' + new Date(cached.savedAt).toLocaleString());
 }
 
@@ -516,9 +574,19 @@ function renderTripDetails() {
   container.replaceChildren(card);
 }
 
+function renderShareControl() {
+  const button = $('share-trip');
+  if (!button) return;
+  const canShare = Boolean(view?.trip?.can_share) && !sharedAccess;
+  button.hidden = !canShare;
+  const label = $('masthead-private');
+  if (label) label.textContent = sharedAccess ? 'View-only share' : 'Private itinerary';
+}
+
 function renderSecondaryViews() {
   renderSavedIdeas();
   renderTripDetails();
+  renderShareControl();
   setSection(activeSection);
 }
 
@@ -549,17 +617,19 @@ async function load() {
       view.trip.starts_on.slice(0, 4);
     const flights = view.items.filter((item) => item.kind === 'flight').length;
     const plans = view.items.length - flights;
-    $('subtitle').textContent = [
-      flights ? `${flights} flight${flights === 1 ? '' : 's'}` : '',
-      view.trip.name !== view.trip.destination ? view.trip.name : '',
-      plans
-        ? `${plans} plan${plans === 1 ? '' : 's'}`
-        : view.recommendations?.itinerary
-          ? 'Draft for your review'
-          : 'Plan this trip in WhatsApp',
-    ]
-      .filter(Boolean)
-      .join(' · ');
+    $('subtitle').textContent = sharedAccess
+      ? 'View-only share · anyone with this link can see the saved itinerary until it expires.'
+      : [
+          flights ? `${flights} flight${flights === 1 ? '' : 's'}` : '',
+          view.trip.name !== view.trip.destination ? view.trip.name : '',
+          plans
+            ? `${plans} plan${plans === 1 ? '' : 's'}`
+            : view.recommendations?.itinerary
+              ? 'Draft for your review'
+              : 'Plan this trip in WhatsApp',
+        ]
+          .filter(Boolean)
+          .join(' · ');
     $('add').hidden = view.trip.access_mode === 'view';
     syncText('Synced just now · live itinerary');
     const current = previousView ? $('day').value : '';
@@ -923,6 +993,35 @@ function syncReorderControls() {
     : '';
   $('workspace').dataset.reorderMode = String(reorderMode);
 }
+function displayPlaceKey(item) {
+  if (!item?.starts_local || item.kind === 'flight' || item.status === 'cancelled') return null;
+  const location = typeof item.location === 'string' ? item.location.trim().toLowerCase() : '';
+  if (location && location !== 'see google maps')
+    return 'location:' + location.replace(/\s+/g, ' ');
+  const placeId = typeof item.place_id === 'string' ? item.place_id.trim().toLowerCase() : '';
+  return placeId ? 'place:' + placeId : null;
+}
+function displayPlaceLabel(item) {
+  const location = typeof item?.location === 'string' ? item.location.trim() : '';
+  return location && location.toLowerCase() !== 'see google maps'
+    ? location
+    : item?.title || 'This place';
+}
+function displayPlaceGroups(items) {
+  const counts = new Map();
+  items.forEach((item) => {
+    const key = displayPlaceKey(item);
+    if (key) counts.set(key, (counts.get(key) || 0) + 1);
+  });
+  return items.map((item) => {
+    const key = displayPlaceKey(item);
+    return {
+      key,
+      label: key ? displayPlaceLabel(item) : null,
+      count: key ? counts.get(key) : 0,
+    };
+  });
+}
 function render() {
   const timeline = $('timeline');
   const expanded = new Set(
@@ -939,9 +1038,19 @@ function render() {
     groups.get(day).push(item);
   });
   for (const [day, items] of [...groups].sort(([a], [b]) => a.localeCompare(b))) {
+    const placeGroups = displayPlaceGroups(items);
     const section = element('section', null, 'day-section');
     section.dataset.day = day;
-    section.append(dayHeader(day, items.length + ' saved stops'));
+    const placeCount = new Set(placeGroups.map((group) => group.key).filter(Boolean)).size;
+    section.append(
+      dayHeader(
+        day,
+        items.length +
+          ' plan' +
+          (items.length === 1 ? '' : 's') +
+          (placeCount ? ' · ' + placeCount + ' place' + (placeCount === 1 ? '' : 's') : ''),
+      ),
+    );
     if (day !== 'unscheduled') {
       const map = dayMap(items, view.recommendations?.itinerary?.transport_mode || 'walking');
       if (map) section.append(map);
@@ -959,6 +1068,12 @@ function render() {
       row.dataset.startsLocal = item.starts_local || '';
       row.dataset.eventStatus = 'saved';
       row.dataset.reorderable = String(canReorder(item));
+      const placeGroup = placeGroups[index];
+      if (placeGroup?.key && placeGroup.count > 1) {
+        row.dataset.placeGroupKey = placeGroup.key;
+        row.dataset.placeGroupLabel = placeGroup.label;
+        row.dataset.placeGroupCount = String(placeGroup.count);
+      }
       if (Number.isFinite(Number(item.travel_minutes)) && Number(item.travel_minutes) > 0) {
         row.dataset.travelMinutes = String(item.travel_minutes);
         row.dataset.travelMode = item.travel_mode || 'walking';
@@ -988,7 +1103,7 @@ function render() {
           'p',
           [
             [clockText(item.starts_local), item.timezone_label].filter(Boolean).join(' '),
-            flight ? item.title : item.location,
+            flight || placeGroup?.count <= 1 ? (flight ? item.title : item.location) : '',
           ]
             .filter(Boolean)
             .join(' · '),
@@ -1374,9 +1489,23 @@ function connectEvents(section) {
   if (section.classList?.contains('draft-day'))
     events.sort((a, b) => a.dataset.startsLocal.localeCompare(b.dataset.startsLocal));
   const sequence = element('div', null, 'day-events');
+  let previousPlaceGroup = null;
   events.forEach((row, index) => {
     const previous = events[index - 1];
     const minutes = Number(row.dataset.travelMinutes);
+    if (
+      row.dataset.placeGroupKey &&
+      Number(row.dataset.placeGroupCount) > 1 &&
+      row.dataset.placeGroupKey !== previousPlaceGroup
+    ) {
+      sequence.append(
+        element(
+          'p',
+          row.dataset.placeGroupLabel + ' · ' + row.dataset.placeGroupCount + ' plans here',
+          'place-group-label',
+        ),
+      );
+    }
     if (
       index &&
       row.dataset.eventStatus === 'saved' &&
@@ -1405,6 +1534,7 @@ function connectEvents(section) {
       );
     }
     sequence.append(row);
+    previousPlaceGroup = row.dataset.placeGroupKey || null;
   });
   section.append(sequence);
 }
@@ -1445,14 +1575,17 @@ function stopLocation(stop, destination) {
   return coordinateLocation(stop);
 }
 function mapLocations(stops, destination) {
-  return [
-    ...new Set(
-      stops
-        .filter((stop) => stop.kind !== 'flight' && stop.status !== 'cancelled')
-        .map((stop) => stopLocation(stop, destination))
-        .filter(Boolean),
-    ),
-  ];
+  const seen = new Set();
+  return stops
+    .filter((stop) => stop.kind !== 'flight' && stop.status !== 'cancelled')
+    .map((stop) => stopLocation(stop, destination))
+    .filter((location) => {
+      if (!location) return false;
+      const key = location.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 }
 function embedUrl(stops, destination, key, mode = 'walking') {
   const locations = mapLocations(stops, destination);
@@ -1511,6 +1644,7 @@ function dayMap(stops, transport = 'walking') {
     ),
   );
   const stopList = element('ol', null, 'map-stops');
+  const listedLocations = new Set();
   stops
     .filter((stop) => stop.kind !== 'flight' && stop.status !== 'cancelled')
     .map((stop) => {
@@ -1522,7 +1656,12 @@ function dayMap(stops, transport = 'walking') {
       );
     })
     .filter(Boolean)
-    .forEach((location) => stopList.append(element('li', location)));
+    .forEach((location) => {
+      const key = location.toLowerCase();
+      if (listedLocations.has(key)) return;
+      listedLocations.add(key);
+      stopList.append(element('li', location));
+    });
   if (stopList.children.length) caption.append(stopList);
   const params = new URLSearchParams({
     api: '1',

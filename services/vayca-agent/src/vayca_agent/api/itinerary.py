@@ -6,6 +6,7 @@ from pathlib import Path
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.encoders import jsonable_encoder
 from fastapi.responses import FileResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -48,6 +49,14 @@ from vayca_agent.services.sightseeing import build_day_draft
 
 router = APIRouter(prefix="/itinerary", tags=["itinerary"])
 ASSETS = Path(__file__).parents[1] / "static" / "itinerary"
+
+
+class ShareLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    expires_in_seconds: int = Field(default=30 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
+
+
 HEADERS = {
     "Cache-Control": "no-store",
     "Referrer-Policy": "no-referrer",
@@ -158,22 +167,59 @@ async def access(request: Request, active=Depends(get_container)):
     if not token.startswith("Bearer ") or len(token) > 150:
         raise HTTPException(401, "Open a fresh itinerary link from WhatsApp.", headers=HEADERS)
     coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+    presented = token[7:]
     try:
         async with coordinator._unit_of_work() as uow:
-            scope = (await itinerary_scope(uow.repository, token[7:]))["scope"]
+            if presented.startswith("share:"):
+                from vayca_agent.services.social import resolve_public_view_share
+
+                scope = (
+                    await resolve_public_view_share(
+                        uow.repository, presented.removeprefix("share:")
+                    )
+                )["scope"]
+            else:
+                scope = (await itinerary_scope(uow.repository, presented))["scope"]
     except TenantScopeError as exc:
         raise HTTPException(
             401,
             "This link expired or was revoked. Ask VAYCA for a fresh itinerary link.",
             headers=HEADERS,
         ) from exc
-    return coordinator, scope, token[7:]
+    return coordinator, scope, presented
 
 
 @router.get("/api")
 async def get_agenda(auth=Depends(access)):
     coordinator, scope, token = auth
     async with coordinator._unit_of_work() as uow:
+        if token.startswith("share:"):
+            from vayca_agent.services.social import resolve_public_view_share
+
+            scope = (await resolve_public_view_share(uow.repository, token.removeprefix("share:")))[
+                "scope"
+            ]
+            result = await agenda(uow.repository, *scope)
+            # The configured Places key is intentionally browser-visible for Maps Embed.
+            result["maps_embed_key"] = getattr(coordinator, "google_maps_embed_api_key", None)
+            # A public share is intentionally a saved-itinerary view only. Do not read
+            # the owner's conversation drafts or expose an edit capability.
+            result["trip"].update(
+                {
+                    "access_mode": "view",
+                    "can_share": False,
+                    "actor_user_id": None,
+                    "access_id": None,
+                }
+            )
+            for item in result["items"]:
+                item["editable"] = False
+            result["recommendations"] = None
+            result["replan_proposal"] = None
+            result["last_replan_change"] = None
+            result["last_synced_at"] = datetime.now(UTC).isoformat()
+            result["sync_age_seconds"] = 0
+            return JSONResponse(result, headers=HEADERS)
         decision = await itinerary_scope(uow.repository, token)
         scope = decision["scope"]
         result = await agenda(uow.repository, *scope)
@@ -215,6 +261,53 @@ async def get_agenda(auth=Depends(access)):
         result["last_synced_at"] = datetime.now(UTC).isoformat()
         result["sync_age_seconds"] = 0
     return JSONResponse(result, headers=HEADERS)
+
+
+@router.post("/api/share")
+async def create_browser_share(
+    request: Request,
+    body: ShareLinkRequest | None = None,
+    auth=Depends(access),
+):
+    coordinator, scope, token = auth
+    if token.startswith("share:"):
+        raise HTTPException(
+            403, "A shared itinerary cannot create another share link.", headers=HEADERS
+        )
+    from vayca_agent.services.social import create_share
+
+    try:
+        async with coordinator._unit_of_work() as uow:
+            await itinerary_scope(uow.repository, token, required="view")
+            trip = await uow.repository.get_trip(scope[0], scope[2])
+            if trip is None or trip.owner_user_id != scope[1]:
+                raise TenantScopeError("only the trip owner can share this itinerary")
+            result = await create_share(
+                uow.repository,
+                scope[0],
+                scope[1],
+                scope[2],
+                permissions={"view": True, "save": False, "copy": False, "edit": False},
+                expires_in=timedelta(
+                    seconds=body.expires_in_seconds
+                    if body
+                    else ShareLinkRequest().expires_in_seconds
+                ),
+                max_claims=1,
+                channel="link",
+                include_dates=True,
+            )
+    except TenantScopeError as exc:
+        raise HTTPException(403, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
+    share_token = result.pop("token", None)
+    result.pop("grant_id", None)
+    if share_token:
+        result["share_url"] = (
+            str(request.base_url).rstrip("/") + f"/itinerary?trip={scope[2]}#share:{share_token}"
+        )
+    return JSONResponse(jsonable_encoder(result), headers=HEADERS)
 
 
 @router.post("/api/items")

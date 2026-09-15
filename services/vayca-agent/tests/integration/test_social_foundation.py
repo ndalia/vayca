@@ -20,6 +20,7 @@ from vayca_agent.services.social import (
     list_shared_trips,
     preview_share,
     resolve_access_session,
+    resolve_public_view_share,
     revoke_access,
     revoke_share,
 )
@@ -62,6 +63,8 @@ async def test_recipient_bound_access_sessions_are_mode_aware_and_revocable(engi
             recipient_binding=identity.external_identity,
             idempotency_key="message:share:1",
         )
+        with pytest.raises(ShareUnavailable):
+            await resolve_public_view_share(repo, share["token"])
         await session.flush()
         duplicate = await create_share(
             repo,
@@ -175,13 +178,24 @@ async def test_share_claim_is_idempotent_and_revocable(engine):  # noqa: F811
             external_id="UA123",
             confirmation_code="SECRET",
         )
-        share = await create_share(repo, tenant.id, owner.id, trip.id)
+        share = await create_share(
+            repo,
+            tenant.id,
+            owner.id,
+            trip.id,
+            permissions={"view": True, "save": False, "copy": False, "edit": False},
+        )
         token = share["token"]
         await session.commit()
 
     async with factory() as session:
         repo = Repository(session)
         assert (await preview_share(repo, token))["status"] == "available"
+        assert (await resolve_public_view_share(repo, token))["scope"] == (
+            tenant.id,
+            owner.id,
+            trip.id,
+        )
         grant = (
             await session.execute(select(ShareGrant).where(ShareGrant.token_hash.is_not(None)))
         ).scalar_one()

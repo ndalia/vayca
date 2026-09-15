@@ -143,6 +143,39 @@ test('compact date and time labels preserve local clocks across midnight', () =>
   );
 });
 
+test('shared itinerary fragments use a separate view-only authorization prefix', () => {
+  const b = browser('?trip=shared', '#share:share-token');
+  assert.equal(vm.runInContext('token', b.context), 'share-token');
+  assert.equal(vm.runInContext('authorizationToken()', b.context), 'share:share-token');
+  assert.equal(b.storage.get('vayca.itinerary:shared:shared'), 'share-token');
+});
+
+test('scheduled duplicate places are grouped without dropping individual plans', () => {
+  const b = browser();
+  const groups = JSON.parse(
+    vm.runInContext(
+      `JSON.stringify(displayPlaceGroups([
+        { place_id: 'place-1', location: 'Gallery', starts_local: '2026-10-01T10:00', kind: 'activity', status: 'planned' },
+        { place_id: 'place-1', location: 'Gallery', starts_local: '2026-10-01T12:00', kind: 'activity', status: 'planned' },
+        { location: '  Cafe  ', starts_local: '2026-10-01T14:00', kind: 'dining', status: 'planned' },
+        { location: 'Cafe', starts_local: '2026-10-01T15:00', kind: 'activity', status: 'planned' },
+        { kind: 'flight', location: 'Gallery', starts_local: '2026-10-01T18:00', status: 'imported' }
+      ]))`,
+      b.context,
+    ),
+  );
+  assert.deepEqual(
+    groups.map(({ key, count }) => ({ key, count })),
+    [
+      { key: 'location:gallery', count: 2 },
+      { key: 'location:gallery', count: 2 },
+      { key: 'location:cafe', count: 2 },
+      { key: 'location:cafe', count: 2 },
+      { key: null, count: 0 },
+    ],
+  );
+});
+
 test('day chapter numbers count calendar days from trip start across years and DST', () => {
   const b = browser();
   b.context.document.createElement = (tag) => ({
@@ -386,6 +419,7 @@ test('day maps list every mapped stop without exposing private notes or titles',
       title: 'Private companion',
       note: 'Secret note',
     },
+    { kind: 'activity', location: 'museum, paris', title: 'Another source card' },
     { kind: 'flight', location: 'SEA → CDG', title: 'Flight' },
   ];
   const figure = vm.runInContext('dayMap(listStops)', b.context);

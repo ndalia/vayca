@@ -178,6 +178,20 @@ h3 {
   justify-self: end;
 }
 
+.masthead-actions {
+  display: flex;
+  align-items: center;
+  justify-self: end;
+  gap: 9px;
+}
+
+.masthead-share {
+  min-height: 38px;
+  padding: 7px 12px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
 .page-shell {
   max-width: 1272px;
   margin: 0 auto;
@@ -751,6 +765,15 @@ h3 {
   background: var(--canvas);
 }
 
+.place-group-label {
+  margin: 15px 0 7px 78px;
+  color: var(--olive-deep);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
 .empty {
   margin: 20px 0;
   padding: 28px;
@@ -1019,6 +1042,17 @@ h3 {
   background: var(--surface-soft);
 }
 
+.share-form {
+  gap: 16px;
+}
+
+#share-message {
+  min-height: 0;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
 .change-plan[hidden] {
   display: none;
 }
@@ -1268,6 +1302,10 @@ dialog form {
     display: none;
   }
 
+  .masthead-actions {
+    gap: 4px;
+  }
+
   .wordmark-logo {
     width: 70px;
     height: 24px;
@@ -1410,7 +1448,8 @@ dialog form {
   }
 
   .saved-transfer,
-  .transfer {
+  .transfer,
+  .place-group-label {
     margin-left: 66px;
   }
 

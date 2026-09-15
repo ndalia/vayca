@@ -14,7 +14,10 @@
         <span class="wordmark-logo" aria-hidden="true"></span>
       </a>
       <span class="masthead-context">Your trip</span>
-      <span class="masthead-private">Private itinerary</span>
+      <div class="masthead-actions">
+        <span id="masthead-private" class="masthead-private">Private itinerary</span>
+        <button id="share-trip" class="quiet masthead-share" type="button" hidden>Share</button>
+      </div>
     </header>
 
     <main class="page-shell">
@@ -271,6 +274,30 @@
         <div class="dialog-actions">
           <button id="cancel" type="button" class="quiet">Cancel</button
           ><button id="save" class="primary">Save plan</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="share-dialog" aria-labelledby="share-title">
+      <form method="dialog" class="share-form">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">SHARE YOUR ITINERARY</p>
+            <h2 id="share-title">A view-only link</h2>
+          </div>
+          <button type="submit" class="quiet" aria-label="Close sharing dialog">✕</button>
+        </div>
+        <p class="hint">
+          Anyone with this link can view the saved itinerary until it expires. It cannot edit plans,
+          book anything, or change reservations.
+        </p>
+        <label
+          >Share link<input id="share-url" type="url" readonly spellcheck="false" value=""
+        /></label>
+        <p id="share-message" role="status" aria-live="polite"></p>
+        <div class="dialog-actions">
+          <button id="copy-share-link" type="button" class="primary">Copy link</button>
+          <button type="submit" class="quiet">Done</button>
         </div>
       </form>
     </dialog>

@@ -228,6 +228,7 @@ async def agenda(repo, tenant_id, user_id, trip_id):
             "ends_on": trip.ends_on.isoformat(),
             "timezone": trip.timezone,
             "access_mode": decision["mode"],
+            "can_share": trip.owner_user_id == user_id,
             "owner_label": owner.display_name if decision["mode"] != "owner" and owner else None,
             "actor_user_id": str(user_id),
             "access_id": str(decision["access_id"]) if decision["access_id"] else None,

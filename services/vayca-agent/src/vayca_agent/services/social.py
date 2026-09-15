@@ -541,6 +541,29 @@ async def preview_share(repo, token: str):
     return {"status": "available", "preview": dict(grant.preview_json)}
 
 
+async def resolve_public_view_share(repo, token: str):
+    """Resolve an explicitly unbound, view-only link for the browser viewer."""
+
+    # Browser viewing does not consume a claim; claim exhaustion only limits the
+    # separate recipient-claim flow.
+    grant = await _resolve_share(repo, token, allow_exhausted=True)
+    if (
+        grant.intended_person_id is not None
+        or grant.recipient_binding is not None
+        or not grant.permission_set.get("view")
+        or any(
+            grant.permission_set.get(permission)
+            for permission in ("save", "copy", "join", "edit", "manage")
+        )
+    ):
+        raise ShareUnavailable("shared itinerary unavailable")
+    return {
+        "scope": (grant.tenant_id, grant.creator_user_id, grant.trip_id),
+        "grant_id": grant.id,
+        "expires_at": grant.expires_at,
+    }
+
+
 async def _join_trip_member(
     repo, tenant_id: UUID, trip_id: UUID, user_id: UUID, owner_user_id: UUID
 ) -> TripMember:

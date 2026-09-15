@@ -528,9 +528,23 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
                 await issue_grant(uow.repository, envelope, other_trip.id)
             fresh = await issue_grant(uow.repository, envelope, trip.id)
         assert (await client.get("/itinerary/api", headers=auth)).status_code == 401
+        owner_auth = {"Authorization": "Bearer " + fresh}
+        assert (await client.get("/itinerary/api", headers=owner_auth)).status_code == 200
+        share_response = await client.post("/itinerary/api/share", headers=owner_auth, json={})
+        assert share_response.status_code == 200, share_response.text
+        share_url = share_response.json()["share_url"]
+        assert share_url.startswith("http://test/itinerary?trip=" + str(trip.id) + "#share:")
+        share_token = share_url.split("#share:", 1)[1]
+        shared_auth = {"Authorization": "Bearer share:" + share_token}
+        shared = await client.get("/itinerary/api", headers=shared_auth)
+        assert shared.status_code == 200, shared.text
+        assert shared.json()["trip"]["access_mode"] == "view"
+        assert shared.json()["trip"]["can_share"] is False
+        assert all(item["editable"] is False for item in shared.json()["items"])
+        assert shared.json()["recommendations"] is None
         assert (
-            await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
-        ).status_code == 200
+            await client.post("/itinerary/api/share", headers=shared_auth, json={})
+        ).status_code == 403
         from unittest.mock import AsyncMock
 
         search = AsyncMock(side_effect=AssertionError("The review page must not search"))

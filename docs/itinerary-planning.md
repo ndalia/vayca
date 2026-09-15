@@ -51,6 +51,13 @@ updated trip.
 The editor refreshes when it regains focus or becomes visible after WhatsApp, unless an edit
 dialog is open. Refresh remains available manually; an expired or revoked link still needs renewal.
 
+The owner editor also offers **Share** for an explicitly forwarded, view-only browser link. It
+expires after 30 days by default (the server caps links at 90 days), is held in the URL fragment,
+and cannot create another link or call itinerary write endpoints. This is intentionally a bearer
+link: anyone who receives it can view the saved itinerary until it expires or is revoked. It is
+not the same as proving that the WhatsApp account holder opened the page; named-person or edit
+access still uses the recipient-bound invitation and claim flow above.
+
 Updates require a matching revision; conflicting edits return 409. Browser creates and edits carry
 an idempotency UUID so retrying an uncertain save does not duplicate it. Imported-flight edits,
 out-of-trip start dates, invalid timezones and ambiguous/nonexistent DST clock times are rejected.
