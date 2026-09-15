@@ -167,9 +167,7 @@ async def asset(name: str):
 
 @router.get("/sw.js", include_in_schema=False)
 async def service_worker():
-    return FileResponse(
-        ASSETS / "sw.js", headers={**HEADERS, "Cache-Control": "public, max-age=300"}
-    )
+    return FileResponse(ASSETS / "sw.js", headers={**HEADERS, "Cache-Control": "no-cache"})
 
 
 async def access(request: Request, active=Depends(get_container)):

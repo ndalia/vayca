@@ -38,3 +38,10 @@ def test_itinerary_shell_keeps_real_editor_assets_and_responsive_state_seam() ->
     assert "@media (max-width: 959px)" in css
     assert "@media (min-width: 960px)" in css
     assert "visualViewport" in editor
+
+
+def test_itinerary_service_worker_invalidates_cached_shell_assets() -> None:
+    worker = (STATIC / "sw.js").read_text()
+
+    assert "vayca-itinerary-shell-v3" in worker
+    assert "caches.delete(key)" in worker
