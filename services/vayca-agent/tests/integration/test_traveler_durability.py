@@ -10,16 +10,20 @@ from tests.integration.test_channel_linking import envelope, setup
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
 from vayca_agent.api import itinerary as itinerary_api
-from vayca_agent.api.itinerary import DraftDayApproval
+from vayca_agent.api.itinerary import DraftDayApproval, DuplicateCleanupRequest
 from vayca_agent.db.models import AuditLog, Conversation
+from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import UnitOfWork
+from vayca_agent.domain.enums import TripItemKind
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.plans import (
+    PlanConflict,
     PlanCreate,
     PlanInput,
     PlanReorder,
     PlanUndo,
     agenda,
+    hide_duplicate_items,
     issue_grant,
     reorder_plans,
     save_plan,
@@ -114,6 +118,94 @@ async def owner_context(database_engine, *, overlap=False):
         }
         token = await issue_grant(uow.repo, source, trip.id)
     return factory, coordinator, source, tenant, owner, peer, trip, token
+
+
+@pytest.mark.asyncio
+async def test_exact_duplicate_saves_are_rejected(engine):  # noqa: F811
+    factory, _, _, tenant, owner, _, trip, _ = await owner_context(engine)
+    plan = PlanInput(
+        title="Rijksmuseum",
+        kind="activity",
+        location="Museumplein 1",
+        starts_local="2026-10-01T10:00",
+        duration_minutes=60,
+        timezone="Europe/Paris",
+    )
+    async with UnitOfWork(factory) as uow:
+        await save_plan(uow.repo, tenant, owner, trip.id, plan)
+        with pytest.raises(PlanConflict, match="identical plan"):
+            await save_plan(uow.repo, tenant, owner, trip.id, plan.model_copy())
+        distinct_time = plan.model_copy(update={"starts_local": datetime(2026, 10, 1, 11)})
+        await save_plan(uow.repo, tenant, owner, trip.id, distinct_time)
+
+
+@pytest.mark.asyncio
+async def test_owner_can_hide_exact_duplicates_without_touching_protected_items(engine):  # noqa: F811
+    factory, coordinator, _, tenant, owner, peer, trip, token = await owner_context(engine)
+    start = datetime(2026, 10, 1, 8, tzinfo=UTC)
+    async with UnitOfWork(factory) as uow:
+        protected = await uow.repo.create_trip_item(
+            tenant,
+            trip_id=trip.id,
+            kind=TripItemKind.ACTIVITY,
+            title="Rijksmuseum",
+            starts_at=start,
+            ends_at=start.replace(hour=9),
+            timezone="Europe/Paris",
+            location="Museumplein 1",
+            metadata={"plan_status": "booked"},
+        )
+        duplicate = await uow.repo.create_trip_item(
+            tenant,
+            trip_id=trip.id,
+            kind=TripItemKind.ACTIVITY,
+            title="Rijksmuseum",
+            starts_at=start,
+            ends_at=start.replace(hour=9),
+            timezone="Europe/Paris",
+            location="Museumplein 1",
+            metadata={"plan_managed": True, "plan_status": "planned"},
+        )
+        before = await agenda(uow.repo, tenant, owner, trip.id)
+        revision = before["trip"]["revision"]
+    response = await itinerary_api.get_agenda((coordinator, (tenant, owner, trip.id), token))
+    review = json.loads(response.body)["duplicate_review"]
+    assert len(review) == 1
+    assert review[0]["keep"]["id"] == str(protected.id)
+    assert review[0]["duplicates"][0]["id"] == str(duplicate.id)
+
+    cleaned = await itinerary_api.cleanup_duplicates(
+        DuplicateCleanupRequest(
+            item_ids=[duplicate.id],
+            expected_revision=datetime.fromisoformat(revision),
+            request_id=uuid4(),
+        ),
+        (coordinator, (tenant, owner, trip.id), token),
+    )
+    assert cleaned.status_code == 200
+    payload = json.loads(cleaned.body)
+    assert payload["duplicate_cleanup"]["hidden_item_ids"] == [str(duplicate.id)]
+
+    refreshed = json.loads(
+        (await itinerary_api.get_agenda((coordinator, (tenant, owner, trip.id), token))).body
+    )
+    assert [item["id"] for item in refreshed["items"]] == [str(protected.id)]
+    assert refreshed["duplicate_review"] == []
+    async with UnitOfWork(factory) as uow:
+        rows = {row.id: row for row in await uow.repo.list_trip_items(tenant, trip.id)}
+        assert rows[duplicate.id].metadata_json["plan_visibility"] == "hidden_duplicate"
+        assert rows[protected.id].metadata_json.get("plan_visibility") is None
+        current = await agenda(uow.repo, tenant, owner, trip.id)
+        with pytest.raises(TenantScopeError):
+            await hide_duplicate_items(
+                uow.repo,
+                tenant,
+                peer,
+                trip.id,
+                [protected.id],
+                datetime.fromisoformat(current["trip"]["revision"]),
+                uuid4(),
+            )
 
 
 @pytest.mark.asyncio

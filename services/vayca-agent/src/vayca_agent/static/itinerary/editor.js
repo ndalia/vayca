@@ -381,6 +381,55 @@ $('copy-share-link')?.addEventListener('click', async () => {
     message.textContent = 'Select the link above and copy it to share.';
   }
 });
+let duplicateBusy = false;
+function openDuplicateDialog() {
+  const dialog = $('duplicate-dialog');
+  if (!dialog || duplicateBusy) return;
+  renderDuplicateReview();
+  if (dialog.showModal && !dialog.open) dialog.showModal();
+  $('duplicate-groups')?.querySelector('input')?.focus();
+}
+$('review-duplicates')?.addEventListener('click', openDuplicateDialog);
+$('duplicate-cancel')?.addEventListener('click', () => $('duplicate-dialog')?.close());
+$('duplicate-keep')?.addEventListener('click', () => $('duplicate-dialog')?.close());
+$('duplicate-form')?.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (duplicateBusy) return;
+  const itemIds = [
+    ...$('duplicate-groups').querySelectorAll('input[data-duplicate-id]:checked'),
+  ].map((input) => input.dataset.duplicateId);
+  const message = $('duplicate-message');
+  if (!itemIds.length) {
+    message.textContent = 'Select at least one duplicate to hide.';
+    return;
+  }
+  duplicateBusy = true;
+  $('duplicate-submit').disabled = true;
+  message.textContent = 'Cleaning up the saved view…';
+  try {
+    await api('/duplicates/cleanup', {
+      method: 'POST',
+      body: JSON.stringify({
+        item_ids: itemIds,
+        expected_revision: view.trip.revision,
+        request_id: crypto.randomUUID(),
+      }),
+    });
+    $('duplicate-dialog').close();
+    await load();
+    $('message').textContent =
+      'Hidden ' +
+      itemIds.length +
+      ' exact duplicate' +
+      (itemIds.length === 1 ? '' : 's') +
+      '. No reservations were changed.';
+  } catch (error) {
+    message.textContent = error.message;
+  } finally {
+    duplicateBusy = false;
+    $('duplicate-submit').disabled = false;
+  }
+});
 let flushing = false;
 let activeSection = 'plan';
 async function updateMutation(row) {
@@ -574,6 +623,46 @@ function renderTripDetails() {
   container.replaceChildren(card);
 }
 
+function duplicateItemSummary(item) {
+  return [
+    item.title,
+    item.location,
+    item.starts_local ? clockText(item.starts_local) : 'Unscheduled',
+    item.status,
+  ]
+    .filter(Boolean)
+    .join(' · ');
+}
+
+function renderDuplicateReview() {
+  const button = $('review-duplicates');
+  const groups = $('duplicate-groups');
+  if (!button || !groups) return;
+  const review = Array.isArray(view?.duplicate_review) ? view.duplicate_review : [];
+  const owner = view?.trip?.access_mode === 'owner';
+  button.hidden = !owner || !review.length;
+  groups.replaceChildren();
+  review.forEach((group, index) => {
+    const card = element('section', null, 'duplicate-group');
+    card.append(element('h3', 'Keep one copy', 'duplicate-group-title'));
+    card.append(element('p', duplicateItemSummary(group.keep), 'duplicate-keep'));
+    (group.duplicates || []).forEach((item) => {
+      const label = element('label', null, 'duplicate-choice');
+      const checkbox = document.createElement('input');
+      checkbox.type = 'checkbox';
+      checkbox.checked = true;
+      checkbox.dataset.duplicateId = item.id;
+      checkbox.id = 'duplicate-' + index + '-' + item.id;
+      label.append(checkbox, element('span', 'Hide duplicate · ' + duplicateItemSummary(item)));
+      card.append(label);
+    });
+    (group.protected || []).forEach((item) => {
+      card.append(element('p', 'Protected copy kept · ' + duplicateItemSummary(item), 'hint'));
+    });
+    groups.append(card);
+  });
+}
+
 function renderShareControl() {
   const button = $('share-trip');
   if (!button) return;
@@ -586,6 +675,7 @@ function renderShareControl() {
 function renderSecondaryViews() {
   renderSavedIdeas();
   renderTripDetails();
+  renderDuplicateReview();
   renderShareControl();
   setSection(activeSection);
 }

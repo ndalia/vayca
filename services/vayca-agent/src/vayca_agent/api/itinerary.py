@@ -38,6 +38,8 @@ from vayca_agent.services.plans import (
     PlanReorder,
     PlanUndo,
     agenda,
+    duplicate_review,
+    hide_duplicate_items,
     itinerary_scope,
     reorder_plans,
     save_plan,
@@ -55,6 +57,14 @@ class ShareLinkRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     expires_in_seconds: int = Field(default=30 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
+
+
+class DuplicateCleanupRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    item_ids: list[UUID] = Field(min_length=1, max_length=100)
+    expected_revision: datetime
+    request_id: UUID
 
 
 HEADERS = {
@@ -217,12 +227,21 @@ async def get_agenda(auth=Depends(access)):
             result["recommendations"] = None
             result["replan_proposal"] = None
             result["last_replan_change"] = None
+            result["duplicate_review"] = None
             result["last_synced_at"] = datetime.now(UTC).isoformat()
             result["sync_age_seconds"] = 0
             return JSONResponse(result, headers=HEADERS)
         decision = await itinerary_scope(uow.repository, token)
         scope = decision["scope"]
         result = await agenda(uow.repository, *scope)
+        result["duplicate_review"] = (
+            duplicate_review(
+                await uow.repository.list_trip_items(scope[0], scope[2]),
+                result["trip"]["timezone"],
+            )
+            if decision["mode"] == "owner"
+            else None
+        )
         # The configured Places key is intentionally browser-visible for Maps Embed.
         result["maps_embed_key"] = getattr(coordinator, "google_maps_embed_api_key", None)
         conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
@@ -308,6 +327,33 @@ async def create_browser_share(
             str(request.base_url).rstrip("/") + f"/itinerary?trip={scope[2]}#share:{share_token}"
         )
     return JSONResponse(jsonable_encoder(result), headers=HEADERS)
+
+
+@router.post("/api/duplicates/cleanup")
+async def cleanup_duplicates(data: DuplicateCleanupRequest, auth=Depends(access)):
+    coordinator, scope, token = auth
+    if token.startswith("share:"):
+        raise HTTPException(
+            403, "A shared itinerary cannot clean up duplicate plans.", headers=HEADERS
+        )
+    try:
+        async with coordinator._unit_of_work() as uow:
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+            scope = decision["scope"]
+            result = await hide_duplicate_items(
+                uow.repository,
+                *scope,
+                data.item_ids,
+                data.expected_revision,
+                data.request_id,
+            )
+        return JSONResponse(result, headers=HEADERS)
+    except TenantScopeError as exc:
+        raise HTTPException(403, str(exc), headers=HEADERS) from exc
+    except PlanConflict as exc:
+        raise HTTPException(409, str(exc), headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc), headers=HEADERS) from exc
 
 
 @router.post("/api/items")

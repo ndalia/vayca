@@ -182,6 +182,39 @@ def test_itinerary_items_preserve_map_coordinates_for_saved_places():
     assert view["travel_source"] == "estimated_walking"
 
 
+def test_duplicate_review_keeps_protected_records_and_only_offers_editable_copies():
+    from datetime import UTC, datetime, timedelta
+    from uuid import uuid4
+
+    from vayca_agent.domain.enums import TripItemKind
+    from vayca_agent.services.plans import duplicate_review
+
+    start = datetime(2026, 10, 1, 10, tzinfo=UTC)
+
+    def row(*, status, managed, minutes, created_offset):
+        return NS(
+            id=uuid4(),
+            title="Rijksmuseum",
+            kind=TripItemKind.ACTIVITY,
+            location="Museumplein 1",
+            metadata_json={"plan_status": status, "plan_managed": managed},
+            timezone="Europe/Amsterdam",
+            starts_at=start,
+            ends_at=start + timedelta(minutes=minutes),
+            created_at=start + timedelta(seconds=created_offset),
+            updated_at=start,
+        )
+
+    protected = row(status="booked", managed=False, minutes=60, created_offset=1)
+    duplicate = row(status="planned", managed=True, minutes=60, created_offset=2)
+    review = duplicate_review([protected, duplicate], "Europe/Amsterdam")
+
+    assert len(review) == 1
+    assert review[0]["keep"]["id"] == str(protected.id)
+    assert [item["id"] for item in review[0]["duplicates"]] == [str(duplicate.id)]
+    assert review[0]["protected"] == []
+
+
 def test_recalculate_ordered_rows_compacts_saved_stops_and_refreshes_coordinate_estimates():
     from datetime import UTC, datetime, timedelta
     from uuid import uuid4

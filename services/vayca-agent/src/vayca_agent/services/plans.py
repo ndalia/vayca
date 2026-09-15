@@ -201,7 +201,11 @@ async def agenda(repo, tenant_id, user_id, trip_id):
     decision = await authorized_trip(repo, tenant_id, user_id, trip_id)
     trip = decision["trip"]
     owner = await repo.get_user(tenant_id, trip.owner_user_id)
-    rows = await repo.list_trip_items(tenant_id, trip_id)
+    rows = [
+        row
+        for row in await repo.list_trip_items(tenant_id, trip_id)
+        if not _is_hidden_duplicate(row)
+    ]
     items = [item_view(row, trip.timezone) for row in rows]
     if decision["mode"] not in {"owner", "edit"}:
         for item in items:
@@ -275,6 +279,88 @@ def _is_fixed(row):
     )
 
 
+def _is_hidden_duplicate(row):
+    return (row.metadata_json or {}).get("plan_visibility") == "hidden_duplicate"
+
+
+def _fingerprint_text(value):
+    return " ".join(str(value or "").casefold().split())
+
+
+def _instant_fingerprint(value):
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return value.astimezone(UTC).isoformat()
+
+
+def _plan_duplicate_key(*, kind, title, location, place_id, starts_at, ends_at):
+    place = _fingerprint_text(place_id) or _fingerprint_text(location)
+    return (
+        getattr(kind, "value", kind),
+        _fingerprint_text(title),
+        place,
+        _instant_fingerprint(starts_at),
+        _instant_fingerprint(ends_at),
+    )
+
+
+def _row_duplicate_key(row):
+    metadata = row.metadata_json or {}
+    return _plan_duplicate_key(
+        kind=row.kind,
+        title=row.title,
+        location=row.location,
+        place_id=metadata.get("place_id"),
+        starts_at=row.starts_at,
+        ends_at=row.ends_at,
+    )
+
+
+def _row_created_key(row):
+    created_at = getattr(row, "created_at", None) or datetime.min.replace(tzinfo=UTC)
+    if created_at.tzinfo is None:
+        created_at = created_at.replace(tzinfo=UTC)
+    return created_at, str(row.id)
+
+
+def _duplicate_groups(rows):
+    grouped = {}
+    for row in rows:
+        metadata = row.metadata_json or {}
+        if _is_hidden_duplicate(row) or metadata.get("plan_status", "imported") == "cancelled":
+            continue
+        grouped.setdefault(_row_duplicate_key(row), []).append(row)
+    groups = []
+    for candidates in grouped.values():
+        if len(candidates) < 2:
+            continue
+        ordered = sorted(candidates, key=lambda row: (not _is_fixed(row), _row_created_key(row)))
+        keep = ordered[0]
+        duplicates = [row for row in ordered[1:] if not _is_fixed(row)]
+        if duplicates:
+            groups.append(
+                {
+                    "keep": keep,
+                    "duplicates": duplicates,
+                    "protected": [row for row in ordered[1:] if _is_fixed(row)],
+                }
+            )
+    return sorted(groups, key=lambda group: _row_created_key(group["keep"]))
+
+
+def duplicate_review(rows, timezone):
+    return [
+        {
+            "keep": item_view(group["keep"], timezone),
+            "duplicates": [item_view(row, timezone) for row in group["duplicates"]],
+            "protected": [item_view(row, timezone) for row in group["protected"]],
+        }
+        for group in _duplicate_groups(rows)
+    ]
+
+
 def _snapshot_row(row):
     return {
         "id": str(row.id),
@@ -332,7 +418,9 @@ def _rows_for_day(rows, views, day):
         (
             row
             for row in rows
-            if views[row.id]["starts_local"] and views[row.id]["starts_local"].startswith(day)
+            if not _is_hidden_duplicate(row)
+            and views[row.id]["starts_local"]
+            and views[row.id]["starts_local"].startswith(day)
         ),
         key=lambda row: _agenda_sort_key(views[row.id]),
     )
@@ -804,8 +892,9 @@ async def save_plan(
         if request_id
         else None
     )
-    if creation_id:
+    if item_id is None:
         await repo.session.refresh(trip, with_for_update=True)
+    if creation_id:
         existing = await repo.get_trip_item(tenant_id, creation_id)
         if existing:
             if (
@@ -826,6 +915,27 @@ async def save_plan(
         if start and data.duration_minutes
         else None
     )
+    if item_id is None and data.status != "cancelled":
+        requested_key = _plan_duplicate_key(
+            kind=data.kind,
+            title=data.title,
+            location=data.location,
+            place_id=data.place_id,
+            starts_at=start,
+            ends_at=end,
+        )
+        existing = next(
+            (
+                row
+                for row in await repo.list_trip_items(tenant_id, trip_id)
+                if not _is_hidden_duplicate(row)
+                and (row.metadata_json or {}).get("plan_status", "imported") != "cancelled"
+                and _row_duplicate_key(row) == requested_key
+            ),
+            None,
+        )
+        if existing:
+            raise PlanConflict(f"An identical plan is already saved: {existing.title}.")
     if item_id:
         row = (
             await repo.session.execute(
@@ -838,7 +948,7 @@ async def save_plan(
                 .with_for_update()
             )
         ).scalar_one_or_none()
-        if row is None or not row.metadata_json.get("plan_managed"):
+        if row is None or not row.metadata_json.get("plan_managed") or _is_hidden_duplicate(row):
             raise TenantScopeError("editable plan not available")
         if request_id and row.metadata_json.get("last_request_id") == str(request_id):
             return item_view(row, trip.timezone)
@@ -918,6 +1028,81 @@ async def save_plan(
     )
     await repo.session.flush()
     return item_view(row, trip.timezone)
+
+
+async def hide_duplicate_items(
+    repo,
+    tenant_id,
+    user_id,
+    trip_id,
+    item_ids,
+    expected_revision,
+    request_id,
+):
+    decision = await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit")
+    trip = decision["trip"]
+    if trip.owner_user_id != user_id:
+        raise TenantScopeError("only the trip owner can clean up duplicate plans")
+    await repo.session.refresh(trip, with_for_update=True)
+    rows = list(
+        (
+            await repo.session.execute(
+                select(TripItem)
+                .where(TripItem.tenant_id == tenant_id, TripItem.trip_id == trip_id)
+                .with_for_update()
+            )
+        ).scalars()
+    )
+    revision = _revision(rows, trip)
+    if expected_revision.tzinfo is None or not _same_instant(expected_revision, revision):
+        raise PlanConflict("This itinerary changed. Refresh it before cleaning up duplicates.")
+    candidates = {
+        str(row.id): group for group in _duplicate_groups(rows) for row in group["duplicates"]
+    }
+    requested_ids = {str(item_id) for item_id in item_ids}
+    invalid_ids = requested_ids - candidates.keys()
+    if invalid_ids:
+        raise PlanConflict("Only exact, editable duplicate plans can be hidden.")
+    now = datetime.now(UTC)
+    kept_by_duplicate = {}
+    for item_id in requested_ids:
+        row = next(row for row in rows if str(row.id) == item_id)
+        group = candidates[item_id]
+        keep_id = str(group["keep"].id)
+        row.metadata_json = {
+            **(row.metadata_json or {}),
+            "plan_visibility": "hidden_duplicate",
+            "plan_hidden_reason": "duplicate_cleanup",
+            "plan_hidden_duplicate_of": keep_id,
+            "plan_hidden_at": now.isoformat(),
+        }
+        row.updated_at = now
+        kept_by_duplicate[item_id] = keep_id
+    audit = await repo.create_audit_log(
+        tenant_id,
+        actor_user_id=user_id,
+        event_type="itinerary.duplicate_cleanup",
+        entity_type="trip",
+        entity_id=trip_id,
+        details={
+            "trip_id": str(trip_id),
+            "request_id": str(request_id),
+            "hidden_item_ids": sorted(requested_ids),
+            "kept_by_duplicate": kept_by_duplicate,
+            "provenance": {
+                "schema": "itinerary-duplicate-cleanup.v1",
+                "operation": "hide_exact_duplicate",
+            },
+        },
+    )
+    await repo.session.flush()
+    result = await agenda(repo, tenant_id, user_id, trip_id)
+    result["duplicate_cleanup"] = {
+        "audit_id": str(audit.id),
+        "hidden_item_ids": sorted(requested_ids),
+        "already_applied": False,
+    }
+    return result
 
 
 async def issue_grant(repo, envelope, trip_id):

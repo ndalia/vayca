@@ -75,6 +75,9 @@
                       <button id="recalculate" class="quiet" type="button" hidden>
                         Recalculate timing
                       </button>
+                      <button id="review-duplicates" class="quiet" type="button" hidden>
+                        Review repeated entries
+                      </button>
                     </div>
                   </details>
                 </div>
@@ -298,6 +301,35 @@
         <div class="dialog-actions">
           <button id="copy-share-link" type="button" class="primary">Copy link</button>
           <button type="submit" class="quiet">Done</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog id="duplicate-dialog" aria-labelledby="duplicate-title">
+      <form id="duplicate-form">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">CLEAN UP YOUR PLAN</p>
+            <h2 id="duplicate-title">Repeated entries</h2>
+            <p class="hint">
+              These records have the same name, type, place, and time. Hiding a duplicate removes it
+              from this itinerary view; it does not cancel or change a reservation.
+            </p>
+          </div>
+          <button
+            type="button"
+            id="duplicate-cancel"
+            class="quiet"
+            aria-label="Close duplicate review"
+          >
+            ✕
+          </button>
+        </div>
+        <div id="duplicate-groups"></div>
+        <p id="duplicate-message" role="status" aria-live="polite"></p>
+        <div class="dialog-actions">
+          <button id="duplicate-keep" type="button" class="quiet">Keep them</button>
+          <button id="duplicate-submit" class="primary">Hide selected duplicates</button>
         </div>
       </form>
     </dialog>
