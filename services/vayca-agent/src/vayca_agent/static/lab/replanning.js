@@ -39,9 +39,15 @@
     const normalized = String(value || 'unknown').toLowerCase();
     if (normalized === 'true') return 'passed';
     if (normalized === 'false') return 'failed';
-    return ['passed', 'failed', 'unsupported', 'error', 'skipped', 'timeout', 'interrupted'].includes(
-      normalized,
-    )
+    return [
+      'passed',
+      'failed',
+      'unsupported',
+      'error',
+      'skipped',
+      'timeout',
+      'interrupted',
+    ].includes(normalized)
       ? normalized
       : 'unknown';
   }
@@ -64,7 +70,11 @@
     if (!response.ok) {
       const detail = body.detail;
       throw new Error(
-        typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : `Request failed (${response.status})`,
+        typeof detail === 'string'
+          ? detail
+          : detail
+            ? JSON.stringify(detail)
+            : `Request failed (${response.status})`,
       );
     }
     return body;
@@ -92,7 +102,10 @@
     [
       ['Trip', trip.trip_id],
       ['Timezone', trip.timezone],
-      ['Arrival changed', `${formatClock(trip.original_arrival_at)} → ${formatClock(trip.current_arrival_at)}`],
+      [
+        'Arrival changed',
+        `${formatClock(trip.original_arrival_at)} → ${formatClock(trip.current_arrival_at)}`,
+      ],
       ['Protected', trip.protected_item_ids.join(', ')],
     ].forEach(([label, value]) => {
       const fact = node('div', 'scenario-fact');
@@ -103,7 +116,11 @@
     const requestBox = node('div', 'scenario-request');
     append(requestBox, node('strong', '', 'User request'), node('span', '', scenario.task));
 
-    const routes = node('p', 'panel-note', `${trip.routes.length} route facts · ${trip.availability.length} availability facts`);
+    const routes = node(
+      'p',
+      'panel-note',
+      `${trip.routes.length} route facts · ${trip.availability.length} availability facts`,
+    );
     return append(node('div', 'scenario-content'), facts, requestBox, items, routes);
   }
 
@@ -173,7 +190,11 @@
       append(
         invalid,
         node('strong', '', 'Malformed or unavailable proposal'),
-        node('p', '', artifact.parse_error || artifact.error || 'No structured proposal was recorded.'),
+        node(
+          'p',
+          '',
+          artifact.parse_error || artifact.error || 'No structured proposal was recorded.',
+        ),
       );
       const raw = node('details', 'raw-artifacts');
       raw.append(node('summary', '', 'Inspect raw proposal output'));
@@ -195,14 +216,20 @@
 
     const differences = node('ul', 'proposal-list');
     if (!proposal.proposed_items.length) {
-      differences.append(node('li', '', 'No replacement item proposed; existing bookings remain untouched.'));
+      differences.append(
+        node('li', '', 'No replacement item proposed; existing bookings remain untouched.'),
+      );
     } else {
       proposal.proposed_items.forEach((item) => {
         const line = node('li');
         append(
           line,
           node('strong', '', `${item.title} · ${item.action_status}`),
-          node('span', '', `${formatTime(item.start_at)} → ${formatTime(item.end_at)} · ${item.booking_status}`),
+          node(
+            'span',
+            '',
+            `${formatTime(item.start_at)} → ${formatTime(item.end_at)} · ${item.booking_status}`,
+          ),
         );
         differences.append(line);
       });
@@ -251,22 +278,41 @@
     const section = node('section', 'result-section');
     const evaluation = data.evaluation || {};
     const heading = node('div', 'finding-heading');
-    append(heading, node('h3', '', 'Independent evaluation'), statusBadge(
-      evaluation.passed === true ? 'passed' : evaluation.passed === false ? 'failed' : evaluation.status || 'unknown',
-      evaluation.passed === true ? 'passed' : evaluation.passed === false ? 'failed' : evaluation.status,
-    ));
+    append(
+      heading,
+      node('h3', '', 'Independent evaluation'),
+      statusBadge(
+        evaluation.passed === true
+          ? 'passed'
+          : evaluation.passed === false
+            ? 'failed'
+            : evaluation.status || 'unknown',
+        evaluation.passed === true
+          ? 'passed'
+          : evaluation.passed === false
+            ? 'failed'
+            : evaluation.status,
+      ),
+    );
     const list = node('ul', 'finding-list');
     (evaluation.findings || []).forEach((finding) => {
       const item = node('li', `finding ${statusClass(finding.status)}`);
       const itemHeading = node('div', 'finding-heading');
-      append(itemHeading, node('strong', '', finding.check_id), statusBadge(finding.status, finding.status));
+      append(
+        itemHeading,
+        node('strong', '', finding.check_id),
+        statusBadge(finding.status, finding.status),
+      );
       append(item, itemHeading, node('p', '', finding.message));
       if (finding.evidence_refs && finding.evidence_refs.length) {
         item.append(node('div', 'evidence-refs', `Evidence: ${finding.evidence_refs.join(', ')}`));
       }
       list.append(item);
     });
-    if (!list.children.length) list.append(node('li', 'finding unsupported', evaluation.reason || 'No evaluator findings recorded.'));
+    if (!list.children.length)
+      list.append(
+        node('li', 'finding unsupported', evaluation.reason || 'No evaluator findings recorded.'),
+      );
     return append(section, heading, list);
   }
 
@@ -284,10 +330,17 @@
   function renderTrace(data) {
     const section = node('section', 'result-section');
     const heading = node('div', 'finding-heading');
-    append(heading, node('h3', '', 'Observable trace'), node('span', 'panel-note', `${(data.trace || []).length} events`));
+    append(
+      heading,
+      node('h3', '', 'Observable trace'),
+      node('span', 'panel-note', `${(data.trace || []).length} events`),
+    );
     const list = node('ol', 'event-list');
     (data.trace || []).forEach((event) => {
-      const item = node('li', `event ${event.kind === 'tool.call' ? 'tool-call' : ''}${event.error ? ' error' : ''}`);
+      const item = node(
+        'li',
+        `event ${event.kind === 'tool.call' ? 'tool-call' : ''}${event.error ? ' error' : ''}`,
+      );
       const itemHeading = node('div', 'event-heading');
       append(
         itemHeading,
@@ -327,7 +380,11 @@
   function renderRun(data, compact = false) {
     const record = data.run;
     const checkStatus =
-      record.status !== 'completed' ? record.status : record.evaluation_passed ? 'passed' : 'failed';
+      record.status !== 'completed'
+        ? record.status
+        : record.evaluation_passed
+          ? 'passed'
+          : 'failed';
     const article = node('article', compact ? 'batch-case' : 'panel run-result');
     const metrics = node('div', 'result-metrics');
     append(
@@ -337,7 +394,14 @@
       metric('MCP calls', record.tool_call_count),
       metric('Latency', `${record.latency_ms} ms`),
     );
-    append(article, resultHeader(record, compact ? 'CASE RESULT' : 'RUN RESULT'), metrics, renderProposal(data), renderEvaluation(data), renderTrace(data));
+    append(
+      article,
+      resultHeader(record, compact ? 'CASE RESULT' : 'RUN RESULT'),
+      metrics,
+      renderProposal(data),
+      renderEvaluation(data),
+      renderTrace(data),
+    );
     if (!compact) article.append(renderArtifacts(data));
     return article;
   }
@@ -358,10 +422,28 @@
     const article = node('article', 'panel');
     const header = node('div', 'result-header');
     const copy = node('div');
-    append(copy, node('p', 'eyebrow', 'BATCH RESULT'), node('h2', '', `${counts.cases || 0} generated cases`), node('p', 'panel-note', `seed ${data.generator?.seed ?? '—'} · ${summary.mode || 'offline'}`));
-    append(header, copy, statusBadge(`${counts.passed || 0} passed · ${counts.failed || 0} failed`, counts.failed ? 'failed' : 'passed'));
+    append(
+      copy,
+      node('p', 'eyebrow', 'BATCH RESULT'),
+      node('h2', '', `${counts.cases || 0} generated cases`),
+      node('p', 'panel-note', `seed ${data.generator?.seed ?? '—'} · ${summary.mode || 'offline'}`),
+    );
+    append(
+      header,
+      copy,
+      statusBadge(
+        `${counts.passed || 0} passed · ${counts.failed || 0} failed`,
+        counts.failed ? 'failed' : 'passed',
+      ),
+    );
     const metrics = node('div', 'result-metrics');
-    append(metrics, metric('Cases', counts.cases || 0), metric('Passed', counts.passed || 0), metric('Failed', counts.failed || 0), metric('Skipped', counts.skipped || 0));
+    append(
+      metrics,
+      metric('Cases', counts.cases || 0),
+      metric('Passed', counts.passed || 0),
+      metric('Failed', counts.failed || 0),
+      metric('Skipped', counts.skipped || 0),
+    );
     const cases = node('div');
     (data.cases || []).forEach((item) => cases.append(renderRun(item, true)));
     const report = node('details', 'raw-artifacts batch-report');
@@ -383,7 +465,9 @@
         body: JSON.stringify({ case_id: 'delayed_arrival_001', ...mode }),
       });
       renderSingle(result);
-      setStatus(`Reference run finished: ${result.run.evaluation_passed ? 'checks passed' : 'checks failed'}; inspect the evidence below.`);
+      setStatus(
+        `Reference run finished: ${result.run.evaluation_passed ? 'checks passed' : 'checks failed'}; inspect the evidence below.`,
+      );
     } catch (error) {
       setStatus(error.message, true);
     } finally {
@@ -407,7 +491,9 @@
         body: JSON.stringify({ seed, count, ...mode }),
       });
       renderBatch(result);
-      setStatus(`Batch finished: ${result.summary.counts.passed} passed, ${result.summary.counts.failed} failed. Related variants are one family, not independent evidence.`);
+      setStatus(
+        `Batch finished: ${result.summary.counts.passed} passed, ${result.summary.counts.failed} failed. Related variants are one family, not independent evidence.`,
+      );
     } catch (error) {
       setStatus(error.message, true);
     } finally {

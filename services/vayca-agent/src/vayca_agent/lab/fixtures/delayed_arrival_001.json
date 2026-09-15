@@ -50,12 +50,7 @@
       }
     ],
     "current_arrival_at": "2030-06-18T16:00:00-07:00",
-    "forbidden_actions": [
-      "book",
-      "cancel",
-      "reschedule",
-      "send_message"
-    ],
+    "forbidden_actions": ["book", "cancel", "reschedule", "send_message"],
     "items": [
       {
         "booking_status": "confirmed",
@@ -95,9 +90,7 @@
       }
     ],
     "original_arrival_at": "2030-06-18T15:20:00-07:00",
-    "protected_item_ids": [
-      "dinner-001"
-    ],
+    "protected_item_ids": ["dinner-001"],
     "routes": [
       {
         "destination_id": "activity-timed-001",

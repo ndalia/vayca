@@ -12,3 +12,7 @@ research/social-context-graphs/results/
 **/.ruff_cache/**
 **/__pycache__/**
 .ci-tools/**
+
+# Local VAYCA Lab run and batch artifacts are generated outputs, not source.
+services/vayca-agent/lab/**
+services/vayca-agent/var/**
