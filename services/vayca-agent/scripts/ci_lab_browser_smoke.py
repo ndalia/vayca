@@ -254,7 +254,7 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                     '"starts_on": "2026-10-10"',
                     '"ends_on": "2026-10-15"',
                 )
-                structured_state = json.loads(page.locator("#state").inner_text())
+                structured_state = json.loads(page.locator("#state").text_content() or "{}")
                 for key, value in {
                     "trip_created": True,
                     "destination": "Amsterdam",
@@ -280,10 +280,13 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                     "() => document.querySelectorAll('#suite-id option').length === 2",
                     timeout=30_000,
                 )
-                quick = page.locator("#quick-run-evaluation")
+                quick = page.locator("#runs-run-suite")
                 quick.click()
                 if not quick.is_disabled():
                     raise SmokeError("Protected evaluation was not disabled during submission")
+                page.locator("#run-debugger").wait_for(state="visible", timeout=60_000)
+                page.locator("#debug-back").click()
+                page.locator("#panel-evaluations").wait_for(state="visible")
                 page.locator("#history .lab-history-item").first.wait_for(
                     state="visible", timeout=60_000
                 )
@@ -353,13 +356,11 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                 page.locator("#debug-back").click()
                 page.locator("#panel-evaluations").wait_for(state="visible")
                 advanced = page.locator("#run-config")
-                advanced.locator("summary").click()
+                advanced.locator("summary").first.click()
                 page.locator("#run-evaluation").click()
                 if not page.locator("#run-evaluation").is_disabled():
                     raise SmokeError("Configured evaluation was not disabled during submission")
-                page.locator("#history .lab-history-item").first.wait_for(
-                    state="visible", timeout=60_000
-                )
+                page.locator("#run-debugger").wait_for(state="visible", timeout=60_000)
                 if len(evaluation_requests) != 2:
                     raise SmokeError("Configured evaluation did not submit one additional request")
 

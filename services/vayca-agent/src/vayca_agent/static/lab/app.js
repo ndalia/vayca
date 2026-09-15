@@ -147,6 +147,12 @@
     return state.history.evaluations.find((item) => item.case_id === caseId);
   }
 
+  function currentEvaluation() {
+    return state.selectedEvaluationId
+      ? state.details.get(state.selectedEvaluationId) || null
+      : null;
+  }
+
   function errorText(error) {
     return error instanceof Error ? error.message : String(error);
   }
