@@ -7,12 +7,11 @@ web product and it is not a map or itinerary visual-verification tool.
 
 ## Actual authentication boundary
 
-The current `infra/cloud-run/deploy-agent-lab.sh` deploys the service with
-`--allow-unauthenticated --no-iap`. That means Cloud Run does not enforce a
-Google identity or an email allowlist. The service URL is reachable at the
-network layer, while the application protects `/admin`, `/admin/lab`, and all
-Agent Lab API routes with HTTPS HTTP Basic Auth using the configured admin
-credentials.
+The existing Cloud Run service is reachable at the network layer, while the
+application protects `/admin`, `/admin/lab`, and all Agent Lab API routes with
+HTTPS HTTP Basic Auth using the configured admin credentials. The source deploy
+script preserves those existing access bindings and does not mutate Cloud Run
+IAM policy.
 
 The deployment workflow currently asks for `operator_email`, but the current
 deployment script does not use it to configure IAP. Do not describe that input
@@ -71,9 +70,11 @@ us-west1-docker.pkg.dev/project-d7d262e6-00ab-4204-b27/vayca/agent@sha256:…
 Provision the service account named by `RUNTIME_SERVICE_ACCOUNT` (or the
 existing runtime account `vayca-agent@PROJECT_ID.iam.gserviceaccount.com`) before
 deployment.
-The deploy script requires permission to deploy Cloud Run services/jobs and
-grant the job invoker binding. It does not grant a Google-user invoker role,
-configure IAP, or migrate the database.
+The deploy account requires non-destructive permission to create, inspect, and
+update Cloud Run services/jobs. Public service access and the worker invoker
+binding are bootstrapped separately and preserved by source deploys. The deploy
+script does not grant a Google-user invoker role, configure IAP, or migrate the
+database.
 
 Run the application and checkpoint migrations separately, using the same
 Cloud SQL target, before sending traffic to the service. Check the deployment

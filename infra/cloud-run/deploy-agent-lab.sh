@@ -37,13 +37,12 @@ gcloud run jobs deploy "$JOB" --project="$PROJECT_ID" --region="$REGION" \
 gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
   --image="$IMAGE" --service-account="$RUNTIME" --set-cloudsql-instances="$SQL" \
   --port=8000 --cpu=1 --memory=2Gi --min=0 --max=1 --concurrency=20 \
-  --cpu-throttling --timeout=60 --allow-unauthenticated --no-iap \
+  --cpu-throttling --timeout=60 \
   --startup-probe='httpGet.path=/health,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=24' \
   --liveness-probe='httpGet.path=/health,initialDelaySeconds=30,timeoutSeconds=3,periodSeconds=30,failureThreshold=3' \
   --set-env-vars="$SERVICE_ENV" --set-secrets="$SERVICE_SECRETS" --quiet
 
-# The API service identity is the only caller that can start this job.
-gcloud run jobs add-iam-policy-binding "$JOB" --project="$PROJECT_ID" --region="$REGION" \
-  --member="serviceAccount:$RUNTIME" --role=roles/run.invoker --quiet
+# IAM bindings are bootstrapped separately. This deploy account intentionally does
+# not mutate public access or worker invocation policy during a source deploy.
 
-echo "Agent Lab deployed with scale-to-zero API, HTTPS Basic Auth, and one-shot worker job."
+echo "Agent Lab deployed with scale-to-zero API, existing IAM bindings, HTTPS Basic Auth, and one-shot worker job."

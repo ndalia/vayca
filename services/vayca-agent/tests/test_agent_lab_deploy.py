@@ -47,10 +47,10 @@ def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
     assert "--cpu-throttling" in service
     assert f"--service-account=vayca-agent@{PROJECT}.iam.gserviceaccount.com" in service
     assert f"--service-account=vayca-agent@{PROJECT}.iam.gserviceaccount.com" in job
-    assert "--allow-unauthenticated" in service
-    assert "--no-iap" in service
+    assert "--allow-unauthenticated" not in service
     assert "--no-allow-unauthenticated" not in service
     assert "--iap" not in service
+    assert "--no-iap" not in service
     service_env = next(value for value in service if value.startswith("--set-env-vars="))
     job_env = next(value for value in job if value.startswith("--set-env-vars="))
     assert "AGENT_LAB_ONLY=true" in service_env
@@ -61,7 +61,11 @@ def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
     assert "VAYCA_EVAL_JUDGE_MODEL=openai:gpt-5.6-luna" in service_env
     assert "VAYCA_EVAL_COMPARATOR_MODEL=openai:gpt-5.6-luna" in service_env
     assert all("WHATSAPP" not in value for value in service + job)
-    assert any(
-        command[:4] == ["run", "jobs", "add-iam-policy-binding", "vayca-agent-lab-worker"]
+    assert not any(
+        command[:3]
+        in (
+            ["run", "jobs", "add-iam-policy-binding"],
+            ["run", "services", "add-iam-policy-binding"],
+        )
         for command in commands
     )
