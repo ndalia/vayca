@@ -13,8 +13,10 @@
     <div class="lab-shell">
       <aside class="lab-sidebar" id="lab-sidebar" aria-label="Agent Lab navigation">
         <div class="lab-brand">
-          <a href="/admin" aria-label="VAYCA admin home">VAYCA <span>/</span> LAB</a>
-          <p>Private operator workspace</p>
+          <a href="/admin" aria-label="VAYCA admin home">
+            <span class="lab-brand-logo" aria-hidden="true"></span>
+          </a>
+          <p>Agent Lab / private operator workspace</p>
         </div>
         <nav class="lab-nav" aria-label="Primary">
           <a href="#panel-overview" data-view="overview" class="lab-nav-item" aria-current="page">
@@ -23,6 +25,9 @@
           </a>
           <a href="#panel-playground" data-view="playground" class="lab-nav-item">
             <span>Playground</span>
+          </a>
+          <a href="/admin/lab/replanning" class="lab-nav-item">
+            <span>Replanning</span>
           </a>
           <a href="#panel-scenarios" data-view="scenarios" class="lab-nav-item">
             <span>Scenarios</span>

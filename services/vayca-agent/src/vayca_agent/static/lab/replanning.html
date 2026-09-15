@@ -15,15 +15,11 @@
     <div class="lab-shell">
       <aside class="lab-sidebar" id="lab-sidebar" aria-label="Agent Lab navigation">
         <div class="lab-brand">
-          <a href="/admin" class="replanning-brand" aria-label="VAYCA admin home">
-            <span class="replanning-brandmark">V</span>
-            <span class="replanning-brand-copy">
-              <span class="replanning-wordmark">VAYCA</span>
-              <small>LAB / INTERNAL</small>
-            </span>
+          <a href="/admin" aria-label="VAYCA admin home">
+            <span class="lab-brand-logo" aria-hidden="true"></span>
           </a>
+          <p>Agent Lab / private operator workspace</p>
         </div>
-        <div class="replanning-nav-label">WORKSPACE</div>
         <nav class="lab-nav" aria-label="Primary">
           <a href="/admin/lab" class="lab-nav-item">
             <span>Overview</span>
@@ -37,18 +33,19 @@
           <a href="/admin/lab#panel-scenarios" class="lab-nav-item">
             <span>Scenarios</span>
           </a>
-          <a href="/admin/lab#panel-evaluations" class="lab-nav-item">
-            <span>Runs</span>
-          </a>
+          <div class="lab-nav-group">
+            <a href="/admin/lab#panel-evaluations" class="lab-nav-item">
+              <span>Runs</span>
+            </a>
+            <a href="/admin/lab#panel-evaluations?view=compare" class="lab-nav-subitem">
+              Version comparison
+            </a>
+          </div>
           <a href="/admin/lab#panel-tools" class="lab-nav-item">
             <span>Tool bench</span>
           </a>
         </nav>
         <div class="lab-sidebar-footer">
-          <div class="replanning-boundary">
-            <span>Safer experiment space.</span>
-            <br />Fixture data. No live bookings.
-          </div>
           <a href="/admin/lab#panel-settings" class="lab-nav-item">
             <span>Settings</span>
           </a>
@@ -61,7 +58,10 @@
 
       <div class="lab-main">
         <header class="lab-topbar">
-          <div class="lab-breadcrumb">
+          <div class="lab-breadcrumb">Agent Lab <span>/</span> Replanning</div>
+          <div class="lab-topbar-actions">
+            <span class="lab-adapter-label">Travel adapter</span>
+            <span class="lab-environment-badge">DEMO · FIXTURES ONLY</span>
             <button
               class="lab-icon-button lab-mobile-toggle"
               id="nav-toggle"
@@ -71,13 +71,6 @@
             >
               <span aria-hidden="true">☰</span>
             </button>
-            <span>Lab</span>
-            <span>/</span>
-            <strong>Replanning</strong>
-          </div>
-          <div class="lab-topbar-actions">
-            <span class="lab-adapter-label">Travel adapter</span>
-            <span class="lab-environment-badge">DEMO · FIXTURES ONLY</span>
           </div>
         </header>
 

@@ -9,74 +9,8 @@
   --replanning-fail: var(--lab-fail);
 }
 
-.replanning-app .replanning-brand {
-  display: flex;
-  align-items: center;
-  gap: 11px;
-  padding: 0 10px 31px;
-  font-family: inherit;
-  letter-spacing: 0;
-}
-
-.replanning-app .replanning-brandmark {
-  color: var(--replanning-accent);
-  font:
-    italic 37px/1 Georgia,
-    'Times New Roman',
-    serif;
-}
-
-.replanning-app .replanning-brand-copy {
-  display: block;
-}
-
-.replanning-app .replanning-wordmark {
-  display: block;
-  color: var(--lab-text);
-  font-family: inherit;
-  font-size: 18px;
-  font-weight: 600;
-  letter-spacing: 0.18em;
-  line-height: 1.1;
-}
-
-.replanning-app .replanning-brand-copy small {
-  display: block;
-  margin-top: 7px;
-  color: var(--replanning-faint);
-  font-size: 9px;
-  letter-spacing: 0.2em;
-}
-
-.replanning-nav-label {
-  padding: 10px 12px 8px;
-  color: var(--replanning-faint);
-  font-size: 9px;
-  letter-spacing: 0.16em;
-}
-
-.replanning-boundary {
-  margin: 0 5px 3px;
-  padding: 11px;
-  border: 1px solid var(--replanning-line);
-  border-left: 2px solid var(--replanning-accent);
-  border-radius: 6px;
-  background: #211f18;
-  color: var(--replanning-muted);
-  font-size: 10px;
-}
-
-.replanning-boundary span {
-  color: var(--replanning-accent);
-}
-
 .replanning-heading {
   margin-bottom: 20px;
-}
-
-.replanning-app .lab-page-heading h1 {
-  font-size: 36px;
-  line-height: 1.2;
 }
 
 .replanning-heading-actions {

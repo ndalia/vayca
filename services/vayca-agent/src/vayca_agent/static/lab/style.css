@@ -1542,15 +1542,22 @@ body.lab-app {
 }
 
 .lab-brand a {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
   color: var(--lab-text);
-  font-family: Georgia, 'Times New Roman', serif;
-  font-size: 17px;
-  font-weight: 700;
-  letter-spacing: 0.08em;
   text-decoration: none;
 }
 
-.lab-brand a span,
+.lab-brand-logo {
+  display: block;
+  width: 104px;
+  aspect-ratio: 980 / 300;
+  background: currentColor;
+  -webkit-mask: url('/assets/vayca-logo.png') center / contain no-repeat;
+  mask: url('/assets/vayca-logo.png') center / contain no-repeat;
+}
+
 .lab-brand p,
 .lab-eyebrow,
 .lab-sidebar-footnote,
@@ -1560,10 +1567,6 @@ body.lab-app {
 .lab-source-note,
 .lab-config-note {
   color: var(--lab-faint);
-}
-
-.lab-brand a span {
-  color: var(--lab-accent);
 }
 
 .lab-brand p {

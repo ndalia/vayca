@@ -25,6 +25,8 @@ async def test_replanning_surface_is_private_and_runs_the_lab():
         assert page.status_code == 200
         assert "Travel replanning, made visible" in page.text
         assert 'class="lab-app replanning-app"' in page.text
+        assert 'class="lab-brand-logo"' in page.text
+        assert "replanning-brandmark" not in page.text
         assert "DEMO · FIXTURES ONLY" in page.text
         assert 'id="lab-sidebar"' in page.text
 

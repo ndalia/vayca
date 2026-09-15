@@ -154,7 +154,10 @@ async def test_agent_lab_is_basic_auth_and_feature_flagged(coordinator):
         transport=httpx.ASGITransport(app=app), base_url="http://test"
     ) as client:
         assert (await client.get("/admin/lab")).status_code == 401
-        assert (await client.get("/admin/lab", auth=("operator", "secret"))).status_code == 200
+        page = await client.get("/admin/lab", auth=("operator", "secret"))
+        assert page.status_code == 200
+        assert 'class="lab-brand-logo"' in page.text
+        assert 'href="/admin/lab/replanning"' in page.text
         assert (
             await client.get("/admin/lab/assets/app.js", auth=("operator", "secret"))
         ).status_code == 200
