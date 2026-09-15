@@ -328,6 +328,7 @@ async function api(path = '', options = {}) {
   return data;
 }
 let flushing = false;
+let activeSection = 'plan';
 async function updateMutation(row) {
   const db = await offlineDb();
   if (!db) return;
@@ -424,6 +425,103 @@ function renderCachedView(cached) {
   renderReplan();
   syncText('Offline · last synced ' + new Date(cached.savedAt).toLocaleString());
 }
+
+function setSection(section = 'plan') {
+  activeSection = ['plan', 'saved', 'details'].includes(section) ? section : 'plan';
+  const sections = {
+    plan: 'day-plan-view',
+    saved: 'saved-view',
+    details: 'details-view',
+  };
+  Object.entries(sections).forEach(([key, id]) => {
+    const node = $(id);
+    if (node) node.hidden = key !== activeSection;
+  });
+  const tabs = $('trip-tabs');
+  if (tabs?.querySelectorAll) {
+    tabs.querySelectorAll('[data-section]').forEach((tab) => {
+      const selected = tab.dataset.section === activeSection;
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
+    });
+  }
+}
+
+function renderSavedIdeas() {
+  const container = $('saved-ideas');
+  if (!container || !view) return;
+  const ideas = view.items.filter((item) => item.status === 'idea');
+  container.replaceChildren();
+  if (!ideas.length) {
+    container.append(
+      element('p', 'No saved ideas yet. Add a plan when you know what belongs here.', 'empty'),
+    );
+    return;
+  }
+  ideas.forEach((item) => {
+    const card = element('article', null, 'idea-card');
+    card.append(element('h3', item.title));
+    card.append(element('p', [item.location, item.note].filter(Boolean).join(' · ')));
+    if (item.editable) {
+      const edit = element('button', 'Edit', 'quiet');
+      edit.type = 'button';
+      edit.addEventListener('click', () => openEditor(item));
+      card.append(edit);
+    }
+    container.append(card);
+  });
+}
+
+function renderTripDetails() {
+  const container = $('trip-details');
+  if (!container || !view?.trip) return;
+  const trip = view.trip;
+  const dates = trip.starts_on
+    ? [
+        dayText(trip.starts_on, { month: 'short', day: 'numeric', year: 'numeric' }),
+        trip.ends_on && trip.ends_on !== trip.starts_on
+          ? dayText(trip.ends_on, { month: 'short', day: 'numeric', year: 'numeric' })
+          : null,
+      ]
+        .filter(Boolean)
+        .join(' – ')
+    : 'Not set';
+  const values = [
+    ['Trip', trip.name || trip.destination || 'Your itinerary'],
+    ['Destination', trip.destination || 'Not set'],
+    ['Dates', dates],
+    ['Timezone', trip.timezone || 'Not set'],
+    ['Access', trip.access_mode === 'view' ? 'View only' : 'Can edit plans'],
+  ];
+  const card = element('article', null, 'detail-card');
+  const list = element('dl', null, 'detail-list');
+  values.forEach(([label, value]) => {
+    const row = element('div');
+    row.append(element('dt', label), element('dd', value));
+    list.append(row);
+  });
+  card.append(list);
+  const protectedItems = view.items.filter((item) => ['booked', 'imported'].includes(item.status));
+  if (protectedItems.length) {
+    card.append(
+      element(
+        'p',
+        protectedItems.length +
+          ' saved commitment' +
+          (protectedItems.length === 1 ? '' : 's') +
+          ' stay visible here. VAYCA does not make or cancel reservations.',
+      ),
+    );
+  }
+  container.replaceChildren(card);
+}
+
+function renderSecondaryViews() {
+  renderSavedIdeas();
+  renderTripDetails();
+  setSection(activeSection);
+}
+
 async function load() {
   if (loading || savingDay) return;
   loading = true;
@@ -497,10 +595,23 @@ async function load() {
 }
 function renderReplan() {
   const toggle = $('change-plan-toggle');
+  const panel = $('change-plan-panel');
+  const mobileDock = $('mobile-dock');
   const editable = Boolean(view && view.trip.access_mode !== 'view');
   const proposal = view?.replan_proposal;
   toggle.hidden = !editable;
-  toggle.textContent = proposal ? 'Review change' : 'Change this plan';
+  if (mobileDock) mobileDock.hidden = !editable;
+  if (panel) panel.hidden = !editable;
+  const toggleLabel = proposal ? 'Review change' : 'Adjust my day';
+  if (
+    toggle.replaceChildren &&
+    typeof document !== 'undefined' &&
+    typeof document.createElement === 'function'
+  ) {
+    const icon = element('span', '↝');
+    icon.setAttribute('aria-hidden', 'true');
+    toggle.replaceChildren(icon, element('span', toggleLabel));
+  } else toggle.textContent = toggleLabel;
   if (!editable && $('change-plan-dialog').open) $('change-plan-dialog').close();
   $('replan-options').replaceChildren();
   $('replan-message').textContent = proposal?.reason || '';
@@ -594,6 +705,82 @@ function renderReplan() {
     undo.append(button);
   }
 }
+
+const compactLayout =
+  typeof matchMedia === 'function'
+    ? matchMedia('(max-width: 959px)')
+    : { matches: false, addEventListener() {}, addListener() {} };
+
+function placeReplanComposer() {
+  const panel = $('change-plan-panel');
+  const desktopSlot = $('desktop-replan-slot');
+  const mobileSlot = $('mobile-replan-slot');
+  const dialog = $('change-plan-dialog');
+  if (!panel || !desktopSlot?.append || !mobileSlot?.append) return;
+  const input = $('replan-text');
+  const focused = typeof document !== 'undefined' && document.activeElement === input;
+  const selection = focused ? [input.selectionStart, input.selectionEnd] : null;
+  const wasOpen = Boolean(dialog?.open);
+  const shouldOpen = wasOpen || focused;
+  if (compactLayout.matches) {
+    if (wasOpen) dialog.close();
+    mobileSlot.append(panel);
+    if (shouldOpen && dialog?.showModal && !dialog.open) dialog.showModal();
+  } else {
+    if (wasOpen) dialog.close();
+    desktopSlot.append(panel);
+  }
+  if (focused && input?.focus) {
+    input.focus();
+    if (selection && typeof input.setSelectionRange === 'function')
+      input.setSelectionRange(...selection);
+  }
+}
+
+function syncViewportHeight() {
+  const viewport = typeof window !== 'undefined' ? window.visualViewport : null;
+  const root = typeof document !== 'undefined' ? document.documentElement : null;
+  if (!viewport || !root?.style?.setProperty) return;
+  root.style.setProperty('--visible-height', Math.round(viewport.height) + 'px');
+}
+
+function selectSectionFromEvent(event) {
+  const target = event.target?.closest?.('[data-section], [data-section-link]');
+  const section = target?.dataset.section || target?.dataset.sectionLink;
+  if (!section) return;
+  event.preventDefault();
+  setSection(section);
+  if (section === 'plan') $('day-plan-view')?.scrollIntoView?.({ block: 'start' });
+}
+
+$('trip-tabs').addEventListener('click', selectSectionFromEvent);
+$('mobile-dock').addEventListener('click', selectSectionFromEvent);
+$('trip-tabs').addEventListener('keydown', (event) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const tabs = $('trip-tabs').querySelectorAll?.('[data-section]');
+  if (!tabs?.length) return;
+  event.preventDefault();
+  const currentIndex = [...tabs].findIndex((tab) => tab.dataset.section === activeSection);
+  const nextIndex =
+    event.key === 'Home'
+      ? 0
+      : event.key === 'End'
+        ? tabs.length - 1
+        : Math.max(
+            0,
+            Math.min(tabs.length - 1, currentIndex + (event.key === 'ArrowRight' ? 1 : -1)),
+          );
+  tabs[nextIndex]?.focus();
+  setSection(tabs[nextIndex]?.dataset.section);
+});
+
+if (compactLayout.addEventListener) compactLayout.addEventListener('change', placeReplanComposer);
+else if (compactLayout.addListener) compactLayout.addListener(placeReplanComposer);
+if (typeof window !== 'undefined' && window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncViewportHeight);
+  window.visualViewport.addEventListener('scroll', syncViewportHeight);
+}
+
 function canReorder(item) {
   return Boolean(
     item.editable &&
@@ -887,6 +1074,7 @@ function render() {
     timeline.append(
       element('p', 'Nothing planned here yet. Add a plan, or leave room to explore.', 'empty'),
     );
+  renderSecondaryViews();
 }
 function openEditor(item = null) {
   editing = item;
@@ -1008,6 +1196,7 @@ $('change-plan-toggle').addEventListener('click', () => {
   if (dialog.open) {
     dialog.close();
   } else {
+    placeReplanComposer();
     renderReplan();
     dialog.showModal();
     $('replan-text').focus();
@@ -1766,5 +1955,8 @@ function renderRecommendations(result) {
 }
 if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator)
   navigator.serviceWorker.register('/itinerary/sw.js', { scope: '/itinerary/' }).catch(() => {});
+placeReplanComposer();
+syncViewportHeight();
+setSection('plan');
 if (token) load();
 else $('message').textContent = 'Send “open itinerary” in WhatsApp for a private link.';

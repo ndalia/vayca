@@ -2,104 +2,192 @@
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
     <title>Your itinerary · VAYCA</title>
     <link rel="stylesheet" href="/itinerary/assets/style.css" />
     <script src="/itinerary/assets/editor.js" defer></script>
   </head>
   <body>
+    <a class="skip-link" href="#day-plan-view">Skip to your itinerary</a>
     <header class="masthead">
       <a href="" class="wordmark" aria-label="VAYCA home">
         <span class="wordmark-logo" aria-hidden="true"></span>
       </a>
-      <span>Trip review</span>
+      <span class="masthead-context">Your trip</span>
+      <span class="masthead-private">Private itinerary</span>
     </header>
-    <main>
-      <section class="heading">
-        <h1 id="trip-name">Your itinerary.</h1>
-        <p class="eyebrow" id="dates">PRIVATE ITINERARY</p>
-        <p id="subtitle">Open your private link from WhatsApp to view and edit your trip.</p>
-      </section>
-      <p id="message" role="status" aria-live="polite"></p>
-      <p id="sync-status" class="hint" role="status" aria-live="polite"></p>
-      <section id="workspace" hidden>
-        <div class="toolbar">
-          <select id="day" hidden aria-label="View day">
-            <option value="all">All days</option>
-          </select>
-          <nav id="day-tabs" class="day-tabs" aria-label="Itinerary days"></nav>
-          <button id="change-plan-toggle" class="primary" type="button">Change this plan</button>
-          <details class="trip-tools">
-            <summary aria-label="Trip tools">•••</summary>
-            <div>
-              <button id="refresh" class="quiet">Refresh</button>
-              <button id="add" class="quiet">Add plan</button>
-              <button id="reorder" class="quiet" aria-pressed="false" hidden>Reorder</button>
-              <button id="recalculate" class="quiet" hidden>Recalculate timing</button>
-            </div>
-          </details>
+
+    <main class="page-shell">
+      <section class="trip-hero" aria-labelledby="trip-name">
+        <div class="trip-hero-copy">
+          <p class="breadcrumb">Your trip <span aria-hidden="true">·</span> itinerary</p>
+          <p class="eyebrow" id="dates">PRIVATE ITINERARY</p>
+          <h1><span id="trip-name">Your itinerary</span><em>, at your pace.</em></h1>
+          <p id="subtitle">Open your private link from WhatsApp to view and edit your trip.</p>
         </div>
-        <p id="reorder-hint" class="hint" hidden></p>
-        <div id="warnings" role="status"></div>
-        <div id="timeline"></div>
-        <details class="research">
-          <summary>
-            <span>Review your suggestions</span
-            ><span class="research-hint">Approve the details of your plan</span>
-          </summary>
-          <p class="hint planning-hint">
-            Shape your trip in WhatsApp. Send “Plan my trip” to choose your interests, food,
-            transport and must-sees. Come back here to review and approve the details.
-          </p>
-          <p id="research-message" role="status"></p>
-          <div id="options"></div>
-        </details>
+        <div class="hero-note" aria-hidden="true">
+          <span>A little less planning.</span>
+          <strong>More room<br />for the good bits.</strong>
+        </div>
+      </section>
+
+      <p id="message" role="status" aria-live="polite"></p>
+
+      <section id="workspace" hidden>
+        <header class="trip-nav">
+          <nav id="trip-tabs" class="section-tabs" aria-label="Trip sections" role="tablist">
+            <button type="button" role="tab" aria-selected="true" data-section="plan">
+              Day plan
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-section="saved">
+              Saved ideas
+            </button>
+            <button type="button" role="tab" aria-selected="false" data-section="details">
+              Trip details
+            </button>
+          </nav>
+          <p id="sync-status" class="sync-status" role="status" aria-live="polite"></p>
+        </header>
+
+        <div class="workspace-layout">
+          <div class="main-column">
+            <section id="day-plan-view" aria-labelledby="day-plan-title">
+              <div class="day-toolbar">
+                <div>
+                  <p class="eyebrow">Your days</p>
+                  <h2 id="day-plan-title" class="section-title">Day plan</h2>
+                </div>
+                <div class="day-actions">
+                  <select id="day" hidden aria-label="View day">
+                    <option value="all">All days</option>
+                  </select>
+                  <details class="trip-tools">
+                    <summary aria-label="Trip tools">•••</summary>
+                    <div>
+                      <button id="refresh" class="quiet" type="button">Refresh</button>
+                      <button id="add" class="quiet" type="button">Add plan</button>
+                      <button id="reorder" class="quiet" type="button" aria-pressed="false" hidden>
+                        Reorder
+                      </button>
+                      <button id="recalculate" class="quiet" type="button" hidden>
+                        Recalculate timing
+                      </button>
+                    </div>
+                  </details>
+                </div>
+              </div>
+              <nav id="day-tabs" class="day-tabs" aria-label="Itinerary days"></nav>
+              <p id="reorder-hint" class="hint" hidden></p>
+              <div id="warnings" role="status"></div>
+              <div id="timeline"></div>
+              <details class="research">
+                <summary>
+                  <span>Review your suggestions</span>
+                  <span class="research-hint">Approve the details of your plan</span>
+                </summary>
+                <p class="hint planning-hint">
+                  Shape your trip in WhatsApp. Send “Plan my trip” to choose your interests, food,
+                  transport and must-sees. Come back here to review and approve the details.
+                </p>
+                <p id="research-message" role="status"></p>
+                <div id="options"></div>
+              </details>
+            </section>
+
+            <section id="saved-view" class="secondary-view" hidden aria-labelledby="saved-title">
+              <div class="section-heading">
+                <p class="eyebrow">Keep for later</p>
+                <h2 id="saved-title">Saved ideas</h2>
+                <p>Unscheduled ideas stay here until you decide where they belong.</p>
+              </div>
+              <div id="saved-ideas"></div>
+            </section>
+
+            <section
+              id="details-view"
+              class="secondary-view"
+              hidden
+              aria-labelledby="details-title"
+            >
+              <div class="section-heading">
+                <p class="eyebrow">The useful details</p>
+                <h2 id="details-title">Trip details</h2>
+                <p>Dates, access, and the commitments already saved to this itinerary.</p>
+              </div>
+              <div id="trip-details"></div>
+            </section>
+          </div>
+
+          <aside class="adjust-aside" aria-label="Adjust your day">
+            <div id="desktop-replan-slot"></div>
+            <p class="aside-note">
+              Your saved itinerary stays authoritative. Changes here update the plan, not a
+              reservation.
+            </p>
+          </aside>
+        </div>
+
         <footer>
           This itinerary is live. Browser access can be revoked by the owner; offline changes apply
           only to VAYCA-managed plans after reconnecting.
         </footer>
       </section>
     </main>
+
+    <nav id="mobile-dock" class="mobile-dock" aria-label="Itinerary actions" hidden>
+      <button type="button" class="dock-link" data-section-link="plan">
+        <span aria-hidden="true">☷</span> Day plan
+      </button>
+      <button type="button" class="dock-link" data-section-link="saved">
+        <span aria-hidden="true">♡</span> Saved
+      </button>
+      <button id="change-plan-toggle" class="primary dock-action" type="button">
+        <span aria-hidden="true">↝</span> Adjust my day
+      </button>
+    </nav>
+
     <dialog id="change-plan-dialog" aria-labelledby="change-plan-title">
-      <section id="change-plan-panel" class="change-plan">
-        <div class="dialog-heading">
-          <div>
-            <p class="eyebrow">LIVE REPLAN</p>
-            <h2 id="change-plan-title">Tell Vayca what changed</h2>
-            <p class="hint">
-              Ask here for sourced alternatives around bookings, or text VAYCA in WhatsApp. Nothing
-              changes until you choose an option.
-            </p>
-          </div>
-          <button type="button" id="replan-cancel" class="quiet" aria-label="Close change planner">
-            ✕
-          </button>
-        </div>
-        <form id="replan-form">
-          <label
-            >Change request<input
-              id="replan-text"
-              name="text"
-              maxlength="500"
-              required
-              placeholder="I’m tired — make this afternoon easier, but keep dinner"
-          /></label>
-          <div class="dialog-actions">
-            <a
-              id="replan-whatsapp"
-              class="quiet"
-              href="https://wa.me/?text=I%20need%20help%20changing%20my%20itinerary."
-              target="_blank"
-              rel="noopener noreferrer"
-              >Text Vayca instead</a
-            ><button id="replan-submit" class="primary">Find alternatives</button>
-          </div>
-        </form>
-        <p id="replan-message" role="status"></p>
-        <div id="replan-options" aria-live="polite"></div>
-        <div id="replan-undo"></div>
-      </section>
+      <div id="mobile-replan-slot"></div>
     </dialog>
+
+    <section id="change-plan-panel" class="change-plan" hidden>
+      <div class="dialog-heading">
+        <div>
+          <p class="eyebrow">ADJUST YOUR DAY</p>
+          <h2 id="change-plan-title">A little change of plans?</h2>
+          <p class="hint">
+            Tell VAYCA what changed. Nothing is sent or booked until you choose an option.
+          </p>
+        </div>
+        <button type="button" id="replan-cancel" class="quiet" aria-label="Close change planner">
+          ✕
+        </button>
+      </div>
+      <form id="replan-form">
+        <label
+          >What would make this day better?<input
+            id="replan-text"
+            name="text"
+            maxlength="500"
+            required
+            placeholder="I’m tired — make this afternoon easier, but keep dinner"
+        /></label>
+        <div class="dialog-actions">
+          <a
+            id="replan-whatsapp"
+            class="quiet"
+            href="https://wa.me/?text=I%20need%20help%20changing%20my%20itinerary."
+            target="_blank"
+            rel="noopener noreferrer"
+            >Text VAYCA instead</a
+          ><button id="replan-submit" class="primary">Find alternatives</button>
+        </div>
+      </form>
+      <p id="replan-message" role="status"></p>
+      <div id="replan-options" aria-live="polite"></div>
+      <div id="replan-undo"></div>
+    </section>
+
     <dialog id="editor" aria-labelledby="editor-title">
       <form id="plan-form">
         <div class="dialog-heading">
@@ -130,11 +218,11 @@
               <option value="planned" selected>Planned</option>
               <option value="booked">Booked</option>
               <option value="cancelled">Cancelled</option>
-            </select></label
-          >
+            </select>
+          </label>
         </div>
         <p class="hint">
-          “Booked” means you already have a reservation. Vayca does not make or cancel reservations.
+          “Booked” means you already have a reservation. VAYCA does not make or cancel reservations.
         </p>
         <label
           >Place<input
