@@ -42,3 +42,12 @@ jobs:
       - uses: google-github-actions/setup-gcloud@v3
       - name: Deploy private Agent Lab
         run: sh infra/cloud-run/deploy-agent-lab.sh
+      - name: Verify candidate and promote traffic
+        run: |
+          CANDIDATE_URL=$(gcloud run services describe vayca-agent-lab --project="$PROJECT_ID" --region="$REGION" \
+            --format=json | python -c 'import json,sys; print(next(t["url"] for t in json.load(sys.stdin)["status"]["traffic"] if t.get("tag")=="candidate"))')
+          test -n "$CANDIDATE_URL"
+          curl --fail --silent --show-error "$CANDIDATE_URL/health"
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$CANDIDATE_URL/admin/lab/replanning")" = 401
+          gcloud run services update-traffic vayca-agent-lab --project="$PROJECT_ID" --region="$REGION" \
+            --to-tags=candidate=100 --quiet

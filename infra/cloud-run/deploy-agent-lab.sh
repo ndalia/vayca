@@ -40,9 +40,10 @@ gcloud run deploy "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
   --cpu-throttling --timeout=60 \
   --startup-probe='httpGet.path=/health,initialDelaySeconds=0,timeoutSeconds=3,periodSeconds=10,failureThreshold=24' \
   --liveness-probe='httpGet.path=/health,initialDelaySeconds=30,timeoutSeconds=3,periodSeconds=30,failureThreshold=3' \
-  --set-env-vars="$SERVICE_ENV" --set-secrets="$SERVICE_SECRETS" --quiet
+  --set-env-vars="$SERVICE_ENV" --set-secrets="$SERVICE_SECRETS" \
+  --no-traffic --tag=candidate --quiet
 
 # IAM bindings are bootstrapped separately. This deploy account intentionally does
 # not mutate public access or worker invocation policy during a source deploy.
 
-echo "Agent Lab deployed with scale-to-zero API, existing IAM bindings, HTTPS Basic Auth, and one-shot worker job."
+echo "Agent Lab candidate deployed with scale-to-zero API, existing IAM bindings, HTTPS Basic Auth, and one-shot worker job."

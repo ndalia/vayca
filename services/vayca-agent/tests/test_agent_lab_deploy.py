@@ -45,6 +45,8 @@ def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
     assert "--min=0" in service
     assert "--max=1" in service
     assert "--cpu-throttling" in service
+    assert "--no-traffic" in service
+    assert "--tag=candidate" in service
     assert f"--service-account=vayca-agent@{PROJECT}.iam.gserviceaccount.com" in service
     assert f"--service-account=vayca-agent@{PROJECT}.iam.gserviceaccount.com" in job
     assert "--allow-unauthenticated" not in service
