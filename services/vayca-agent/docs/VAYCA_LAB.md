@@ -1,8 +1,9 @@
 # VAYCA Lab: controlled travel replanning
 
-This is the first small, repo-native VAYCA Lab slice. It tests one fictional
-arrival-delay scenario and bounded variations of that scenario. It is separate
-from the operator Agent Lab API described in the root README.
+The private Agent Lab is the operator workbench for replaying traveler
+behavior, inspecting evidence, and saving reviewable regression candidates.
+The focused replanning page remains a separate, isolated slice for the
+fictional arrival-delay scenario and its bounded variations.
 
 ## Commands
 
@@ -38,14 +39,17 @@ PYTHONPATH=src:. uv run python scripts/vayca_lab.py show \
 
 ## Operator UI
 
-The existing private Agent Lab now links to a focused replanning view. After
-the documented local Agent Lab launcher is running, open:
+The private Agent Lab has the shared Overview, Playground, Scenarios, Runs,
+Tool bench, and Settings shell. Runs open a three-pane debugger with
+chronological events, observable output, deterministic checks, and report
+evidence. After the documented local Agent Lab launcher is running, open:
 
 ```text
-http://127.0.0.1:8000/admin/lab/replanning
+http://127.0.0.1:8000/admin/lab
 ```
 
-The page runs the fixed case or a bounded generated batch, then shows the
+Use Open replanning lab from Playground for the fixed case or a bounded
+generated batch. That page shows the
 scenario, MCP discovery and read calls, structured proposal, evaluator
 findings, readable report, and links to `run.json`, `trace.jsonl`,
 `proposal.json`, and `evaluation.json`. It uses the existing Basic Auth

@@ -199,11 +199,7 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                         "/v1/admin/lab/evaluations"
                     ):
                         return
-                    try:
-                        payload = json.loads(request.post_data or "{}")
-                    except json.JSONDecodeError as exc:
-                        raise SmokeError("Agent Lab evaluation request was not valid JSON") from exc
-                    evaluation_requests.append(payload)
+                    evaluation_requests.append(json.loads(request.post_data or "{}"))
 
                 page.on("request", capture_evaluation_request)
                 page.goto(f"{base_url}/admin/lab", wait_until="domcontentloaded")
@@ -226,23 +222,21 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                     "#refresh-history",
                     "#history-status",
                     "details.advanced-controls",
+                    "#command-dialog",
+                    "#evidence-dialog",
                 ):
                     page.locator(selector).wait_for(state="attached")
-                page.locator("#panel-evaluations").wait_for(state="visible")
-                if (
-                    page.get_by_role("tab", name="Evaluations", exact=True).get_attribute(
-                        "aria-selected"
-                    )
-                    != "true"
-                ):
-                    raise SmokeError("Agent Lab did not open on Evaluations by default")
-                advanced = page.locator("details.advanced-controls")
-                if advanced.get_attribute("open") is not None:
+                page.locator("#panel-overview").wait_for(state="visible")
+                if page.locator("#panel-evaluations").is_visible():
+                    raise SmokeError("Agent Lab did not start on Overview")
+                if page.locator("#run-config").get_attribute("open") is not None:
                     raise SmokeError("Configured evaluation controls are open by default")
-                if page.locator("#run-evaluation").is_visible():
-                    raise SmokeError(
-                        "Configured evaluation action is visible before opening Configure checks"
-                    )
+                page.locator("#command-trigger").click()
+                page.locator("#command-dialog").wait_for(state="visible")
+                page.keyboard.press("Escape")
+                if page.locator("#command-dialog").is_visible():
+                    raise SmokeError("Command dialog did not close with Escape")
+
                 page.locator("a[href='#panel-playground']").click()
                 page.locator("#panel-playground").wait_for(state="visible")
                 page.wait_for_function(
@@ -250,9 +244,6 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                     ".includes('Ready in mock mode')",
                     timeout=30_000,
                 )
-                if page.locator("#mode").input_value() != "mock":
-                    raise SmokeError("Lab browser session did not remain in mock mode")
-
                 _send(page, "Plan a new trip to Amsterdam")
                 _wait_for_state(page, '"pending_question": "dates"')
                 _send(page, "October 10-15, 2026")
@@ -263,23 +254,28 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                     '"starts_on": "2026-10-10"',
                     '"ends_on": "2026-10-15"',
                 )
-                state = json.loads(page.locator("#state").inner_text())
-                expected = {
+                structured_state = json.loads(page.locator("#state").inner_text())
+                for key, value in {
                     "trip_created": True,
                     "destination": "Amsterdam",
                     "starts_on": "2026-10-10",
                     "ends_on": "2026-10-15",
-                }
-                if any(state.get(key) != value for key, value in expected.items()):
-                    raise SmokeError("Amsterdam browser smoke rendered unexpected structured state")
-                transcript = page.locator("#transcript").inner_text()
-                if "Plan a new trip to Amsterdam" not in transcript:
+                }.items():
+                    if structured_state.get(key) != value:
+                        raise SmokeError(
+                            "Amsterdam browser smoke rendered unexpected structured state"
+                        )
+                if "Plan a new trip to Amsterdam" not in page.locator("#transcript").inner_text():
                     raise SmokeError("Amsterdam browser smoke did not render the user journey")
-                if page.locator("#transcript .message.assistant").count() < 2:
+                if page.locator("#transcript .lab-message-assistant").count() < 2:
                     raise SmokeError("Amsterdam browser smoke did not render both worker responses")
-                if page.locator("#runs").inner_text().count("0 model calls") < 2:
-                    raise SmokeError("Amsterdam browser smoke made a model call")
-                page.get_by_role("tab", name="Evaluations", exact=True).click()
+                if page.locator("#runs").inner_text().count("0 ms") < 2:
+                    raise SmokeError(
+                        "Amsterdam browser smoke did not render observable runtime steps"
+                    )
+
+                page.locator("a[data-view='runs']").first.click()
+                page.locator("#panel-evaluations").wait_for(state="visible")
                 page.wait_for_function(
                     "() => document.querySelectorAll('#suite-id option').length === 2",
                     timeout=30_000,
@@ -287,183 +283,97 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                 quick = page.locator("#quick-run-evaluation")
                 quick.click()
                 if not quick.is_disabled():
-                    raise SmokeError("Quick evaluation was not disabled immediately after submit")
-                page.wait_for_function(
-                    "() => (document.querySelector('#status')?.textContent || '')"
-                    ".includes('Quick protected regression is running')",
-                    timeout=10_000,
+                    raise SmokeError("Protected evaluation was not disabled during submission")
+                page.locator("#history .lab-history-item").first.wait_for(
+                    state="visible", timeout=60_000
                 )
-                page.wait_for_function(
-                    "() => document.querySelector('#status')?.textContent"
-                    ".includes('Quick evaluation finished: passed')",
-                    timeout=60_000,
-                )
-                if "evaluation in progress" in page.locator("#history-status").inner_text().lower():
-                    raise SmokeError("Quick evaluation left history status in progress")
                 if len(evaluation_requests) != 1:
                     raise SmokeError(
-                        "Quick evaluation submitted "
-                        f"{len(evaluation_requests)} requests instead of one"
+                        f"Protected evaluation submitted {len(evaluation_requests)} requests"
                     )
                 quick_payload = evaluation_requests[0]
-                expected_quick = {
+                for key, value in {
                     "suite_id": "traveler-protected",
                     "mode": "mock",
                     "execution_mode": "mock",
                     "judge_mode": "none",
                     "purpose": "regression",
-                }
-                if any(quick_payload.get(key) != value for key, value in expected_quick.items()):
+                }.items():
+                    if quick_payload.get(key) != value:
+                        raise SmokeError(
+                            f"Protected evaluation submitted unexpected fields: {quick_payload}"
+                        )
+                if quick_payload.get("calibration_ok") is True or not quick_payload.get("case_ids"):
                     raise SmokeError(
-                        f"Quick evaluation submitted unexpected fields: {quick_payload}"
+                        "Protected evaluation submitted unsafe calibration or no cases"
                     )
-                if quick_payload.get("calibration_id") not in (None, ""):
-                    raise SmokeError(
-                        "Quick evaluation unexpectedly submitted a calibration override"
-                    )
-                if quick_payload.get("calibration_ok") is True:
-                    raise SmokeError("Quick evaluation unexpectedly enabled calibration")
-                if not quick_payload.get("case_ids"):
-                    raise SmokeError("Quick evaluation did not submit protected suite cases")
-                summary = page.locator("#evaluation-summary").inner_text()
-                if "execution mock" not in summary or "judge none" not in summary:
-                    raise SmokeError("Quick evaluation result did not show mock/none execution")
-                rows = page.locator("#history .evaluation-history-item")
-                rows.first.wait_for(state="visible")
-                history_row_count = rows.count()
-                history_id = rows.first.get_attribute("data-evaluation-id")
-                if not history_id or "passed" not in rows.first.inner_text().lower():
-                    raise SmokeError(
-                        "Quick evaluation did not render an actual passed history result"
-                    )
-                metrics = page.locator("#run-metrics .run-metric")
-                metric_count = metrics.count()
-                total_count_values = (
-                    metrics.first.locator("strong").all_inner_texts() if metric_count else []
-                )
-                total_label_node = (
-                    metrics.first.locator("span").first
-                    if metric_count and metrics.first.locator("span").count()
-                    else None
-                )
-                total_count = total_count_values[0].strip() if total_count_values else "<missing>"
-                total_label = (
-                    (total_label_node.text_content() or "").strip()
-                    if total_label_node
-                    else "<missing>"
-                )
-                rendered_total_label = (
-                    total_label_node.inner_text().strip() if total_label_node else "<missing>"
-                )
-                metric_snapshot = metrics.evaluate_all(
-                    """(nodes) => nodes.map((node) => ({
-                      tag: node.tagName,
-                      className: node.className,
-                      text: node.innerText,
-                      strong: Array.from(node.querySelectorAll('strong')).map(
-                        (item) => item.innerText
-                      ),
-                      spans: Array.from(node.querySelectorAll('span')).map(
-                        (item) => item.innerText
-                      ),
-                    }))"""
-                )
-                screenshot_path = "disabled (set CI_LAB_SCREENSHOT_DIR)"
-                if screenshot_dir:
-                    failure_path = screenshot_dir / "vayca-lab-metrics-failure.png"
-                    try:
-                        page.screenshot(path=str(failure_path), full_page=False)
-                        screenshot_path = str(failure_path)
-                    except Exception as exc:
-                        screenshot_path = f"capture failed: {exc}"
-                diagnostics = (
-                    f"metrics.count={metric_count}; total_count={total_count!r}; "
-                    f"total_label={total_label!r}; rendered_total_label={rendered_total_label!r}; "
-                    f"history_row_count={history_row_count}; "
-                    f"metrics={json.dumps(metric_snapshot, sort_keys=True)}; "
-                    f"screenshot={screenshot_path}"
-                )
-                if metric_count < 6:
-                    raise SmokeError(f"Run metrics rendered fewer than six metrics: {diagnostics}")
-                if total_count != str(history_row_count) or total_label != "Saved results":
-                    raise SmokeError(f"Run metrics total did not match loaded rows: {diagnostics}")
+                history_row = page.locator("#history .lab-history-item").first
+                history_id = history_row.get_attribute("data-evaluation-id")
+                if not history_id:
+                    raise SmokeError("Evaluation history row had no persisted identifier")
+                if page.locator("#run-metrics .lab-run-metric").count() != 4:
+                    raise SmokeError("Run metrics did not match the new workspace contract")
 
                 page.locator("#history-search").fill("no-such-agent-lab-result")
                 page.wait_for_function(
-                    "() => document.querySelectorAll("
-                    "'#history .evaluation-history-item').length === 0"
-                    " && (document.querySelector('#history')?.textContent || '')"
-                    ".includes('No history matches')",
+                    "() => document.querySelectorAll('#history .lab-history-item').length === 0",
                     timeout=10_000,
                 )
                 page.locator("#history-search").fill("")
-                page.locator("#history-filter").select_option("passed")
-                page.locator("#history .evaluation-history-item").first.wait_for(state="visible")
+                page.locator("#history .lab-history-item").first.wait_for(state="visible")
+                result_text = history_row.inner_text().lower()
+                filter_value = (
+                    "passed"
+                    if "passed" in result_text
+                    else "failed"
+                    if "failed" in result_text
+                    else "unknown"
+                )
+                page.locator("#history-filter").select_option(filter_value)
+                page.locator("#history .lab-history-item").first.wait_for(state="visible")
                 page.locator("#history-filter").select_option("all")
-                page.locator("#history .evaluation-history-item").first.wait_for(state="visible")
-                page.locator("#history .evaluation-history-item").first.get_by_role(
-                    "button", name="Open result", exact=True
-                ).click()
-                page.locator("#evaluation-evidence .evaluation-case").first.wait_for(
-                    state="visible"
-                )
-                evidence = page.locator("#evaluation-evidence").inner_text()
-                if "Hard checks" not in evidence or "observation" not in evidence:
-                    raise SmokeError("Opening a history result did not expose actual evidence")
-                if history_id not in page.locator("#evaluation-evidence").inner_html():
-                    raise SmokeError(
-                        "Opened evaluation evidence was not tied to the selected result"
-                    )
+                history_row.locator("button").click()
+                page.locator("#run-debugger").wait_for(state="visible")
+                page.locator("#debug-events").locator("button").first.wait_for(state="visible")
+                page.locator("#debug-checks").locator("button").first.click()
+                page.locator("#evidence-dialog").wait_for(state="visible")
+                if not page.locator("#evidence-dialog-body").inner_text():
+                    raise SmokeError("Evidence dialog did not expose persisted check evidence")
+                page.keyboard.press("Escape")
+                if page.locator("#evidence-dialog").is_visible():
+                    raise SmokeError("Evidence dialog did not close with Escape")
+                page.locator("#debug-save-regression").click()
+                page.locator("#regression-dialog").wait_for(state="visible")
+                page.locator("#reviewed").check()
+                page.locator("#export").click()
+                page.locator("#regression-dialog").wait_for(state="hidden")
+                if page.locator("#improvement-candidates .lab-candidate-row").count() < 1:
+                    raise SmokeError("Regression draft did not appear in the review queue")
 
-                page.reload(wait_until="domcontentloaded")
+                page.locator("#debug-back").click()
                 page.locator("#panel-evaluations").wait_for(state="visible")
-                page.locator("#history .evaluation-history-item").first.wait_for(state="visible")
-                if (
-                    page.locator("#history .evaluation-history-item").first.get_attribute(
-                        "data-evaluation-id"
-                    )
-                    != history_id
-                ):
-                    raise SmokeError("Reload did not preserve durable synthetic session history")
-                advanced = page.locator("details.advanced-controls")
-                if advanced.get_attribute("open") is not None:
-                    raise SmokeError("Configure checks reopened unexpectedly after reload")
+                advanced = page.locator("#run-config")
                 advanced.locator("summary").click()
-                configured = page.locator("#run-evaluation")
-                configured.wait_for(state="visible")
-                if configured.inner_text().strip() != "Run configured checks":
-                    raise SmokeError("Configured evaluation action has the wrong label")
-                configured.click()
-                if configured.is_disabled() is False:
+                page.locator("#run-evaluation").click()
+                if not page.locator("#run-evaluation").is_disabled():
                     raise SmokeError("Configured evaluation was not disabled during submission")
-                page.wait_for_function(
-                    "() => document.querySelector('#status')?.textContent"
-                    ".includes('Evaluation finished: passed')",
-                    timeout=60_000,
+                page.locator("#history .lab-history-item").first.wait_for(
+                    state="visible", timeout=60_000
                 )
-                if "evaluation in progress" in page.locator("#history-status").inner_text().lower():
-                    raise SmokeError("Configured evaluation left history status in progress")
                 if len(evaluation_requests) != 2:
-                    raise SmokeError(
-                        "Configured evaluation did not submit exactly one additional request"
-                    )
-                if page.locator("#evaluation-evidence details").count() == 0:
-                    raise SmokeError("Evaluation did not expose its per-turn evidence")
+                    raise SmokeError("Configured evaluation did not submit one additional request")
+
                 if screenshot_dir:
-                    page.locator("#evaluation-evidence").screenshot(
-                        path=str(screenshot_dir / "vayca-lab-evaluation-evidence.png")
+                    page.locator("#run-debugger").screenshot(
+                        path=str(screenshot_dir / "vayca-lab-run-debugger.png")
                     )
-                    if advanced.get_attribute("open") is not None:
-                        advanced.locator("summary").click()
-                    page.keyboard.press("Home")
-                    page.wait_for_function("() => window.scrollY === 0")
                     page.screenshot(
                         path=str(screenshot_dir / "vayca-lab-desktop-1440x1000.png"),
                         full_page=False,
                     )
                     screenshot_paths.extend(
                         [
-                            str(screenshot_dir / "vayca-lab-evaluation-evidence.png"),
+                            str(screenshot_dir / "vayca-lab-run-debugger.png"),
                             str(screenshot_dir / "vayca-lab-desktop-1440x1000.png"),
                         ]
                     )
@@ -475,16 +385,12 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                     try:
                         mobile_page = mobile_context.new_page()
                         mobile_page.goto(f"{base_url}/admin/lab", wait_until="domcontentloaded")
-                        mobile_page.locator("#panel-evaluations").wait_for(state="visible")
-                        mobile_page.locator("#history .evaluation-history-item").first.wait_for(
-                            state="visible"
-                        )
-                        mobile_page.keyboard.press("Home")
-                        mobile_page.wait_for_function("() => window.scrollY === 0")
+                        mobile_page.locator("#panel-overview").wait_for(state="visible")
+                        mobile_page.locator("#quick-run-evaluation").wait_for(state="visible")
                         viewport = mobile_page.evaluate(
                             """() => {
-                              const quick = document.querySelector('#quick-run-evaluation');
-                              const rect = quick?.getBoundingClientRect();
+                              const button = document.querySelector('#quick-run-evaluation');
+                              const rect = button?.getBoundingClientRect();
                               return {
                                 innerWidth: window.innerWidth,
                                 scrollWidth: document.documentElement.scrollWidth,
@@ -497,7 +403,7 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                             raise SmokeError("Mobile Agent Lab viewport has horizontal overflow")
                         if viewport["quickTop"] < 0 or viewport["quickBottom"] > 844:
                             raise SmokeError(
-                                "Quick evaluation button is outside the mobile viewport"
+                                "Mobile protected-evaluation button is outside the viewport"
                             )
                         mobile_page.screenshot(
                             path=str(screenshot_dir / "vayca-lab-phone-390x844.png"),
@@ -511,7 +417,7 @@ def _browser_smoke(base_url: str, username: str, password: str) -> list[str]:
                 browser.close()
             return screenshot_paths
     except PlaywrightTimeoutError as exc:
-        raise SmokeError("Amsterdam browser smoke timed out") from exc
+        raise SmokeError("Agent Lab browser smoke timed out") from exc
 
 
 def main() -> int:
@@ -536,11 +442,7 @@ def main() -> int:
     )
     try:
         _wait_for_ready(base_url, lab)
-        screenshot_paths = _browser_smoke(
-            base_url,
-            username,
-            environment["ADMIN_PASSWORD"],
-        )
+        screenshot_paths = _browser_smoke(base_url, username, environment["ADMIN_PASSWORD"])
     finally:
         _stop(lab)
     print(

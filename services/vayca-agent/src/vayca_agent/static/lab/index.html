@@ -7,599 +7,828 @@
     <link rel="stylesheet" href="/admin/lab/assets/style.css" />
     <script src="/admin/lab/assets/app.js" defer></script>
   </head>
-  <body>
-    <header class="topbar">
-      <a class="wordmark" href="/admin">VAYCA <span>/</span> AGENT LAB</a>
-      <div class="topbar-actions">
-        <span class="private-label">PRIVATE OPERATOR TOOL</span>
-        <a class="button quiet" href="/admin/lab/replanning">Replanning lab</a>
-        <a class="button quiet" href="/admin">Spend control</a>
-      </div>
-    </header>
-
-    <main class="shell">
-      <section class="intro" aria-labelledby="lab-title">
-        <div class="intro-copy-block">
-          <p class="eyebrow">AGENT LAB / SYNTHETIC ONLY</p>
-          <h1 id="lab-title">Traveler checks</h1>
-          <p class="intro-copy">Run protected scenarios in a private synthetic workspace.</p>
+  <body class="lab-app">
+    <a class="lab-skip-link" href="#lab-main">Skip to workspace</a>
+    <div class="lab-backdrop" id="nav-backdrop" hidden></div>
+    <div class="lab-shell">
+      <aside class="lab-sidebar" id="lab-sidebar" aria-label="Agent Lab navigation">
+        <div class="lab-brand">
+          <a href="/admin" aria-label="VAYCA admin home">VAYCA <span>/</span> LAB</a>
+          <p>Private operator workspace</p>
         </div>
-        <div class="intro-actions">
-          <span class="badge">MOCK · HARD CHECKS</span>
-          <button class="button button-large" id="quick-run-evaluation" type="button">
-            Run traveler checks
-          </button>
-          <a class="button quiet" href="#panel-playground">Open playground</a>
+        <nav class="lab-nav" aria-label="Primary">
+          <a href="#panel-overview" data-view="overview" class="lab-nav-item" aria-current="page">
+            <span>Overview</span>
+            <span class="lab-nav-meta" id="nav-overview-count">—</span>
+          </a>
+          <a href="#panel-playground" data-view="playground" class="lab-nav-item">
+            <span>Playground</span>
+          </a>
+          <a href="#panel-scenarios" data-view="scenarios" class="lab-nav-item">
+            <span>Scenarios</span>
+            <span class="lab-nav-meta" id="nav-scenarios-count">—</span>
+          </a>
+          <div class="lab-nav-group">
+            <a href="#panel-evaluations" data-view="runs" class="lab-nav-item">
+              <span>Runs</span>
+              <span class="lab-nav-meta" id="nav-runs-count">—</span>
+            </a>
+            <a
+              href="#panel-evaluations?view=compare"
+              data-view="runs"
+              data-subview="compare"
+              class="lab-nav-subitem"
+            >
+              Version comparison
+            </a>
+          </div>
+          <a href="#panel-tools" data-view="tools" class="lab-nav-item">
+            <span>Tool bench</span>
+          </a>
+        </nav>
+        <div class="lab-sidebar-footer">
+          <a href="#panel-settings" data-view="settings" class="lab-nav-item">
+            <span>Settings</span>
+          </a>
+          <div class="lab-sidebar-footnote">
+            <span class="lab-status-dot" aria-hidden="true"></span>
+            <span id="workspace-mode">Checking workspace</span>
+          </div>
         </div>
-      </section>
+      </aside>
 
-      <p class="status" id="status" role="status" aria-live="polite">
-        Ready for a synthetic session.
-      </p>
-
-      <nav class="lab-tabs" aria-label="Agent Lab sections">
-        <div class="tab-list" role="tablist" aria-label="Agent Lab workspace">
-          <button
-            class="tab"
-            id="tab-overview"
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="panel-overview"
-            tabindex="-1"
-            data-tab="overview"
-          >
-            Overview
-          </button>
-          <button
-            class="tab"
-            id="tab-playground"
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="panel-playground"
-            tabindex="-1"
-            data-tab="playground"
-          >
-            Playground
-          </button>
-          <button
-            class="tab is-active"
-            id="tab-evaluations"
-            type="button"
-            role="tab"
-            aria-selected="true"
-            aria-controls="panel-evaluations"
-            tabindex="0"
-            data-tab="evaluations"
-          >
-            Evaluations
-          </button>
-          <button
-            class="tab"
-            id="tab-improvements"
-            type="button"
-            role="tab"
-            aria-selected="false"
-            aria-controls="panel-improvements"
-            tabindex="-1"
-            data-tab="improvements"
-          >
-            Improvements
-          </button>
-        </div>
-      </nav>
-
-      <section
-        class="tab-panel"
-        id="panel-overview"
-        role="tabpanel"
-        aria-labelledby="tab-overview"
-        tabindex="0"
-        hidden
-      >
-        <div class="overview-grid">
-          <article class="panel overview-card">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">SESSION CONTROL</p>
-                <h2>Workspace snapshot</h2>
-              </div>
-              <span class="badge" id="overview-session-mode">No session</span>
-            </div>
-            <div class="metric-grid" aria-label="Current Agent Lab metrics">
-              <div class="metric">
-                <span>Current session</span>
-                <strong id="overview-session">—</strong>
-              </div>
-              <div class="metric">
-                <span>Recorded cost</span>
-                <strong id="overview-cost">$0.00</strong>
-              </div>
-              <div class="metric">
-                <span>Failures</span>
-                <strong id="overview-failures">0</strong>
-              </div>
-              <div class="metric">
-                <span>Loaded history records</span>
-                <strong id="overview-history-count">0</strong>
-              </div>
-            </div>
-            <p class="panel-note" id="budget">Live-model budget: —</p>
-            <button class="button quiet" id="open-playground" type="button">
-              Continue in playground
+      <div class="lab-main">
+        <header class="lab-topbar">
+          <div class="lab-breadcrumb" id="breadcrumb">Agent Lab <span>/</span> Overview</div>
+          <div class="lab-topbar-actions">
+            <span class="lab-adapter-label" id="adapter-label">Synthetic operator surface</span>
+            <span class="lab-environment-badge" id="environment-badge">Loading</span>
+            <button
+              class="lab-icon-button"
+              id="command-trigger"
+              type="button"
+              aria-label="Open command menu"
+            >
+              <span aria-hidden="true">⌘K</span>
             </button>
-          </article>
-
-          <article class="panel overview-loop" aria-labelledby="overview-loop-heading">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">RUN LOOP</p>
-                <h2 id="overview-loop-heading">From run to evidence</h2>
-              </div>
-            </div>
-            <ol class="operator-steps">
-              <li>
-                <strong>Run traveler checks</strong>
-                <span>Start with the safe mock and hard-check defaults.</span>
-              </li>
-              <li>
-                <strong>Inspect actual outcomes</strong>
-                <span>Open a case to review its status, trace, and supporting evidence.</span>
-              </li>
-              <li>
-                <strong>Capture only reviewed changes</strong>
-                <span>Move useful findings into the Playground or Improvements workflow.</span>
-              </li>
-            </ol>
-          </article>
-        </div>
-
-        <article class="panel overview-boundary">
-          <p class="eyebrow">BOUNDARY</p>
-          <p>
-            The Lab is a private operator tool for synthetic conversations and regression checks. It
-            is not the traveler-facing mobile app, a public web product, or a substitute for map and
-            itinerary visual verification in the native app.
-          </p>
-        </article>
-      </section>
-
-      <section
-        class="tab-panel"
-        id="panel-playground"
-        role="tabpanel"
-        aria-labelledby="tab-playground"
-        tabindex="0"
-        hidden
-      >
-        <section class="panel playground-toolbar" aria-labelledby="playground-heading">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">PLAYGROUND</p>
-              <h2 id="playground-heading">One durable synthetic session</h2>
-            </div>
-            <span class="badge" id="session-label">No session</span>
-          </div>
-          <div class="controls">
-            <label for="mode">Execution mode</label>
-            <select id="mode">
-              <option value="mock" selected>Mock / deterministic</option>
-              <option value="live">Live / routed model</option>
-            </select>
-            <button class="button" id="new-session" type="button">New session</button>
-            <button class="button quiet" id="reset-session" type="button" disabled>Reset</button>
-          </div>
-          <p class="panel-note">
-            Mock mode makes no model calls. Live mode uses the configured server-side router and its
-            daily admission budget.
-          </p>
-        </section>
-
-        <div class="lab-grid">
-          <article class="panel conversation-panel">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">TRANSCRIPT</p>
-                <h2>Conversation</h2>
-              </div>
-            </div>
-            <div id="transcript" class="transcript" aria-live="polite"></div>
-            <form id="message-form" class="composer">
-              <label for="message">Send a test message</label>
-              <textarea
-                id="message"
-                rows="3"
-                maxlength="100000"
-                placeholder="Try: Plan my trip"
-              ></textarea>
-              <button class="button" type="submit" disabled id="send">Send and process</button>
-            </form>
-          </article>
-
-          <aside class="side-column">
-            <article class="panel">
-              <div class="panel-heading">
-                <div>
-                  <p class="eyebrow">STATE</p>
-                  <h2>Structured state</h2>
-                </div>
-              </div>
-              <pre id="state">—</pre>
-            </article>
-
-            <article class="panel">
-              <div class="panel-heading">
-                <div>
-                  <p class="eyebrow">APPROVALS</p>
-                  <h2>Simulated actions</h2>
-                </div>
-              </div>
-              <div id="approvals" class="stack">No pending actions.</div>
-            </article>
-
-            <article class="panel">
-              <div class="panel-heading">
-                <div>
-                  <p class="eyebrow">FAILURES</p>
-                  <h2>Needs attention</h2>
-                </div>
-              </div>
-              <div id="failures" class="stack">No recorded failures.</div>
-            </article>
-          </aside>
-        </div>
-
-        <section class="panel runs-panel" aria-labelledby="runs-heading">
-          <div class="panel-heading">
-            <div>
-              <p class="eyebrow">OBSERVABILITY</p>
-              <h2 id="runs-heading">Safe run metadata</h2>
-            </div>
-            <span class="panel-note"
-              >No hidden reasoning, tenant IDs, or provider recipients are shown.</span
+            <button
+              class="lab-icon-button lab-mobile-toggle"
+              id="nav-toggle"
+              type="button"
+              aria-label="Open navigation"
+              aria-expanded="false"
             >
+              <span aria-hidden="true">☰</span>
+            </button>
           </div>
-          <div id="runs" class="runs">No runs yet.</div>
-        </section>
-      </section>
+        </header>
 
-      <section
-        class="tab-panel"
-        id="panel-evaluations"
-        role="tabpanel"
-        aria-labelledby="tab-evaluations"
-        tabindex="0"
-      >
-        <div class="evaluation-header">
-          <div>
-            <h2>Evaluation results</h2>
-          </div>
-          <span class="badge" id="evaluation-purpose-label">REGRESSION</span>
-        </div>
+        <main class="lab-content" id="lab-main">
+          <div class="lab-status" id="status" role="status" aria-live="polite"></div>
 
-        <div class="evaluation-layout">
-          <article class="panel evaluation-results" aria-labelledby="results-heading">
-            <div class="panel-heading">
+          <section
+            class="lab-view"
+            id="panel-overview"
+            data-view-panel="overview"
+            aria-labelledby="overview-title"
+          >
+            <div class="lab-page-heading">
               <div>
-                <p class="eyebrow">RESULTS INSPECTOR</p>
-                <h2 id="results-heading">Actual outcomes</h2>
-              </div>
-            </div>
-            <div
-              id="run-metrics"
-              class="run-metrics"
-              role="status"
-              aria-live="polite"
-              aria-atomic="true"
-            >
-              <span class="run-metric" data-status="total">
-                <strong>0</strong>
-                <span>saved results</span>
-              </span>
-              <span class="run-metric" data-status="passed">
-                <strong>0</strong>
-                <span>passed</span>
-              </span>
-              <span class="run-metric" data-status="failed">
-                <strong>0</strong>
-                <span>failed</span>
-              </span>
-              <span class="run-metric" data-status="blocked">
-                <strong>0</strong>
-                <span>blocked</span>
-              </span>
-              <span class="run-metric" data-status="unverified">
-                <strong>0</strong>
-                <span>unverified</span>
-              </span>
-              <span class="run-metric" data-status="running">
-                <strong>0</strong>
-                <span>running</span>
-              </span>
-            </div>
-            <p class="panel-note">
-              Expand a case to inspect per-turn input, route, hard checks, state, and tools. Costs
-              are estimates, not invoices.
-            </p>
-            <div id="evaluation-summary" class="result-summary">No evaluation run yet.</div>
-            <div id="evaluation-failures" class="stack">No evaluation failures.</div>
-            <div id="evaluation-evidence" class="evaluation-evidence" aria-live="polite">
-              No per-turn evidence yet.
-            </div>
-            <div id="evaluation-actions" class="stack"></div>
-            <details class="raw-report">
-              <summary>Inspect full evaluation JSON</summary>
-              <pre id="evaluation">No evaluation run yet.</pre>
-            </details>
-          </article>
-
-          <aside class="evaluation-side">
-            <details class="panel advanced-controls">
-              <summary>
-                <span>Configure checks</span>
-                <small>Mock + hard checks by default</small>
-              </summary>
-              <div class="details-content">
-                <div class="control-grid">
-                  <label for="execution-mode">Execution mode</label>
-                  <select id="execution-mode">
-                    <option value="mock" selected>Mock / deterministic</option>
-                    <option value="live">Live / routed model</option>
-                  </select>
-
-                  <label for="judge-mode">Judge mode</label>
-                  <select id="judge-mode">
-                    <option value="none" selected>None / hard checks only</option>
-                    <option value="openai">OpenAI judge</option>
-                    <option value="ollama">Ollama judge</option>
-                  </select>
-
-                  <label for="purpose">Purpose</label>
-                  <select id="purpose">
-                    <option value="regression" selected>Regression</option>
-                    <option value="comparison" disabled>Comparison — unsupported here</option>
-                    <option value="calibration" disabled>Calibration — unsupported here</option>
-                  </select>
-
-                  <label for="suite-id">Suite</label>
-                  <select id="suite-id" aria-describedby="suite-health"></select>
-                </div>
-                <p class="control-note" id="purpose-note">
-                  This evaluation endpoint submits regression only. Use the dedicated calibration
-                  and comparison controls below for their separate review contracts.
+                <p class="lab-eyebrow">Agent Lab / workspace</p>
+                <h1 id="overview-title">Make the next version better.</h1>
+                <p class="lab-lede">
+                  A private place to replay behavior, inspect evidence, and keep changes reviewable.
                 </p>
-
-                <label for="regression-calibration-id">Calibration ID (optional)</label>
-                <input
-                  id="regression-calibration-id"
-                  type="text"
-                  inputmode="text"
-                  placeholder="Use a reviewed calibration ID when judging semantics"
-                  aria-describedby="purpose-note"
-                />
-
-                <fieldset class="case-fieldset">
-                  <legend>Cases</legend>
-                  <p class="panel-note" id="suite-health">Loading suite and judge health…</p>
-                  <p class="control-note" id="evaluation-budget">
-                    Evaluation budget ledger: loading…
-                  </p>
-                  <div id="case-selection" class="case-selection">Loading cases…</div>
-                </fieldset>
-
-                <div class="advanced-run-action">
-                  <button class="button" id="run-evaluation" type="button">
-                    Run configured checks
-                  </button>
-                  <p class="control-note">
-                    Use the top Run traveler checks action for safe mock defaults.
-                  </p>
-                </div>
-
-                <div class="subtool-grid">
-                  <fieldset class="subtool">
-                    <legend>Calibration</legend>
-                    <p class="panel-note">
-                      Upload JSON containing exactly 40 operator-reviewed, balanced examples. Each
-                      example needs case_id, family, trace, acceptable, and reviewed: true.
-                    </p>
-                    <label for="calibration-dataset-version">Dataset version</label>
-                    <input
-                      id="calibration-dataset-version"
-                      type="text"
-                      maxlength="120"
-                      value="operator-reviewed-v1"
-                      placeholder="traveler-calibration-v1"
-                    />
-                    <label for="calibration-file">Reviewed examples JSON</label>
-                    <input id="calibration-file" type="file" accept=".json,application/json" />
-                    <p class="control-note" id="calibration-file-status">No file selected.</p>
-                    <button class="button quiet" id="run-calibration" type="button">
-                      Run calibration
-                    </button>
-                    <output
-                      class="operation-result"
-                      id="calibration-result"
-                      aria-live="polite"
-                    ></output>
-                  </fieldset>
-
-                  <fieldset class="subtool">
-                    <legend>Comparison</legend>
-                    <p class="panel-note">
-                      Select matching baseline and candidate evaluation records, then provide a
-                      passed calibration ID. The server applies blinded pairwise review and
-                      promotion gates.
-                    </p>
-                    <label for="baseline-evaluations">Baseline evaluation IDs</label>
-                    <select
-                      id="baseline-evaluations"
-                      multiple
-                      size="5"
-                      aria-describedby="comparison-help"
-                    ></select>
-                    <label for="candidate-evaluations">Candidate evaluation IDs</label>
-                    <select id="candidate-evaluations" multiple size="5"></select>
-                    <label for="calibration-id">Calibration ID</label>
-                    <input
-                      id="calibration-id"
-                      type="text"
-                      inputmode="text"
-                      placeholder="Calibration evaluation ID"
-                    />
-                    <p class="control-note" id="comparison-help">
-                      Hold Command/Ctrl to select more than one evaluation. History records are
-                      scoped to this authenticated session.
-                    </p>
-                    <button class="button quiet" id="run-comparison" type="button">
-                      Run comparison
-                    </button>
-                    <output
-                      class="operation-result"
-                      id="comparison-result"
-                      aria-live="polite"
-                    ></output>
-                  </fieldset>
-                </div>
               </div>
-            </details>
-
-            <section class="panel history-panel history-card" aria-labelledby="history-heading">
-              <div class="panel-heading">
-                <div>
-                  <p class="eyebrow">CURRENT SYNTHETIC SESSION</p>
-                  <h2 id="history-heading">Run history</h2>
-                </div>
-                <div class="history-heading-actions">
-                  <span class="badge">SESSION ONLY</span>
-                  <button class="button quiet" id="refresh-history" type="button">Refresh</button>
-                </div>
-              </div>
-              <p class="panel-note" id="history-status">
-                Current synthetic session only. Loaded records only; this is not all production
-                runs.
-              </p>
-              <div
-                class="history-toolbar"
-                role="search"
-                aria-label="Filter current session history"
-              >
-                <label class="history-search-field" for="history-search">
-                  <span>Search loaded history</span>
-                  <input
-                    id="history-search"
-                    type="search"
-                    autocomplete="off"
-                    placeholder="Case, suite, or run ID"
-                  />
-                </label>
-                <label for="history-filter">
-                  <span>Status</span>
-                  <select id="history-filter">
-                    <option value="all" selected>All loaded records</option>
-                    <option value="passed">Passed</option>
-                    <option value="failed">Failed</option>
-                    <option value="blocked">Blocked</option>
-                    <option value="unverified">Unverified</option>
-                    <option value="running">Running</option>
-                  </select>
-                </label>
-              </div>
-              <div
-                id="history"
-                class="history"
-                aria-label="Run history for the current synthetic session"
-                aria-live="polite"
-              >
-                No history loaded.
-              </div>
-              <div class="history-footer">
-                <span class="history-footnote">Counts reflect loaded records only.</span>
-                <button class="button quiet" id="history-load-more" type="button" disabled>
-                  Load more records
+              <div class="lab-heading-actions">
+                <button
+                  class="lab-button lab-button-primary"
+                  id="quick-run-evaluation"
+                  type="button"
+                >
+                  Run protected checks
+                </button>
+                <button class="lab-button lab-button-secondary" id="open-playground" type="button">
+                  Open playground
                 </button>
               </div>
+            </div>
+
+            <div class="lab-toolbar lab-scope-toolbar" aria-label="Overview scope">
+              <label
+                >Suite
+                <select id="overview-suite"></select
+              ></label>
+              <label
+                >Candidate
+                <select id="overview-version"></select
+              ></label>
+              <label
+                >Snapshot
+                <select id="overview-snapshot">
+                  <option value="current">Current workspace</option>
+                </select></label
+              >
+              <label
+                >Range
+                <select id="overview-range">
+                  <option value="all">All available</option>
+                </select></label
+              >
+              <span class="lab-toolbar-note" id="overview-snapshot-note"
+                >Waiting for catalog data.</span
+              >
+            </div>
+
+            <div class="lab-metric-grid" aria-label="Workspace metrics">
+              <article class="lab-metric-card">
+                <p>Hard checks</p>
+                <strong id="overview-hard-value">—</strong>
+                <span id="overview-hard-note">No run selected</span>
+              </article>
+              <article class="lab-metric-card">
+                <p>Preference assessment</p>
+                <strong id="overview-pass-value">—</strong>
+                <span id="overview-pass-note">Not evaluated</span>
+              </article>
+              <article class="lab-metric-card">
+                <p>Tool / infra</p>
+                <strong id="overview-tool-value">—</strong>
+                <span id="overview-tool-note">No failures recorded</span>
+              </article>
+              <article class="lab-metric-card">
+                <p>Observed latency</p>
+                <strong id="overview-latency-value">—</strong>
+                <span id="overview-latency-note">Missing values stay unknown</span>
+              </article>
+            </div>
+
+            <article class="lab-gate-card" id="overview-gate">
+              <div class="lab-gate-mark" id="overview-gate-mark">?</div>
+              <div>
+                <p class="lab-eyebrow">Latest gate</p>
+                <h2 id="overview-gate-title">No evaluation loaded</h2>
+                <p id="overview-gate-copy">
+                  Run a protected suite to populate this workspace with actual results.
+                </p>
+              </div>
+              <button
+                class="lab-button lab-button-secondary"
+                id="overview-gate-action"
+                type="button"
+              >
+                Open Runs
+              </button>
+            </article>
+
+            <div class="lab-overview-grid">
+              <section class="lab-card lab-attention-card" aria-labelledby="attention-title">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Needs attention</p>
+                    <h2 id="attention-title">Failures with a path to evidence</h2>
+                  </div>
+                  <span class="lab-count" id="attention-count">0</span>
+                </div>
+                <div class="lab-table-wrap">
+                  <table class="lab-table">
+                    <thead>
+                      <tr>
+                        <th>Case</th>
+                        <th>What failed</th>
+                        <th>Run</th>
+                      </tr>
+                    </thead>
+                    <tbody id="attention-table-body"></tbody>
+                  </table>
+                </div>
+                <p class="lab-empty" id="attention-empty">No failed cases in the loaded history.</p>
+              </section>
+              <section class="lab-card" aria-labelledby="category-title">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Coverage</p>
+                    <h2 id="category-title">Checks by category</h2>
+                  </div>
+                </div>
+                <div class="lab-category-list" id="category-results"></div>
+              </section>
+            </div>
+
+            <section class="lab-card" aria-labelledby="recent-title">
+              <div class="lab-card-heading">
+                <div>
+                  <p class="lab-eyebrow">Recent work</p>
+                  <h2 id="recent-title">The latest evidence stays close</h2>
+                </div>
+                <button class="lab-text-button" id="recent-open-runs" type="button">
+                  View all runs →
+                </button>
+              </div>
+              <div class="lab-recent-list" id="recent-work"></div>
             </section>
-          </aside>
+          </section>
+
+          <section
+            class="lab-view"
+            id="panel-playground"
+            data-view-panel="playground"
+            hidden
+            aria-labelledby="playground-title"
+          >
+            <div class="lab-page-heading">
+              <div>
+                <p class="lab-eyebrow">Playground / observable runtime</p>
+                <h1 id="playground-title">Try a change. See what follows.</h1>
+                <p class="lab-lede">
+                  Use the same traveler runtime as the product. The lab records what happened
+                  without claiming more.
+                </p>
+              </div>
+              <div class="lab-heading-actions">
+                <a class="lab-button lab-button-secondary" href="/admin/lab/replanning"
+                  >Open replanning lab</a
+                >
+                <button class="lab-button lab-button-secondary" id="new-session" type="button">
+                  New session
+                </button>
+              </div>
+            </div>
+            <div class="lab-toolbar">
+              <label
+                >Mode
+                <select id="mode">
+                  <option value="mock">Mock / synthetic</option>
+                  <option value="live">Live / gated</option>
+                </select></label
+              >
+              <label
+                >Session label <input id="session-label" type="text" placeholder="Optional note"
+              /></label>
+              <button class="lab-button lab-button-secondary" id="reset-session" type="button">
+                Reset session
+              </button>
+              <span class="lab-toolbar-note" id="playground-mode-note">No session loaded.</span>
+            </div>
+            <div class="lab-playground-grid">
+              <section class="lab-card lab-context-pane" aria-labelledby="context-title">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Context</p>
+                    <h2 id="context-title">What the runtime knows</h2>
+                  </div>
+                </div>
+                <div id="playground-context-detail" class="lab-context-detail"></div>
+                <div class="lab-subheading">
+                  <span>Facts and constraints</span
+                  ><span class="lab-count" id="context-fact-count">0</span>
+                </div>
+                <ul class="lab-fact-list" id="playground-facts"></ul>
+                <div class="lab-source-block">
+                  <span class="lab-eyebrow">Source</span>
+                  <p id="playground-source">No source snapshot loaded.</p>
+                </div>
+              </section>
+              <section class="lab-card lab-conversation-pane" aria-labelledby="conversation-title">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Conversation</p>
+                    <h2 id="conversation-title">What was observable</h2>
+                  </div>
+                  <span class="lab-count" id="transcript-count">0</span>
+                </div>
+                <div class="lab-transcript" id="transcript" aria-live="polite"></div>
+                <form class="lab-message-form" id="message-form">
+                  <label class="lab-sr-only" for="message">Send a traveler message</label>
+                  <textarea
+                    id="message"
+                    rows="3"
+                    placeholder="Send a message to the protected runtime…"
+                    required
+                  ></textarea>
+                  <div class="lab-form-actions">
+                    <span id="send-note">Messages are recorded in this session.</span>
+                    <button class="lab-button lab-button-primary" id="send" type="submit">
+                      Send message
+                    </button>
+                  </div>
+                </form>
+                <details class="lab-disclosure">
+                  <summary>Session state JSON</summary>
+                  <pre class="lab-code-block" id="state">{}</pre>
+                </details>
+              </section>
+              <section class="lab-card lab-plan-pane" aria-labelledby="plan-title">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Proposed plan</p>
+                    <h2 id="plan-title">What changed</h2>
+                  </div>
+                  <span class="lab-badge lab-badge-neutral" id="plan-status">Unknown</span>
+                </div>
+                <div id="plan-content" class="lab-plan-content"></div>
+                <div class="lab-subheading">
+                  <span>Approvals</span><span class="lab-count" id="approvals-count">0</span>
+                </div>
+                <div id="approvals" class="lab-compact-list"></div>
+                <div class="lab-subheading">
+                  <span>Failures</span><span class="lab-count" id="failures-count">0</span>
+                </div>
+                <div id="failures" class="lab-compact-list"></div>
+                <div class="lab-subheading">
+                  <span>Runtime steps</span><span class="lab-count" id="runs-count">0</span>
+                </div>
+                <div id="runs" class="lab-compact-list"></div>
+              </section>
+            </div>
+          </section>
+
+          <section
+            class="lab-view"
+            id="panel-scenarios"
+            data-view-panel="scenarios"
+            hidden
+            aria-labelledby="scenarios-title"
+          >
+            <div class="lab-page-heading">
+              <div>
+                <p class="lab-eyebrow">Scenarios / protected catalog</p>
+                <h1 id="scenarios-title">Cases worth replaying.</h1>
+                <p class="lab-lede">
+                  Catalog entries come from the repository. Expectations are separate from observed
+                  behavior.
+                </p>
+              </div>
+              <div class="lab-heading-actions">
+                <button
+                  class="lab-button lab-button-primary"
+                  id="run-selected-scenarios"
+                  type="button"
+                >
+                  Run selected cases
+                </button>
+              </div>
+            </div>
+            <div class="lab-toolbar">
+              <label
+                >Search <input id="scenario-search" type="search" placeholder="Find a case"
+              /></label>
+              <label
+                >Suite
+                <select id="scenario-suite"></select
+              ></label>
+              <label
+                >Filter
+                <select id="scenario-filter">
+                  <option value="all">All cases</option>
+                  <option value="failed">Failed recently</option>
+                  <option value="passed">Passed recently</option>
+                  <option value="unrun">Not run</option>
+                </select></label
+              >
+              <span class="lab-toolbar-note"
+                ><span id="scenario-selection-count">0</span> selected</span
+              >
+            </div>
+            <section class="lab-card">
+              <div class="lab-table-wrap">
+                <table class="lab-table lab-scenario-table">
+                  <thead>
+                    <tr>
+                      <th class="lab-check-cell"><span class="lab-sr-only">Select</span></th>
+                      <th>Case</th>
+                      <th>Suite</th>
+                      <th>Last result</th>
+                      <th>Evidence</th>
+                      <th></th>
+                    </tr>
+                  </thead>
+                  <tbody id="scenario-table-body"></tbody>
+                </table>
+              </div>
+              <p class="lab-empty" id="scenario-empty">No scenarios match the current filters.</p>
+              <p class="lab-table-note" id="scenario-note">
+                Catalog and result values are loaded from the lab API.
+              </p>
+            </section>
+          </section>
+
+          <section
+            class="lab-view"
+            id="panel-evaluations"
+            data-view-panel="runs"
+            hidden
+            aria-labelledby="runs-title"
+          >
+            <div class="lab-page-heading">
+              <div>
+                <p class="lab-eyebrow">Runs / evidence trail</p>
+                <h1 id="runs-title">Every run leaves a trail.</h1>
+                <p class="lab-lede">
+                  Open a case to inspect the event sequence, observable output, checks, and source
+                  evidence.
+                </p>
+              </div>
+              <div class="lab-heading-actions">
+                <button class="lab-button lab-button-primary" id="runs-run-suite" type="button">
+                  Run protected suite</button
+                ><button class="lab-button lab-button-secondary" id="refresh-history" type="button">
+                  Refresh
+                </button>
+              </div>
+            </div>
+            <div class="lab-run-metrics" id="run-metrics"></div>
+            <section class="lab-card">
+              <div class="lab-card-heading lab-history-heading">
+                <div>
+                  <p class="lab-eyebrow">Evaluation history</p>
+                  <h2>Reviewable cases</h2>
+                </div>
+                <div class="lab-inline-controls">
+                  <label class="lab-sr-only" for="history-search">Search history</label>
+                  <input id="history-search" type="search" placeholder="Search history" />
+                  <label class="lab-sr-only" for="history-filter">Filter history</label>
+                  <select id="history-filter">
+                    <option value="all">All results</option>
+                    <option value="failed">Failed</option>
+                    <option value="passed">Passed</option>
+                    <option value="unknown">Unknown / skipped</option>
+                  </select>
+                </div>
+              </div>
+              <p class="lab-inline-status" id="history-status">Loading history…</p>
+              <div class="lab-history-list" id="history"></div>
+              <button
+                class="lab-button lab-button-secondary lab-load-more"
+                id="history-load-more"
+                type="button"
+                hidden
+              >
+                Load more
+              </button>
+            </section>
+            <details class="advanced-controls lab-card lab-config-card" id="run-config">
+              <summary>Configure checks and comparison</summary>
+              <div class="lab-config-grid">
+                <label
+                  >Execution
+                  <select id="execution-mode">
+                    <option value="mock">Mock / synthetic</option>
+                    <option value="live">Live / gated</option>
+                  </select></label
+                >
+                <label
+                  >Judge
+                  <select id="judge-mode">
+                    <option value="none">None — hard checks only</option>
+                    <option value="ollama">Ollama / local judge</option>
+                    <option value="openai">OpenAI / cloud judge</option>
+                  </select></label
+                >
+                <label
+                  >Purpose
+                  <select id="purpose">
+                    <option value="regression">Regression</option>
+                    <option value="replay">Replay</option>
+                  </select></label
+                >
+                <label
+                  >Suite
+                  <select id="suite-id"></select
+                ></label>
+                <label class="lab-span-2"
+                  >Case selection
+                  <select id="case-selection" multiple size="4"></select
+                ></label>
+                <p class="lab-config-note lab-span-2" id="suite-health">
+                  Checking suite and judge availability…
+                </p>
+                <p class="lab-config-note lab-span-2" id="evaluation-budget">
+                  Cost is shown only when the runtime reports it.
+                </p>
+                <button class="lab-button lab-button-primary" id="run-evaluation" type="button">
+                  Run configured checks
+                </button>
+              </div>
+              <div class="lab-disclosure-row">
+                <details class="lab-nested-disclosure">
+                  <summary>Calibration</summary>
+                  <div class="lab-config-grid">
+                    <label
+                      >Calibration ID
+                      <input
+                        id="calibration-id"
+                        type="text"
+                        placeholder="Required for judge comparisons"
+                    /></label>
+                    <label
+                      >Examples reviewed
+                      <input id="calibration-examples" type="number" min="0" placeholder="40"
+                    /></label>
+                    <button
+                      class="lab-button lab-button-secondary"
+                      id="run-calibration"
+                      type="button"
+                    >
+                      Calibrate judge
+                    </button>
+                    <p class="lab-config-note lab-span-2" id="calibration-status">
+                      No calibration loaded.
+                    </p>
+                  </div>
+                </details>
+                <details class="lab-nested-disclosure">
+                  <summary>Version comparison</summary>
+                  <div class="lab-config-grid">
+                    <label
+                      >Baseline IDs
+                      <input id="comparison-baseline" type="text" placeholder="evaluation-id, …"
+                    /></label>
+                    <label
+                      >Candidate IDs
+                      <input id="comparison-candidate" type="text" placeholder="evaluation-id, …"
+                    /></label>
+                    <button
+                      class="lab-button lab-button-secondary"
+                      id="run-comparison"
+                      type="button"
+                    >
+                      Compare matched cases
+                    </button>
+                    <pre class="lab-code-block lab-span-2" id="comparison-output">
+No comparison run.</pre
+                    >
+                  </div>
+                </details>
+              </div>
+            </details>
+            <section class="lab-card" aria-labelledby="candidate-title">
+              <div class="lab-card-heading">
+                <div>
+                  <p class="lab-eyebrow">Regression drafts</p>
+                  <h2 id="candidate-title">Review before anything ships</h2>
+                </div>
+              </div>
+              <div id="improvement-candidates" class="lab-candidate-list"></div>
+            </section>
+          </section>
+
+          <section
+            class="lab-view"
+            id="panel-tools"
+            data-view-panel="tools"
+            hidden
+            aria-labelledby="tools-title"
+          >
+            <div class="lab-page-heading">
+              <div>
+                <p class="lab-eyebrow">Tool bench / boundaries</p>
+                <h1 id="tools-title">Know what can act.</h1>
+                <p class="lab-lede">
+                  The lab exposes adapters and their limits. A loaded fixture is not a live
+                  connection.
+                </p>
+              </div>
+              <button class="lab-button lab-button-secondary" id="tools-refresh" type="button">
+                Refresh status
+              </button>
+            </div>
+            <div class="lab-tool-boundary" id="tools-boundary"></div>
+            <section class="lab-card">
+              <div class="lab-card-heading">
+                <div>
+                  <p class="lab-eyebrow">Adapters</p>
+                  <h2>Runtime capabilities</h2>
+                </div>
+              </div>
+              <div class="lab-tool-list" id="tool-list"></div>
+            </section>
+          </section>
+
+          <section
+            class="lab-view"
+            id="panel-settings"
+            data-view-panel="settings"
+            hidden
+            aria-labelledby="settings-title"
+          >
+            <div class="lab-page-heading">
+              <div>
+                <p class="lab-eyebrow">Settings / operator-only</p>
+                <h1 id="settings-title">Keep the boundary clear.</h1>
+                <p class="lab-lede">
+                  Configuration is read-only here. Secrets and provider credentials never cross into
+                  the browser.
+                </p>
+              </div>
+            </div>
+            <section class="lab-card">
+              <div class="lab-card-heading">
+                <div>
+                  <p class="lab-eyebrow">Current configuration</p>
+                  <h2>What this workspace can prove</h2>
+                </div>
+              </div>
+              <div id="settings-list" class="lab-settings-list"></div>
+            </section>
+          </section>
+
+          <section
+            class="lab-view lab-debugger-view"
+            id="run-debugger"
+            hidden
+            aria-labelledby="debugger-case-title"
+          >
+            <div class="lab-debugger-heading">
+              <button class="lab-text-button" id="debug-back" type="button">← Back to runs</button>
+              <div>
+                <p class="lab-eyebrow">Run debugger / case evidence</p>
+                <h1 id="debugger-case-title">Evaluation detail</h1>
+                <p class="lab-lede" id="debugger-run-meta">No evaluation selected.</p>
+              </div>
+              <div class="lab-heading-actions">
+                <span class="lab-badge lab-badge-neutral" id="debugger-status">Unknown</span
+                ><button
+                  class="lab-button lab-button-secondary"
+                  id="debug-open-source"
+                  type="button"
+                >
+                  Open source session</button
+                ><button
+                  class="lab-button lab-button-primary"
+                  id="debug-save-regression"
+                  type="button"
+                >
+                  Save regression draft
+                </button>
+              </div>
+            </div>
+            <div class="lab-debugger-tabs" role="tablist" aria-label="Run debugger detail">
+              <button
+                class="lab-debug-tab is-active"
+                id="debug-tab-result"
+                type="button"
+                role="tab"
+                aria-selected="true"
+                data-debug-tab="result"
+              >
+                Result
+              </button>
+              <button
+                class="lab-debug-tab"
+                id="debug-tab-trace"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-debug-tab="trace"
+              >
+                Trace
+              </button>
+              <button
+                class="lab-debug-tab"
+                id="debug-tab-state"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-debug-tab="state"
+              >
+                State diff
+              </button>
+              <button
+                class="lab-debug-tab"
+                id="debug-tab-review"
+                type="button"
+                role="tab"
+                aria-selected="false"
+                data-debug-tab="review"
+              >
+                Review
+              </button>
+            </div>
+            <div class="lab-debug-grid">
+              <aside class="lab-card lab-debug-events">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Chronology</p>
+                    <h2>Execution events</h2>
+                  </div>
+                  <span class="lab-count" id="debug-event-count">0</span>
+                </div>
+                <ol id="debug-events" class="lab-event-list"></ol>
+              </aside>
+              <section class="lab-card lab-debug-observable">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Observable behavior</p>
+                    <h2 id="debug-observable-title">Conversation and plan</h2>
+                  </div>
+                </div>
+                <div id="debug-observable" class="lab-debug-content"></div>
+                <div id="debug-trace" class="lab-debug-content" hidden></div>
+                <pre id="debug-state" class="lab-code-block lab-debug-content" hidden>{}</pre>
+                <div id="debug-review" class="lab-debug-content" hidden></div>
+              </section>
+              <aside class="lab-card lab-debug-checks">
+                <div class="lab-card-heading">
+                  <div>
+                    <p class="lab-eyebrow">Checks</p>
+                    <h2>Expected versus observed</h2>
+                  </div>
+                </div>
+                <div id="debug-checks"></div>
+                <div class="lab-subheading">
+                  <span>Source evidence</span
+                  ><span class="lab-count" id="debug-evidence-count">0</span>
+                </div>
+                <div id="debug-evidence"></div>
+              </aside>
+            </div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <dialog class="lab-dialog" id="command-dialog" aria-labelledby="command-title">
+      <div class="lab-dialog-header">
+        <h2 id="command-title">Go to</h2>
+        <button
+          class="lab-icon-button"
+          id="command-close"
+          type="button"
+          aria-label="Close command menu"
+        >
+          ×
+        </button>
+      </div>
+      <input id="command-search" type="search" placeholder="Search workspace" />
+      <div id="command-list" class="lab-command-list"></div>
+    </dialog>
+    <dialog class="lab-dialog" id="evidence-dialog" aria-labelledby="evidence-dialog-title">
+      <div class="lab-dialog-header">
+        <h2 id="evidence-dialog-title">Source evidence</h2>
+        <button
+          class="lab-icon-button"
+          id="evidence-close"
+          type="button"
+          aria-label="Close evidence"
+        >
+          ×
+        </button>
+      </div>
+      <pre id="evidence-dialog-body" class="lab-code-block"></pre>
+    </dialog>
+    <dialog class="lab-dialog" id="tool-dialog" aria-labelledby="tool-dialog-title">
+      <div class="lab-dialog-header">
+        <h2 id="tool-dialog-title">Adapter detail</h2>
+        <button
+          class="lab-icon-button"
+          id="tool-close"
+          type="button"
+          aria-label="Close adapter detail"
+        >
+          ×
+        </button>
+      </div>
+      <div id="tool-dialog-body"></div>
+    </dialog>
+    <dialog class="lab-dialog" id="regression-dialog" aria-labelledby="regression-dialog-title">
+      <form id="regression-form" method="dialog">
+        <div class="lab-dialog-header">
+          <h2 id="regression-dialog-title">Save a regression draft</h2>
+          <button
+            class="lab-icon-button"
+            id="regression-close"
+            type="button"
+            aria-label="Close regression dialog"
+          >
+            ×
+          </button>
         </div>
-      </section>
-
-      <section
-        class="tab-panel"
-        id="panel-improvements"
-        role="tabpanel"
-        aria-labelledby="tab-improvements"
-        tabindex="0"
-        hidden
-      >
-        <div class="improvement-grid">
-          <article class="panel" aria-labelledby="regression-heading">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">IMPROVEMENTS</p>
-                <h2 id="regression-heading">Capture a regression case</h2>
-              </div>
-            </div>
-            <p class="panel-note">
-              This creates review input. It does not edit prompts, auto-promote a correction, or add
-              a case to Git.
-            </p>
-            <label for="expected">Expected JSON (operator-reviewed)</label>
-            <textarea
-              id="expected"
-              rows="8"
-              placeholder='{"required_question_keys":["destination","dates"]}'
-            ></textarea>
-            <label for="regression-note">Regression note</label>
-            <input
-              id="regression-note"
-              type="text"
-              maxlength="1000"
-              placeholder="What should remain protected?"
-            />
-            <label class="check" for="reviewed">
-              <input id="reviewed" type="checkbox" /> I reviewed these expectations
-            </label>
-            <button class="button quiet" id="export" type="button" disabled>
-              Save reviewed regression
-            </button>
-            <p class="panel-note" id="export-note">
-              Start or restore a playground session before saving. The server returns a
-              Git-reviewable case; it does not modify Git.
-            </p>
-          </article>
-
-          <article class="panel" aria-labelledby="feedback-heading">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">FEEDBACK</p>
-                <h2 id="feedback-heading">Review notes</h2>
-              </div>
-            </div>
-            <p class="panel-note">Feedback is stored as review input, not truth.</p>
-            <div id="feedback" class="feedback-list">No feedback yet.</div>
-          </article>
-
-          <article class="panel" aria-labelledby="candidates-heading">
-            <div class="panel-heading">
-              <div>
-                <p class="eyebrow">CANDIDATES</p>
-                <h2 id="candidates-heading">Review queue</h2>
-              </div>
-            </div>
-            <div id="improvement-candidates" class="stack">No candidates yet.</div>
-          </article>
-
-          <article class="panel improvement-boundary">
-            <p class="eyebrow">OPERATOR GATES</p>
-            <p>
-              Calibration and comparison create review evidence; they do not change prompts, deploy
-              code, or bypass approval. Add accepted protected cases to Git deliberately.
-            </p>
-          </article>
+        <p class="lab-dialog-copy">
+          This records a reviewable candidate from the selected case. It does not change Git or
+          deploy anything.
+        </p>
+        <label
+          ><span id="expected-label">Expected behavior JSON</span
+          ><textarea id="expected" rows="6" required></textarea>
+        </label>
+        <label
+          >Reviewer note
+          <textarea id="regression-note" rows="3" placeholder="What should remain true?"></textarea>
+        </label>
+        <label class="lab-check-label"
+          ><input id="reviewed" type="checkbox" required /> I reviewed the evidence and this is
+          intentional.</label
+        >
+        <div class="lab-dialog-actions">
+          <button class="lab-button lab-button-secondary" id="regression-cancel" type="button">
+            Cancel</button
+          ><button class="lab-button lab-button-primary" id="export" type="submit">
+            Save draft
+          </button>
         </div>
-      </section>
-    </main>
+        <p class="lab-inline-status" id="export-note"></p>
+      </form>
+    </dialog>
   </body>
 </html>

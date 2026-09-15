@@ -1,1903 +1,1868 @@
 (() => {
+  'use strict';
+
+  const API = '/v1/admin/lab';
   const SESSION_KEY = 'vayca.agentLab.sessionId';
-  const tabs = ['overview', 'playground', 'evaluations', 'improvements'];
-  const state = {
-    sessionId: readSessionId(),
-    polling: false,
-    evaluationRunning: false,
-    evalResult: null,
-    evalDetails: new Map(),
-    suiteResult: null,
-    history: {
-      evaluations: [],
-      candidates: [],
-      hasMore: false,
-      candidatesHasMore: false,
-      nextOffset: null,
-      pageSize: null,
-    },
-    historyLoading: false,
-    historyLoadingMore: false,
-    selectedEvaluationId: null,
-    calibrationExamples: null,
+  const VIEW_LABELS = {
+    overview: 'Overview',
+    playground: 'Playground',
+    scenarios: 'Scenarios',
+    runs: 'Runs',
+    tools: 'Tool bench',
+    settings: 'Settings',
   };
+  const state = {
+    sessionId: localStorage.getItem(SESSION_KEY),
+    session: null,
+    catalog: null,
+    history: { evaluations: [], candidates: [], next_offset: null, has_more: false },
+    historyOffset: 0,
+    details: new Map(),
+    selectedEvaluationId: null,
+    selectedScenarioIds: new Set(),
+    debugTab: 'result',
+    activeView: 'overview',
+    locationEvaluation: null,
+    busy: false,
+    historyBusy: false,
+    suitesBusy: true,
+    mode: 'mock',
+  };
+
   const $ = (id) => document.getElementById(id);
-  const DOM_IDS = [
-    'status',
-    'open-playground',
-    'send',
-    'reset-session',
-    'export',
-    'run-evaluation',
-    'run-calibration',
-    'run-comparison',
-    'transcript',
-    'approvals',
-    'failures',
-    'runs',
-    'feedback',
-    'session-label',
-    'overview-session-mode',
-    'overview-session',
-    'overview-cost',
-    'overview-failures',
-    'state',
-    'budget',
-    'message',
-    'history',
-    'history-search',
-    'history-filter',
-    'history-load-more',
-    'run-metrics',
-    'overview-history-count',
-    'history-status',
-    'improvement-candidates',
-    'mode',
-    'case-selection',
-    'suite-id',
-    'suite-health',
-    'evaluation-budget',
-    'evaluation-actions',
-    'evaluation-evidence',
-    'expected',
-    'evaluation-summary',
-    'evaluation-failures',
-    'evaluation',
-    'execution-mode',
-    'regression-calibration-id',
-    'judge-mode',
-    'purpose',
-    'calibration-dataset-version',
-    'calibration-id',
-    'reviewed',
-    'regression-note',
-    'calibration-file-status',
-    'new-session',
-    'refresh-history',
-    'calibration-file',
-    'message-form',
-  ];
+  const all = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-  function assertDomContract() {
-    const missing = DOM_IDS.filter((id) => !$(id));
-    if (!document.querySelector('a[href="#panel-playground"]'))
-      missing.push('a[href="#panel-playground"]');
-    if (!missing.length) return;
-    const message = `Agent Lab UI is incomplete; missing: ${missing.join(', ')}`;
-    if ($('status')) {
-      $('status').textContent = message;
-      $('status').classList.add('is-error');
-    }
-    throw new Error(message);
+  function escapeHTML(value) {
+    return String(value ?? '')
+      .replaceAll('&', '&amp;')
+      .replaceAll('<', '&lt;')
+      .replaceAll('>', '&gt;')
+      .replaceAll('"', '&quot;')
+      .replaceAll("'", '&#039;');
   }
 
-  function readSessionId() {
+  function safeJSON(value) {
     try {
-      return window.localStorage.getItem(SESSION_KEY);
+      return JSON.stringify(value ?? {}, null, 2);
     } catch (_error) {
-      return null;
+      return '{}';
     }
   }
 
-  function saveSessionId(sessionId) {
-    state.sessionId = sessionId;
-    try {
-      window.localStorage.setItem(SESSION_KEY, sessionId);
-    } catch (_error) {
-      // A private browser can disable storage; the in-memory session still works.
-    }
-  }
-
-  function clearSessionId() {
-    state.sessionId = null;
-    try {
-      window.localStorage.removeItem(SESSION_KEY);
-    } catch (_error) {
-      // Nothing else is required when storage is unavailable.
-    }
-  }
-
-  function setStatus(message, bad = false) {
-    $('status').textContent = message;
-    $('status').classList.toggle('is-error', bad);
-  }
-
-  function setOutput(id, message, bad = false) {
-    const output = $(id);
-    output.textContent = message;
-    output.classList.toggle('is-error', bad);
-  }
-
-  async function request(path, options = {}) {
-    const headers = new Headers(options.headers || {});
-    headers.set('Accept', 'application/json');
-    if (options.body && !headers.has('Content-Type')) {
-      headers.set('Content-Type', 'application/json');
-    }
-    const response = await fetch(path, { ...options, credentials: 'same-origin', headers });
-    const body = await response.json().catch(() => ({}));
-    if (!response.ok) {
-      const detail = body.detail;
-      const message = typeof detail === 'string' ? detail : detail ? JSON.stringify(detail) : '';
-      throw new Error(message || `Request failed (${response.status})`);
-    }
-    return body;
-  }
-
-  function formatCost(value, costStatus) {
-    const normalizedStatus = String(costStatus || '').toLowerCase();
-    if (normalizedStatus === 'unavailable' || normalizedStatus === 'unknown') return 'Unavailable';
-    if (value === null || value === undefined || value === '') return 'Unavailable';
-    const amount = Number(value);
-    if (!Number.isFinite(amount)) return 'Unavailable';
-    return `$${amount === 0 ? '0.00' : Math.abs(amount) < 0.01 ? amount.toFixed(4) : amount.toFixed(2)}`;
-  }
-
-  function costValue(item) {
-    if (Object.prototype.hasOwnProperty.call(item || {}, 'estimated_cost'))
-      return item.estimated_cost;
-    return firstDefined(item?.cost, item?.report?.estimated_cost);
-  }
-
-  function costStatus(item) {
-    return firstDefined(item?.cost_status, item?.report?.cost_status);
-  }
-
-  function summarizeCosts(items) {
-    let total = 0;
-    let unavailable = !(items || []).length;
-    (items || []).forEach((item) => {
-      const value = costValue(item);
-      const status = String(costStatus(item) || '').toLowerCase();
-      if (
-        status === 'unavailable' ||
-        status === 'unknown' ||
-        value === null ||
-        value === undefined ||
-        value === ''
-      ) {
-        unavailable = true;
-        return;
-      }
-      const amount = Number(value);
-      if (!Number.isFinite(amount)) unavailable = true;
-      else total += amount;
-    });
-    return { total, unavailable };
-  }
-
-  function summarizedCost(items) {
-    const summary = summarizeCosts(items);
-    return summary.unavailable ? 'Unavailable' : formatCost(summary.total, 'estimated');
-  }
-
-  function recordedCost(item) {
-    const value = costValue(item);
-    const status = costStatus(item);
-    if (item?.cost_available === false || value === null || value === undefined || value === '')
-      return 'Unavailable';
-    return formatCost(value, status || 'estimated');
-  }
-
-  function formatTime(value) {
-    if (!value) return 'time unavailable';
-    const date = new Date(value);
-    return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
-  }
-
-  function shortId(value) {
-    return value ? String(value).slice(0, 8) : '—';
-  }
-
-  function firstDefined(...values) {
+  function first(...values) {
     return values.find((value) => value !== undefined && value !== null && value !== '');
   }
 
-  function caseTitle(item) {
-    const direct = firstDefined(item?.title, item?.case_title, item?.name);
-    if (direct) return String(direct);
-    const suite = (state.suiteResult?.suites || []).find(
-      (candidate) => candidate.suite_id === item?.suite_id,
-    );
-    const fixture = (suite?.cases || []).find((candidate) => candidate.case_id === item?.case_id);
-    if (fixture?.title) return fixture.title;
-    const id = String(item?.case_id || 'evaluation case');
-    return (
-      id
-        .replace(/[._:-]+/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim() || 'Evaluation case'
-    );
+  function shortId(value) {
+    const text = String(value || '');
+    return text ? text.slice(0, 8) : '—';
   }
 
-  function hardCheckText(item) {
-    if (item?.hard_passed === true || item?.report?.hard_passed === true)
-      return 'Hard checks passed';
-    if (item?.hard_passed === false || item?.report?.hard_passed === false)
-      return 'Hard checks failed';
-    return 'Hard checks not recorded';
+  function formatTime(value) {
+    if (!value) return 'Time unavailable';
+    const date = new Date(value);
+    return Number.isNaN(date.getTime())
+      ? 'Time unavailable'
+      : new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' }).format(
+          date,
+        );
   }
 
-  function qualityText(item) {
-    const score = firstDefined(item?.quality_score, item?.report?.quality?.mean_score);
-    return score === undefined || score === null || score === ''
-      ? 'Quality not scored'
-      : `Quality ${score}`;
+  function formatDuration(value) {
+    return value === null || value === undefined || value === ''
+      ? 'Unknown'
+      : String(Math.round(Number(value))) + ' ms';
   }
 
-  function historyRecordKey(item, kind) {
-    const id = firstDefined(item?.evaluation_id, item?.candidate_id);
-    return `${kind}:${id || JSON.stringify(item)}`;
-  }
-
-  function historyMatches(item, kind) {
-    const filter = $('history-filter').value || 'all';
-    const search = $('history-search').value.trim().toLowerCase();
-    const status = String(item?.status || 'unknown').toLowerCase();
-    if (filter !== 'all' && status !== filter) return false;
-    if (!search) return true;
-    const text = [caseTitle(item), item?.case_id, item?.suite_id, item?.candidate_id, item?.note]
-      .filter(Boolean)
-      .join(' ')
-      .toLowerCase();
-    return text.includes(search);
-  }
-
-  function safeJson(value) {
-    return JSON.stringify(value, null, 2);
-  }
-
-  function statusClass(value) {
-    const normalized = String(value || 'unknown').toLowerCase();
-    return [
-      'passed',
-      'failed',
-      'blocked',
-      'unverified',
-      'running',
-      'draft',
-      'accepted_case',
-      'approved_candidate',
-      'merged',
-      'deployed',
-    ].includes(normalized)
-      ? normalized
-      : 'unknown';
-  }
-
-  function badge(text, value = text) {
-    const element = document.createElement('span');
-    element.className = `status-badge ${statusClass(value)}`;
-    element.textContent = text;
-    return element;
-  }
-
-  function selectTab(name, focus = false) {
-    const selected = tabs.includes(name) ? name : 'overview';
-    document.querySelectorAll('[role="tab"]').forEach((button) => {
-      const active = button.dataset.tab === selected;
-      button.setAttribute('aria-selected', String(active));
-      button.tabIndex = active ? 0 : -1;
-    });
-    tabs.forEach((tab) => {
-      const panel = $(`panel-${tab}`);
-      if (panel) panel.hidden = tab !== selected;
-    });
-    if (window.location.hash !== `#panel-${selected}`) {
-      window.history.replaceState(null, '', `#panel-${selected}`);
+  function formatCost(value, status) {
+    if (status === 'unknown' || status === 'unavailable' || value === null || value === undefined) {
+      return 'Unknown';
     }
-    if (focus) $(`tab-${selected}`).focus();
+    const number = Number(value);
+    return Number.isFinite(number) ? '$' + number.toFixed(4) : 'Unknown';
   }
 
-  function tabFromHash() {
-    const hash = window.location.hash.slice(1);
-    const name = hash.startsWith('panel-') ? hash.slice('panel-'.length) : hash;
-    return tabs.includes(name) ? name : null;
+  function statusLabel(value) {
+    return String(value || 'unknown').replaceAll('_', ' ');
   }
 
-  function setupTabs() {
-    const buttons = [...document.querySelectorAll('[role="tab"]')];
-    buttons.forEach((button, index) => {
-      button.addEventListener('click', () => selectTab(button.dataset.tab));
-      button.addEventListener('keydown', (event) => {
-        if (!['ArrowRight', 'ArrowLeft', 'Home', 'End'].includes(event.key)) return;
-        event.preventDefault();
-        const next =
-          event.key === 'Home'
-            ? 0
-            : event.key === 'End'
-              ? buttons.length - 1
-              : (index + (event.key === 'ArrowRight' ? 1 : -1) + buttons.length) % buttons.length;
-        selectTab(buttons[next].dataset.tab, true);
+  function badge(value, kind = value) {
+    const normalized = String(kind || 'unknown')
+      .toLowerCase()
+      .replaceAll(' ', '-');
+    return (
+      '<span class="lab-badge lab-badge-' +
+      escapeHTML(normalized) +
+      '">' +
+      escapeHTML(statusLabel(value)) +
+      '</span>'
+    );
+  }
+
+  function setStatus(message, error = false) {
+    const node = $('status');
+    node.textContent = message || '';
+    node.className = 'lab-status' + (error ? ' is-error' : '');
+  }
+
+  function request(path, options = {}) {
+    return fetch(path, {
+      credentials: 'same-origin',
+      headers: {
+        Accept: 'application/json',
+        'Content-Type': 'application/json',
+        ...(options.headers || {}),
+      },
+      ...options,
+    }).then(async (response) => {
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        const detail =
+          payload.detail || payload.message || 'Request failed (' + response.status + ')';
+        throw new Error(String(detail));
+      }
+      return payload;
+    });
+  }
+
+  function saveSessionId(value) {
+    state.sessionId = value || null;
+    if (state.sessionId) localStorage.setItem(SESSION_KEY, state.sessionId);
+    else localStorage.removeItem(SESSION_KEY);
+  }
+
+  function apiSession(path = '') {
+    return API + '/sessions/' + encodeURIComponent(state.sessionId) + path;
+  }
+
+  function currentSuite() {
+    const id = $('suite-id').value || $('scenario-suite').value || 'traveler-protected';
+    return (
+      (state.catalog?.suites || []).find((suite) => suite.suite_id === id) ||
+      state.catalog?.suites?.[0]
+    );
+  }
+
+  function recordHistoryResult(caseId) {
+    return state.history.evaluations.find((item) => item.case_id === caseId);
+  }
+
+  function errorText(error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  function setBusy(busy, message = '') {
+    state.busy = busy;
+    $('send').disabled = busy || !state.sessionId;
+    $('new-session').disabled = busy;
+    $('reset-session').disabled = busy || !state.sessionId;
+    $('quick-run-evaluation').disabled = busy || state.suitesBusy;
+    $('run-selected-scenarios').disabled = busy || state.suitesBusy;
+    $('runs-run-suite').disabled = busy || state.suitesBusy;
+    $('run-evaluation').disabled = busy || state.suitesBusy;
+    if (message) setStatus(message);
+  }
+
+  function showView(view, subview = '') {
+    state.activeView = view;
+    all('[data-view-panel]').forEach((panel) => {
+      panel.hidden = panel.dataset.viewPanel !== view;
+    });
+    $('run-debugger').hidden = view !== 'debugger';
+    all('[data-view]').forEach((link) => {
+      const selected =
+        link.dataset.view === view && (!link.dataset.subview || link.dataset.subview === subview);
+      if (selected) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+    $('breadcrumb').innerHTML =
+      'Agent Lab <span>/</span> ' + escapeHTML(VIEW_LABELS[view] || 'Run debugger');
+    $('lab-sidebar').classList.remove('is-open');
+    $('nav-backdrop').hidden = true;
+    $('nav-toggle').setAttribute('aria-expanded', 'false');
+    if (view !== 'debugger') window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function parseLocation() {
+    const raw = window.location.hash.replace(/^#/, '');
+    const parts = raw.split('?');
+    const target = parts[0];
+    const params = new URLSearchParams(parts[1] || '');
+    const map = {
+      'panel-overview': 'overview',
+      'panel-playground': 'playground',
+      'panel-scenarios': 'scenarios',
+      'panel-evaluations': 'runs',
+      'panel-tools': 'tools',
+      'panel-settings': 'settings',
+    };
+    return {
+      view: map[target] || 'overview',
+      subview: params.get('view') || '',
+      evaluationId: params.get('evaluation') || '',
+    };
+  }
+
+  function navigate(view, params = {}) {
+    const target =
+      view === 'runs' ? 'panel-evaluations' : 'panel-' + (VIEW_LABELS[view] ? view : 'overview');
+    const query = new URLSearchParams(params).toString();
+    window.location.hash = target + (query ? '?' + query : '');
+  }
+
+  function applyLocation() {
+    const location = parseLocation();
+    state.locationEvaluation = location.evaluationId || null;
+    showView(location.view, location.subview);
+    if (location.evaluationId) openEvaluation(location.evaluationId, false);
+    if (location.subview === 'compare') {
+      const details = $('run-config');
+      if (details) details.open = true;
+      const compare = all('.lab-nested-disclosure').find((item) =>
+        item.textContent.includes('Version comparison'),
+      );
+      if (compare) compare.open = true;
+    }
+  }
+
+  function setupNavigation() {
+    window.addEventListener('hashchange', applyLocation);
+    all('[data-view]').forEach((link) => {
+      link.addEventListener('click', () => {
+        const params = link.dataset.subview ? { view: link.dataset.subview } : {};
+        navigate(link.dataset.view, params);
       });
     });
-    $('open-playground').addEventListener('click', () => selectTab('playground', true));
-    document.querySelector('a[href="#panel-playground"]').addEventListener('click', (event) => {
-      event.preventDefault();
-      selectTab('playground', true);
+    $('open-playground').addEventListener('click', () => navigate('playground'));
+    $('overview-gate-action').addEventListener('click', () => navigate('runs'));
+    $('recent-open-runs').addEventListener('click', () => navigate('runs'));
+    $('debug-back').addEventListener('click', () => navigate('runs'));
+    $('nav-toggle').addEventListener('click', () => {
+      const open = !$('lab-sidebar').classList.contains('is-open');
+      $('lab-sidebar').classList.toggle('is-open', open);
+      $('nav-backdrop').hidden = !open;
+      $('nav-toggle').setAttribute('aria-expanded', String(open));
     });
-    window.addEventListener('hashchange', () => {
-      const tab = tabFromHash();
-      if (tab) selectTab(tab);
+    $('nav-backdrop').addEventListener('click', () => {
+      $('lab-sidebar').classList.remove('is-open');
+      $('nav-backdrop').hidden = true;
+      $('nav-toggle').setAttribute('aria-expanded', 'false');
     });
   }
 
-  function updateActionState() {
-    $('send').disabled = !state.sessionId || state.polling;
-    $('reset-session').disabled = !state.sessionId || state.polling;
-    $('export').disabled = !state.sessionId || state.polling;
-    $('quick-run-evaluation').disabled = state.evaluationRunning;
-    $('run-evaluation').disabled = state.evaluationRunning;
-    $('run-calibration').disabled = state.evaluationRunning;
-    $('run-comparison').disabled = state.evaluationRunning;
-    $('refresh-history').disabled = state.historyLoading || state.historyLoadingMore;
-    $('history-load-more').disabled =
-      state.historyLoading || state.historyLoadingMore || !state.history.hasMore;
-    $('history-load-more').textContent = state.historyLoadingMore
-      ? 'Loading older runs…'
-      : 'Load older runs';
+  function renderOption(select, value, label, selected = false) {
+    const option = document.createElement('option');
+    option.value = value;
+    option.textContent = label;
+    option.selected = selected;
+    select.append(option);
   }
 
-  function failureMessages(item) {
-    const report = item.report || {};
-    const issues = firstDefined(item.failures, item.issues, report.issues) || [];
-    const hardChecks = firstDefined(item.hard_checks, report.hard_checks) || [];
-    const messages = [];
-    (Array.isArray(issues) ? issues : [issues]).forEach((issue) => {
-      if (typeof issue === 'string') messages.push(issue);
-      else if (issue && typeof issue === 'object')
-        messages.push(issue.message || issue.rule_id || safeJson(issue));
+  function renderCatalog() {
+    const suites = state.catalog?.suites || [];
+    const previous = $('suite-id').value || 'traveler-protected';
+    ['suite-id', 'scenario-suite', 'overview-suite'].forEach((id) => {
+      const select = $(id);
+      const oldValue = select.value;
+      select.replaceChildren();
+      suites.forEach((suite) =>
+        renderOption(
+          select,
+          suite.suite_id,
+          suite.title,
+          (oldValue || previous) === suite.suite_id,
+        ),
+      );
+      if (suites.length && !select.value) select.value = suites[0].suite_id;
     });
-    (Array.isArray(hardChecks) ? hardChecks : [hardChecks]).forEach((check) => {
-      if (check && check.passed === false)
-        messages.push(check.message || check.rule_id || 'Hard check failed');
+    const versions = state.catalog?.versions || {};
+    const candidate = $('overview-version');
+    candidate.replaceChildren();
+    const commit = versions.commit || '';
+    renderOption(
+      candidate,
+      commit,
+      commit ? 'Workspace ' + shortId(commit) : 'Workspace version unavailable',
+      true,
+    );
+    if (versions.policy)
+      renderOption(candidate, versions.policy, 'Policy ' + shortId(versions.policy));
+    $('overview-snapshot-note').textContent = state.catalog
+      ? 'Catalog loaded from the repository-backed lab API.'
+      : 'Catalog unavailable.';
+    $('nav-scenarios-count').textContent = String(
+      suites.reduce((sum, suite) => sum + (suite.case_count || 0), 0) || '—',
+    );
+    $('suite-health').textContent = suiteHealthText();
+    renderCaseSelection();
+    renderScenarios();
+  }
+
+  function suiteHealthText() {
+    if (!state.catalog) return 'Suite availability is unknown until the catalog responds.';
+    const judge = state.catalog.judge || {};
+    const health = judge.health;
+    const healthText = health?.status
+      ? ' Local judge: ' + health.status + '.'
+      : ' Local judge health was not reported.';
+    const cloud = state.catalog.cloud_enabled
+      ? ' Cloud evaluation is enabled by server configuration.'
+      : ' Cloud evaluation is disabled.';
+    return (
+      'Protected suites: ' +
+      (state.catalog.suites?.length || 0) +
+      '.' +
+      healthText +
+      cloud +
+      ' Credentials remain server-side.'
+    );
+  }
+
+  async function loadSuites() {
+    state.suitesBusy = true;
+    try {
+      state.catalog = await request(API + '/suites');
+      renderCatalog();
+    } catch (error) {
+      state.catalog = null;
+      $('suite-health').textContent = 'Suite catalog unavailable: ' + errorText(error);
+      $('overview-snapshot-note').textContent = 'No catalog response; values are not fabricated.';
+      setStatus('Catalog unavailable: ' + errorText(error), true);
+    } finally {
+      state.suitesBusy = false;
+      setBusy(state.busy);
+    }
+  }
+
+  function renderCaseSelection() {
+    const suite = currentSuite();
+    const selection = $('case-selection');
+    selection.replaceChildren();
+    (suite?.cases || []).forEach((item) =>
+      renderOption(selection, item.case_id, item.title + ' · ' + item.case_id),
+    );
+    if (suite?.cases?.length) {
+      Array.from(selection.options).forEach((option) => {
+        option.selected = true;
+      });
+    }
+    $('evaluation-budget').textContent = budgetText();
+  }
+
+  function budgetText() {
+    const budget = state.session?.daily_model_budget || state.catalog?.cloud_budget;
+    if (!budget) return 'Evaluation budget is unknown until a session is loaded.';
+    const used = budget.used_usd ?? budget.used;
+    const limit = budget.limit_usd ?? budget.limit;
+    const remaining = budget.remaining_usd ?? budget.remaining;
+    return (
+      'Live-model budget: ' +
+      formatCost(used) +
+      ' used / ' +
+      formatCost(limit) +
+      ' limit / ' +
+      formatCost(remaining) +
+      ' remaining. Missing cost stays unknown.'
+    );
+  }
+
+  function factsForSession(view) {
+    const finalState = view?.final_state || {};
+    return [
+      ['Mode', view?.mode || 'unknown'],
+      [
+        'Trip',
+        finalState.trip_created
+          ? (finalState.destination || 'created') +
+            ' · ' +
+            (finalState.starts_on || 'dates unavailable')
+          : 'Not created',
+      ],
+      [
+        'Pending flow',
+        finalState.pending_flow?.question || finalState.pending_question || 'None recorded',
+      ],
+      ['Active trip', finalState.active_trip_id || 'None'],
+    ];
+  }
+
+  function renderContext(view) {
+    const finalState = view?.final_state || {};
+    $('playground-context-detail').innerHTML =
+      '<strong>' +
+      escapeHTML(finalState.destination || 'No destination yet') +
+      '</strong><span>' +
+      escapeHTML(
+        finalState.starts_on && finalState.ends_on
+          ? finalState.starts_on + ' → ' + finalState.ends_on
+          : 'Dates not known',
+      ) +
+      '</span>';
+    const facts = factsForSession(view);
+    $('playground-facts').replaceChildren();
+    facts.forEach(([label, value]) => {
+      const item = document.createElement('li');
+      item.innerHTML =
+        '<span>' + escapeHTML(label) + '</span><strong>' + escapeHTML(value) + '</strong>';
+      $('playground-facts').append(item);
     });
-    return [...new Set(messages.filter(Boolean).map(String))];
+    $('context-fact-count').textContent = String(facts.length);
+    $('playground-source').textContent = view?.synthetic
+      ? 'Synthetic session ' + shortId(view.session_id) + ' · owner-scoped API response'
+      : 'Source status unavailable.';
+    $('playground-mode-note').textContent = view
+      ? (view.mode || 'unknown') +
+        ' mode · ' +
+        (view.synthetic ? 'synthetic fixture/runtime' : 'source status unavailable') +
+        ' · session ' +
+        shortId(view.session_id)
+      : 'No session loaded.';
+    $('workspace-mode').textContent = view?.synthetic
+      ? 'Synthetic workspace'
+      : 'Workspace status unknown';
+    $('environment-badge').textContent = view?.synthetic ? 'Synthetic only' : 'Unknown';
   }
 
   function renderTranscript(view) {
     const transcript = $('transcript');
     transcript.replaceChildren();
-    const messages = view.transcript || [];
+    const messages = view?.transcript || [];
     if (!messages.length) {
-      transcript.textContent = 'No messages yet. Start with a short planning request.';
-      return;
-    }
-    messages.forEach((item) => {
-      const bubble = document.createElement('div');
-      bubble.className = `message ${item.role === 'user' ? 'user' : 'assistant'}`;
-      bubble.append(document.createTextNode(item.text || ''));
-      const metadata = [];
-      if (item.question_key) metadata.push(`question: ${item.question_key}`);
-      if (item.delivery_status) metadata.push(`delivery: ${item.delivery_status}`);
-      if (metadata.length) {
-        const note = document.createElement('small');
-        note.textContent = metadata.join(' · ');
-        bubble.append(note);
-      }
-      transcript.append(bubble);
-    });
-    transcript.scrollTop = transcript.scrollHeight;
-  }
-
-  function renderApprovals(view) {
-    const approvals = $('approvals');
-    approvals.replaceChildren();
-    const pending = (view.approvals || []).filter((item) => item.status === 'pending');
-    if (!pending.length) {
-      approvals.textContent = 'No pending actions.';
-      return;
-    }
-    pending.forEach((item) => {
-      const card = document.createElement('div');
-      card.className = 'approval';
-      const title = document.createElement('strong');
-      title.textContent = item.title || item.action_type || 'Simulated action';
-      const description = document.createElement('p');
-      description.textContent =
-        item.description || 'Approval is required before a simulated mutation.';
-      const actions = document.createElement('div');
-      actions.className = 'approval-actions';
-      [
-        ['Approve', true],
-        ['Reject', false],
-      ].forEach(([label, approved]) => {
-        const button = document.createElement('button');
-        button.className = `button ${approved ? '' : 'quiet'}`;
-        button.type = 'button';
-        button.textContent = label;
-        button.addEventListener('click', () => decide(item.id, approved));
-        actions.append(button);
+      transcript.innerHTML =
+        '<p class="lab-empty">No conversation yet. Send a message to create an observable run.</p>';
+    } else {
+      messages.forEach((item) => {
+        const article = document.createElement('article');
+        article.className =
+          'lab-message lab-message-' + (item.role === 'user' ? 'user' : 'assistant');
+        article.innerHTML =
+          '<div class="lab-message-meta"><span>' +
+          escapeHTML(item.role === 'user' ? 'Traveler' : 'VAYCA') +
+          '</span><time>' +
+          escapeHTML(formatTime(item.at)) +
+          '</time></div><p>' +
+          escapeHTML(item.text) +
+          '</p>' +
+          (item.delivery_status
+            ? '<small>' + escapeHTML(statusLabel(item.delivery_status)) + '</small>'
+            : '');
+        transcript.append(article);
       });
-      card.append(title, description, actions);
-      approvals.append(card);
-    });
+      transcript.scrollTop = transcript.scrollHeight;
+    }
+    $('transcript-count').textContent = String(messages.length);
   }
 
-  function renderFailures(view) {
-    const failures = $('failures');
-    failures.replaceChildren();
-    const failedJobs = (view.jobs || []).filter((job) => job.status === 'failed' || job.error_code);
-    const failedRuns = (view.runs || []).filter((run) => run.status === 'failed');
-    if (!failedJobs.length && !failedRuns.length) {
-      failures.textContent = 'No recorded failures.';
+  function renderCompactList(id, items, emptyText, renderItem) {
+    const node = $(id);
+    node.replaceChildren();
+    if (!items.length) {
+      node.innerHTML = '<p class="lab-empty">' + escapeHTML(emptyText) + '</p>';
       return;
     }
-    failedJobs.forEach((job) => {
-      const item = document.createElement('div');
-      item.className = 'failure';
-      item.append(badge(`Job ${job.status}`, job.status));
-      const text = document.createElement('p');
-      text.textContent = [job.error_code, job.stage, job.attempts ? `${job.attempts} attempts` : '']
-        .filter(Boolean)
-        .join(' · ');
-      item.append(text);
-      failures.append(item);
-    });
-    failedRuns.forEach((run) => {
-      const item = document.createElement('div');
-      item.className = 'failure';
-      item.append(badge(`Run ${run.status}`, run.status));
-      const text = document.createElement('p');
-      text.textContent = `${run.task_type || 'Agent run'} · ${formatCost(run.estimated_cost, run.cost_status)}`;
-      item.append(text);
-      failures.append(item);
-    });
+    items.forEach((item) => node.append(renderItem(item)));
   }
 
-  function renderRuns(view) {
-    const runs = $('runs');
-    runs.replaceChildren();
-    if (!(view.runs || []).length) {
-      runs.textContent = 'No runs yet.';
-      return;
-    }
-    view.runs.forEach((item) => {
+  function renderPlan(view) {
+    const finalState = view?.final_state || {};
+    const itinerary = finalState.itinerary;
+    $('plan-status').className =
+      'lab-badge ' + (itinerary ? 'lab-badge-passed' : 'lab-badge-neutral');
+    $('plan-status').textContent = itinerary ? 'Observed draft' : 'No draft';
+    $('plan-content').innerHTML = itinerary
+      ? '<pre class="lab-code-block">' + escapeHTML(safeJSON(itinerary)) + '</pre>'
+      : '<p class="lab-empty">No itinerary draft was returned by the runtime.</p>';
+    const approvals = view?.approvals || [];
+    $('approvals-count').textContent = String(approvals.length);
+    renderCompactList('approvals', approvals, 'No approval records.', (item) => {
       const row = document.createElement('div');
-      row.className = 'run';
-      const details = document.createElement('div');
-      const heading = document.createElement('div');
-      heading.className = 'run-heading';
-      heading.append(
-        document.createTextNode(`${item.task_type || 'agent run'} · `),
-        badge(item.status, item.status),
-      );
-      const route = item.routing_decision?.route ? ` · ${item.routing_decision.route}` : '';
-      const tokens = item.tokens
-        ? ` · ${item.tokens.input || 0}/${item.tokens.output || 0} tokens`
-        : '';
-      const meta = document.createElement('span');
-      meta.textContent = `run ${item.run_id} · ${item.model_calls || 0} model calls · ${item.latency_ms || 0}ms${tokens}${route} · ${formatCost(item.estimated_cost, item.cost_status)}`;
-      details.append(heading, meta);
-      const feedback = document.createElement('button');
-      feedback.className = 'button quiet';
-      feedback.type = 'button';
-      feedback.textContent = 'Give feedback';
-      feedback.setAttribute('aria-label', `Give feedback for run ${shortId(item.run_id)}`);
-      feedback.addEventListener('click', () => giveFeedback(item.run_id));
-      row.append(details, feedback);
-      runs.append(row);
+      row.className = 'lab-compact-row';
+      row.innerHTML =
+        '<div><strong>' +
+        escapeHTML(item.title || item.action_type || 'Approval') +
+        '</strong><span>' +
+        escapeHTML(item.description || 'Description unavailable') +
+        '</span></div>' +
+        badge(item.status);
+      return row;
     });
-  }
-
-  function renderFeedback(view) {
-    const feedback = $('feedback');
-    feedback.replaceChildren();
-    if (!(view.feedback || []).length) {
-      feedback.textContent = 'No feedback yet. Use Give feedback on a run in the playground.';
-      return;
-    }
-    view.feedback
-      .slice()
-      .reverse()
-      .forEach((item) => {
-        const row = document.createElement('div');
-        row.className = 'feedback-item';
-        const heading = document.createElement('strong');
-        heading.textContent = `${item.helpful ? 'Helpful' : 'Needs correction'} · run ${shortId(item.run_id)}`;
-        const note = document.createElement('p');
-        note.textContent = item.correction || 'No correction note.';
-        const time = document.createElement('small');
-        time.textContent = formatTime(item.at);
-        row.append(heading, note, time);
-        feedback.append(row);
-      });
-  }
-
-  function render(view) {
-    const mode = view.mode || view.execution_mode || 'mock';
-    if (mode === 'mock' || mode === 'live') $('mode').value = mode;
-    const sessionText = `${mode} · ${shortId(view.session_id)}`;
-    $('session-label').textContent = sessionText;
-    $('overview-session-mode').textContent = mode;
-    $('overview-session').textContent = shortId(view.session_id);
-    const failedJobs = (view.jobs || []).filter((job) => job.status === 'failed' || job.error_code);
-    const failedRuns = (view.runs || []).filter((run) => run.status === 'failed');
-    $('overview-cost').textContent = summarizedCost(view.runs || []);
-    $('overview-failures').textContent = String(failedJobs.length + failedRuns.length);
-    $('state').textContent = safeJson(view.final_state || {});
-    const budget = view.daily_model_budget || {};
-    $('budget').textContent = budget.limit_usd
-      ? `Live-model budget today: ${formatCost(budget.used_usd)} / ${formatCost(budget.limit_usd)} · ${formatCost(budget.remaining_usd)} remaining`
-      : 'Live-model budget: —';
-    renderTranscript(view);
-    renderApprovals(view);
-    renderFailures(view);
-    renderRuns(view);
-    renderFeedback(view);
-    updateActionState();
-  }
-
-  function populateEvaluationSelects(evaluations) {
-    ['baseline-evaluations', 'candidate-evaluations'].forEach((id) => {
-      const select = $(id);
-      const previous = new Set([...select.selectedOptions].map((option) => option.value));
-      select.replaceChildren();
-      evaluations.forEach((item) => {
-        const option = document.createElement('option');
-        option.value = item.evaluation_id || '';
-        option.textContent = `${shortId(item.evaluation_id)} · ${item.case_id || 'case'} · ${item.status || 'unknown'} · ${formatCost(item.estimated_cost, item.cost_status)}`;
-        option.selected = previous.has(option.value);
-        select.append(option);
-      });
-      select.disabled = !evaluations.length;
-    });
-  }
-
-  function sourceRefs(candidate) {
-    const source =
-      candidate.source || candidate.patch || candidate.patch_json || candidate.artifact || {};
-    const evaluation = candidate.evaluation || {};
-    return {
-      sessionId: firstDefined(
-        candidate.source_session_id,
-        source.source_session_id,
-        evaluation.source_session_id,
-      ),
-      runId: firstDefined(candidate.source_run_id, source.source_run_id, evaluation.source_run_id),
-    };
-  }
-
-  async function reviewCandidate(candidate) {
-    const refs = sourceRefs(candidate);
-    if (!refs.sessionId) {
-      setStatus(
-        'This draft has no source session reference; inspect its evidence before recreating it.',
-        true,
-      );
-      selectTab('improvements', true);
-      return;
-    }
-    await openSourceSession(refs.sessionId);
-  }
-
-  async function openSourceSession(sessionId) {
-    if (!sessionId) return;
-    try {
-      saveSessionId(sessionId);
-      await refresh();
-      selectTab('playground', true);
-      $('message').focus();
-      setStatus(
-        `Source session ${shortId(sessionId)} restored in Playground. Review the transcript, then open Improvements to save expected JSON.`,
-      );
-    } catch (error) {
-      setStatus(`Could not restore source session: ${error.message}`, true);
-    }
-  }
-
-  async function decideCandidate(candidate, approved) {
-    if (candidate.candidate_type === 'regression_case' && approved) {
-      await reviewCandidate(candidate);
-      return;
-    }
-    try {
-      const endpoint = approved ? 'approve' : 'reject';
-      await request(
-        `/v1/admin/lab/candidates/${encodeURIComponent(candidate.candidate_id)}/${endpoint}`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ session_id: state.sessionId, note: '' }),
-        },
-      );
-      await refreshHistory();
-      setStatus(`Candidate ${approved ? 'approved' : 'rejected'}; Git review remains required.`);
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  function candidateCommit(candidate) {
-    const patch = candidate.patch_json || candidate.patch || {};
-    const evaluation = candidate.evaluation || {};
-    return (
-      firstDefined(
-        patch.commit,
-        patch.candidate_version,
-        evaluation.candidate_version,
-        candidate.candidate_version,
-      ) || ''
-    );
-  }
-
-  async function recordRelease(candidate, form) {
-    const status = form.elements.releaseStatus.value;
-    const commit = form.elements.commit.value.trim().toLowerCase();
-    const reviewUrl = form.elements.reviewUrl.value.trim();
-    if (!/^[0-9a-f]{40}$/.test(commit)) {
-      setStatus('Release evidence needs a 40-character commit.', true);
-      return;
-    }
-    if (!/^https:\/\//.test(reviewUrl)) {
-      setStatus('Review URL must use HTTPS.', true);
-      return;
-    }
-    const body = {
-      session_id: state.sessionId,
-      status,
-      commit,
-      review_url: reviewUrl,
-      evidence: { operator_attested: true, synthetic_smoke: 'unverified' },
-    };
-    if (status === 'deployed') {
-      const deploymentUrl = form.elements.deploymentUrl.value.trim();
-      const rollbackCommit = form.elements.rollbackCommit.value.trim().toLowerCase();
-      if (!/^https:\/\//.test(deploymentUrl) || !/^[0-9a-f]{40}$/.test(rollbackCommit)) {
-        setStatus(
-          'Deployed evidence needs HTTPS deployment URL and a 40-character rollback commit.',
-          true,
-        );
-        return;
-      }
-      body.deployment_url = deploymentUrl;
-      body.rollback_commit = rollbackCommit;
-    }
-    try {
-      await request(
-        `/v1/admin/lab/candidates/${encodeURIComponent(candidate.candidate_id)}/release`,
-        {
-          method: 'POST',
-          body: JSON.stringify(body),
-        },
-      );
-      await refreshHistory();
-      setStatus(
-        `${status} evidence recorded for the evaluated commit. No Git or deployment action was invoked.`,
-      );
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  function appendReleaseForm(row, candidate) {
-    const nextStatus =
-      candidate.status === 'approved_candidate'
-        ? 'merged'
-        : candidate.status === 'merged'
-          ? 'deployed'
-          : null;
-    if (!nextStatus) return;
-    const form = document.createElement('form');
-    form.className = 'release-form';
-    const legend = document.createElement('strong');
-    legend.textContent = `Record ${nextStatus} evidence`;
-    const status = document.createElement('input');
-    status.type = 'hidden';
-    status.name = 'releaseStatus';
-    status.value = nextStatus;
-    const commitLabel = document.createElement('label');
-    commitLabel.textContent = 'Evaluated commit';
-    const commit = document.createElement('input');
-    commit.name = 'commit';
-    commit.required = true;
-    commit.pattern = '[0-9a-fA-F]{40}';
-    commit.value = candidateCommit(candidate);
-    commit.placeholder = '40-character commit';
-    commitLabel.append(commit);
-    const reviewLabel = document.createElement('label');
-    reviewLabel.textContent = 'Review URL (HTTPS)';
-    const reviewUrl = document.createElement('input');
-    reviewUrl.name = 'reviewUrl';
-    reviewUrl.type = 'url';
-    reviewUrl.required = true;
-    reviewUrl.placeholder = 'https://…';
-    reviewLabel.append(reviewUrl);
-    form.append(legend, status, commitLabel, reviewLabel);
-    if (nextStatus === 'deployed') {
-      const deploymentLabel = document.createElement('label');
-      deploymentLabel.textContent = 'Deployment URL (HTTPS)';
-      const deploymentUrl = document.createElement('input');
-      deploymentUrl.name = 'deploymentUrl';
-      deploymentUrl.type = 'url';
-      deploymentUrl.required = true;
-      deploymentUrl.placeholder = 'https://…';
-      deploymentLabel.append(deploymentUrl);
-      const rollbackLabel = document.createElement('label');
-      rollbackLabel.textContent = 'Rollback commit';
-      const rollbackCommit = document.createElement('input');
-      rollbackCommit.name = 'rollbackCommit';
-      rollbackCommit.required = true;
-      rollbackCommit.pattern = '[0-9a-fA-F]{40}';
-      rollbackCommit.placeholder = '40-character commit';
-      rollbackLabel.append(rollbackCommit);
-      form.append(deploymentLabel, rollbackLabel);
-    }
-    const note = document.createElement('small');
-    note.textContent =
-      'Operator-attested synthetic smoke evidence is recorded as unverified; this form never runs Git or deploys.';
-    const submit = document.createElement('button');
-    submit.className = 'button quiet';
-    submit.type = 'submit';
-    submit.textContent = `Record ${nextStatus}`;
-    form.append(note, submit);
-    form.addEventListener('submit', (event) => {
-      event.preventDefault();
-      recordRelease(candidate, form);
-    });
-    row.append(form);
-  }
-
-  function renderCandidate(candidate) {
-    const row = document.createElement('div');
-    row.className = 'history-item candidate-item';
-    const heading = document.createElement('strong');
-    heading.textContent = `${candidate.title || candidate.case_id || 'Candidate'} · ${candidate.status || 'unknown'}`;
-    const meta = document.createElement('span');
-    meta.textContent = `${candidate.candidate_type || 'candidate'} · ${candidate.candidate_id || 'id unavailable'}`;
-    row.append(heading, meta);
-    if (candidate.note) {
-      const note = document.createElement('p');
-      note.textContent = candidate.note;
-      row.append(note);
-    }
-    const refs = sourceRefs(candidate);
-    if (refs.sessionId || refs.runId) {
-      const source = document.createElement('small');
-      source.textContent = `source session ${shortId(refs.sessionId)}${refs.runId ? ` · run ${shortId(refs.runId)}` : ''}`;
-      row.append(source);
-    }
-    const patch = candidate.patch_json || candidate.patch;
-    if (patch) {
-      const evidence = document.createElement('details');
-      const summary = document.createElement('summary');
-      summary.textContent = 'Inspect candidate evidence';
-      const payload = document.createElement('pre');
-      payload.textContent = safeJson(patch);
-      evidence.append(summary, payload);
-      row.append(evidence);
-    }
-    const actions = document.createElement('div');
-    actions.className = 'history-actions';
-    if (candidate.candidate_type === 'regression_case' && candidate.status === 'draft') {
-      const review = document.createElement('button');
-      review.className = 'button';
-      review.type = 'button';
-      review.textContent = 'Review in Playground';
-      review.addEventListener('click', () => reviewCandidate(candidate));
-      actions.append(review);
-      const reject = document.createElement('button');
-      reject.className = 'button quiet';
-      reject.type = 'button';
-      reject.textContent = 'Reject draft';
-      reject.addEventListener('click', () => decideCandidate(candidate, false));
-      actions.append(reject);
-    } else if (candidate.status === 'draft') {
-      [
-        ['Approve', true],
-        ['Reject', false],
-      ].forEach(([label, approved]) => {
-        const button = document.createElement('button');
-        button.className = `button ${approved ? '' : 'quiet'}`;
-        button.type = 'button';
-        button.textContent = label;
-        button.addEventListener('click', () => decideCandidate(candidate, approved));
-        actions.append(button);
-      });
-    }
-    if (actions.children.length) row.append(actions);
-    appendReleaseForm(row, candidate);
-    return row;
-  }
-
-  function mergeHistoryRecords(existing, incoming, kind) {
-    const records = [];
-    const seen = new Set();
-    [...(existing || []), ...(incoming || [])].forEach((item) => {
-      const key = historyRecordKey(item, kind);
-      if (seen.has(key)) return;
-      seen.add(key);
-      records.push(item);
-    });
-    return records;
-  }
-
-  function renderRunMetrics() {
-    const evaluations = state.history.evaluations || [];
-    const counts = evaluations.reduce((result, item) => {
-      const status = String(item?.status || 'unknown').toLowerCase();
-      result[status] = (result[status] || 0) + 1;
-      return result;
-    }, {});
-    const metrics = [
-      ['Saved results', evaluations.length, 'total'],
-      ['Passed', counts.passed || 0, 'passed'],
-      ['Failed', counts.failed || 0, 'failed'],
-      ['Blocked', counts.blocked || 0, 'blocked'],
-      ['Unverified', counts.unverified || 0, 'unverified'],
-      ['Running', counts.running || 0, 'running'],
+    const failures = [
+      ...(view?.jobs || [])
+        .filter((item) => item.status === 'failed' || item.error_code)
+        .map((item) => ({
+          type: 'infrastructure',
+          label: item.error_code || item.stage || 'Worker failure',
+          status: item.status,
+        })),
+      ...(view?.runs || [])
+        .filter((item) => item.status === 'failed')
+        .map((item) => ({
+          type: 'runtime',
+          label: item.task_type || 'Agent run',
+          status: item.status,
+        })),
     ];
-    if (counts.unknown) metrics.push(['Other', counts.unknown, 'unknown']);
-    const target = $('run-metrics');
-    target.replaceChildren();
-    metrics.forEach(([label, count, status]) => {
-      const metric = document.createElement('div');
-      metric.className = 'run-metric';
-      metric.dataset.status = status;
-      const value = document.createElement('strong');
-      value.textContent = String(count);
-      const name = document.createElement('span');
-      name.textContent = label;
-      metric.append(value, name);
-      target.append(metric);
+    $('failures-count').textContent = String(failures.length);
+    renderCompactList(
+      'failures',
+      failures,
+      'No recorded tool or infrastructure failures.',
+      (item) => {
+        const row = document.createElement('div');
+        row.className = 'lab-compact-row lab-failure-row';
+        row.innerHTML =
+          '<div><strong>' +
+          escapeHTML(item.label) +
+          '</strong><span>' +
+          escapeHTML(item.type) +
+          ' failure</span></div>' +
+          badge(item.status, 'failed');
+        return row;
+      },
+    );
+    const runs = view?.runs || [];
+    $('runs-count').textContent = String(runs.length);
+    renderCompactList('runs', runs, 'No runtime steps yet.', (item) => {
+      const row = document.createElement('div');
+      row.className = 'lab-compact-row';
+      const cost = formatCost(item.estimated_cost, item.cost_status);
+      row.innerHTML =
+        '<div><strong>' +
+        escapeHTML(item.task_type || 'Agent run') +
+        '</strong><span>' +
+        escapeHTML(shortId(item.run_id)) +
+        ' · ' +
+        escapeHTML(formatDuration(item.latency_ms)) +
+        ' · cost ' +
+        escapeHTML(cost) +
+        '</span></div>' +
+        badge(item.status);
+      return row;
     });
+    $('state').textContent = safeJSON(finalState);
   }
 
-  function renderEvaluationHistoryItem(item) {
-    const row = document.createElement('article');
-    row.className = 'history-item evaluation-history-item';
-    row.dataset.historyKind = 'evaluation';
-    if (item.evaluation_id) row.dataset.evaluationId = item.evaluation_id;
-    if (item.evaluation_id === state.selectedEvaluationId) row.classList.add('is-selected');
-
-    const heading = document.createElement('div');
-    heading.className = 'history-item-heading';
-    const title = document.createElement('strong');
-    title.textContent = caseTitle(item);
-    heading.append(title, badge(item.status || 'unknown', item.status));
-
-    const meta = document.createElement('span');
-    const count = firstDefined(item.observation_count, item.turn_count, item.count);
-    const parts = [hardCheckText(item), qualityText(item), `Cost ${recordedCost(item)}`];
-    if (count !== undefined && count !== null && count !== '') {
-      parts.splice(2, 0, `${count} observation${Number(count) === 1 ? '' : 's'}`);
-    }
-    if (item.latency_ms !== undefined && item.latency_ms !== null)
-      parts.push(`${item.latency_ms}ms`);
-    meta.textContent = parts.join(' · ');
-
-    const time = document.createElement('small');
-    time.textContent = `${formatTime(item.created_at)} · ${shortId(item.evaluation_id)}`;
-
-    const open = document.createElement('button');
-    open.className = 'button quiet';
-    open.type = 'button';
-    open.textContent = 'Open result';
-    open.disabled = !item.evaluation_id;
-    open.addEventListener('click', () => openHistoryEvaluation(item));
-    row.append(heading, meta, time, open);
-    return row;
+  function renderSession(view) {
+    state.session = view;
+    state.mode = view?.mode || 'mock';
+    if (['mock', 'live'].includes(state.mode)) $('mode').value = state.mode;
+    renderContext(view);
+    renderTranscript(view);
+    renderPlan(view);
+    $('send').disabled = state.busy || !state.sessionId;
+    $('reset-session').disabled = state.busy || !state.sessionId;
+    $('mode').title = view?.live_available
+      ? 'Live mode is available'
+      : 'Live mode may be unavailable';
+    $('send-note').textContent =
+      view?.mode === 'live'
+        ? 'Live mode is gated by configured providers and budget.'
+        : 'Messages are recorded in this synthetic session.';
   }
 
   function renderHistory() {
-    const history = $('history');
-    history.replaceChildren();
-    const evaluations = state.history.evaluations;
-    const candidates = state.history.candidates;
-    $('overview-history-count').textContent = String(evaluations.length + candidates.length);
+    const search = $('history-search').value.trim().toLowerCase();
+    const filter = $('history-filter').value;
+    const entries = state.history.evaluations.filter((item) => {
+      const matchesSearch =
+        !search ||
+        [item.case_id, item.suite_id, item.status, item.evaluation_id]
+          .join(' ')
+          .toLowerCase()
+          .includes(search);
+      const matchesFilter =
+        filter === 'all' ||
+        (filter === 'failed' && item.hard_passed === false) ||
+        (filter === 'passed' && item.hard_passed === true) ||
+        (filter === 'unknown' && !['passed', 'failed'].includes(item.status));
+      return matchesSearch && matchesFilter;
+    });
+    const list = $('history');
+    list.replaceChildren();
+    if (!entries.length) {
+      list.innerHTML = '<p class="lab-empty">No reviewable evaluation rows match this filter.</p>';
+    } else {
+      entries.forEach((item) => list.append(historyRow(item)));
+    }
+    $('history-status').textContent = state.historyBusy
+      ? 'Loading history…'
+      : String(entries.length) +
+        ' visible of ' +
+        state.history.evaluations.length +
+        ' loaded · case rows are owner-scoped';
+    $('history-load-more').hidden = !state.history.has_more;
     renderRunMetrics();
-    populateEvaluationSelects(evaluations);
-    const visibleEvaluations = evaluations.filter((item) => historyMatches(item, 'evaluation'));
-    const visibleCandidates = candidates.filter((item) => historyMatches(item, 'candidate'));
-    const loadedCount = evaluations.length + candidates.length;
-    const pageSize = ` · ${state.history.pageSize || 100}-record pages`;
-    const older = state.history.hasMore ? ' · older records available' : '';
-    const candidateCap = state.history.candidatesHasMore
-      ? ' · candidate history is capped at the server page limit'
-      : '';
-    $('history-status').textContent = state.evaluationRunning
-      ? `Synthetic session history · evaluation in progress · ${loadedCount} loaded record${loadedCount === 1 ? '' : 's'}${older}${candidateCap}`
-      : `Synthetic session history · ${loadedCount} loaded record${loadedCount === 1 ? '' : 's'}${pageSize}${older}${candidateCap}`;
-    $('history-load-more').hidden = !state.history.hasMore;
-    if (!loadedCount) {
-      history.textContent = 'No persisted synthetic session history yet.';
-      renderCandidates();
-      updateActionState();
-      return;
-    }
-    if (!visibleEvaluations.length && !visibleCandidates.length) {
-      history.textContent = 'No history matches the current search and status filter.';
-      renderCandidates();
-      updateActionState();
-      return;
-    }
-    if (visibleEvaluations.length) {
-      const heading = document.createElement('h3');
-      heading.textContent = 'Evaluation results';
-      history.append(heading);
-      visibleEvaluations.forEach((item) => history.append(renderEvaluationHistoryItem(item)));
-    }
-    if (visibleCandidates.length) {
-      const heading = document.createElement('h3');
-      heading.textContent = 'Improvement candidates';
-      history.append(heading);
-      visibleCandidates.forEach((candidate) => history.append(renderCandidate(candidate)));
-    }
-    renderCandidates();
-    updateActionState();
+    renderOverview();
+    renderScenarios();
+  }
+
+  function historyRow(item) {
+    const row = document.createElement('article');
+    row.className = 'lab-history-item';
+    row.tabIndex = 0;
+    row.dataset.evaluationId = item.evaluation_id;
+    const result =
+      item.hard_passed === true
+        ? 'passed'
+        : item.hard_passed === false
+          ? 'failed'
+          : item.status || 'unknown';
+    row.innerHTML =
+      '<div class="lab-history-main"><div class="lab-history-title"><strong>' +
+      escapeHTML(item.case_id) +
+      '</strong>' +
+      badge(result, result) +
+      '</div><span>' +
+      escapeHTML(item.suite_id) +
+      ' · ' +
+      escapeHTML(formatTime(item.created_at)) +
+      '</span></div><div class="lab-history-values"><span>Hard checks <strong>' +
+      (item.hard_passed === null || item.hard_passed === undefined
+        ? 'Unknown'
+        : item.hard_passed
+          ? 'Pass'
+          : 'Fail') +
+      '</strong></span><span>Preference <strong>' +
+      (item.quality_score ?? 'Not judged') +
+      '</strong></span><span>Latency <strong>' +
+      escapeHTML(formatDuration(item.latency_ms)) +
+      '</strong></span><span>Cost <strong>' +
+      escapeHTML(formatCost(item.estimated_cost, item.cost_status)) +
+      '</strong></span></div><button class="lab-text-button" type="button">Inspect →</button>';
+    const open = () => openEvaluation(item.evaluation_id);
+    row.addEventListener('click', (event) => {
+      if (event.target.closest('button') || event.target === row) open();
+    });
+    row.addEventListener('keydown', (event) => {
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        open();
+      }
+    });
+    row.querySelector('button').addEventListener('click', open);
+    return row;
+  }
+
+  function renderRunMetrics() {
+    const entries = state.history.evaluations;
+    const passed = entries.filter((item) => item.hard_passed === true).length;
+    const failed = entries.filter((item) => item.hard_passed === false).length;
+    const unknown = entries.length - passed - failed;
+    $('run-metrics').innerHTML = [
+      ['Case evaluations', entries.length || '—', 'Persisted rows'],
+      [
+        'Hard passed',
+        entries.length ? passed + '/' + entries.length : '—',
+        entries.length ? failed + ' failed · ' + unknown + ' unknown' : 'No rows yet',
+      ],
+      [
+        'Judge values',
+        entries.filter((item) => item.quality_score !== null && item.quality_score !== undefined)
+          .length || '—',
+        'Only actual judge output',
+      ],
+      [
+        'Latest evidence',
+        entries[0] ? formatTime(entries[0].created_at) : '—',
+        entries[0] ? entries[0].case_id : 'No run loaded',
+      ],
+    ]
+      .map(
+        ([label, value, note]) =>
+          '<article class="lab-run-metric"><span>' +
+          escapeHTML(label) +
+          '</span><strong>' +
+          escapeHTML(value) +
+          '</strong><small>' +
+          escapeHTML(note) +
+          '</small></article>',
+      )
+      .join('');
+  }
+
+  function renderOverview() {
+    const entries = state.history.evaluations;
+    const passed = entries.filter((item) => item.hard_passed === true).length;
+    const failed = entries.filter((item) => item.hard_passed === false).length;
+    const judged = entries.filter(
+      (item) => item.quality_score !== null && item.quality_score !== undefined,
+    );
+    const withLatency = entries.filter((item) => Number.isFinite(Number(item.latency_ms)));
+    const latency = withLatency.length
+      ? withLatency.reduce((sum, item) => sum + Number(item.latency_ms), 0) / withLatency.length
+      : null;
+    $('overview-hard-value').textContent = entries.length ? passed + '/' + entries.length : '—';
+    $('overview-hard-note').textContent = entries.length
+      ? failed + ' failed · ' + (entries.length - passed - failed) + ' unknown'
+      : 'No run selected';
+    $('overview-pass-value').textContent = judged.length
+      ? judged.length + '/' + entries.length
+      : '—';
+    $('overview-pass-note').textContent = judged.length
+      ? 'Actual judge values only'
+      : 'Not evaluated';
+    $('overview-tool-value').textContent = state.session
+      ? String(
+          (state.session.jobs || []).filter((item) => item.status === 'failed' || item.error_code)
+            .length,
+        )
+      : '—';
+    $('overview-tool-note').textContent = state.session
+      ? 'Session tool / worker failures'
+      : 'No session loaded';
+    $('overview-latency-value').textContent = latency === null ? '—' : Math.round(latency) + ' ms';
+    $('overview-latency-note').textContent = withLatency.length
+      ? withLatency.length + ' reported values'
+      : 'Missing values stay unknown';
+    const latest = entries[0];
+    const gateMark = $('overview-gate-mark');
+    gateMark.className =
+      'lab-gate-mark ' +
+      (latest
+        ? latest.hard_passed
+          ? 'is-pass'
+          : latest.hard_passed === false
+            ? 'is-fail'
+            : 'is-unknown'
+        : 'is-unknown');
+    gateMark.textContent = latest
+      ? latest.hard_passed
+        ? '✓'
+        : latest.hard_passed === false
+          ? '!'
+          : '?'
+      : '?';
+    $('overview-gate-title').textContent = latest
+      ? statusLabel(latest.status) + ' · ' + latest.case_id
+      : 'No evaluation loaded';
+    $('overview-gate-copy').textContent = latest
+      ? (latest.hard_passed === true
+          ? 'Hard checks passed.'
+          : latest.hard_passed === false
+            ? 'A hard check failed.'
+            : 'The result is not verified.') + ' Open the run to inspect its evidence.'
+      : 'Run a protected suite to populate this workspace with actual results.';
+    const attention = entries.filter((item) => item.hard_passed === false);
+    $('attention-count').textContent = String(attention.length);
+    $('attention-table-body').replaceChildren();
+    attention.slice(0, 5).forEach((item) => {
+      const row = document.createElement('tr');
+      row.innerHTML =
+        '<td><button class="lab-table-link" type="button">' +
+        escapeHTML(item.case_id) +
+        '</button></td><td>' +
+        badge('Hard check failed', 'failed') +
+        '</td><td>' +
+        escapeHTML(shortId(item.evaluation_id)) +
+        '</td>';
+      row
+        .querySelector('button')
+        .addEventListener('click', () => openEvaluation(item.evaluation_id));
+      $('attention-table-body').append(row);
+    });
+    $('attention-empty').hidden = attention.length > 0;
+    const categories = [
+      [
+        'Hard checks',
+        entries.length ? passed + '/' + entries.length : '—',
+        passed === entries.length && entries.length ? 'pass' : failed ? 'fail' : 'unknown',
+      ],
+      [
+        'Preference',
+        judged.length ? judged.length + '/' + entries.length : '—',
+        judged.length ? 'observed' : 'unknown',
+      ],
+      [
+        'Tool / infra',
+        state.session
+          ? String(
+              (state.session.jobs || []).filter(
+                (item) => item.status === 'failed' || item.error_code,
+              ).length,
+            )
+          : '—',
+        state.session ? 'observed' : 'unknown',
+      ],
+      [
+        'Human review',
+        state.history.candidates.length ? String(state.history.candidates.length) : '—',
+        state.history.candidates.length ? 'observed' : 'unknown',
+      ],
+    ];
+    $('category-results').innerHTML = categories
+      .map(
+        ([label, value, kind]) =>
+          '<div class="lab-category-row"><span>' +
+          escapeHTML(label) +
+          '</span><strong>' +
+          escapeHTML(value) +
+          '</strong>' +
+          badge(kind, kind) +
+          '</div>',
+      )
+      .join('');
+    const recent = $('recent-work');
+    recent.replaceChildren();
+    if (!entries.length)
+      recent.innerHTML =
+        '<p class="lab-empty">No recent evidence. Start with the protected suite.</p>';
+    entries.slice(0, 4).forEach((item) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'lab-recent-row';
+      row.innerHTML =
+        '<span><strong>' +
+        escapeHTML(item.case_id) +
+        '</strong><small>' +
+        escapeHTML(formatTime(item.created_at)) +
+        '</small></span><span>' +
+        badge(item.status) +
+        ' <span class="lab-arrow">→</span></span>';
+      row.addEventListener('click', () => openEvaluation(item.evaluation_id));
+      recent.append(row);
+    });
+    $('nav-runs-count').textContent = entries.length ? String(entries.length) : '—';
+  }
+
+  function renderScenarios() {
+    const suiteId = $('scenario-suite').value || 'traveler-protected';
+    const suite = (state.catalog?.suites || []).find((item) => item.suite_id === suiteId);
+    const search = $('scenario-search').value.trim().toLowerCase();
+    const filter = $('scenario-filter').value;
+    const rows = (suite?.cases || []).filter((item) => {
+      const result = recordHistoryResult(item.case_id);
+      const matchesSearch =
+        !search ||
+        (item.case_id + ' ' + item.title + ' ' + (item.tags || []).join(' '))
+          .toLowerCase()
+          .includes(search);
+      const matchesFilter =
+        filter === 'all' ||
+        (filter === 'failed' && result?.hard_passed === false) ||
+        (filter === 'passed' && result?.hard_passed === true) ||
+        (filter === 'unrun' && !result);
+      return matchesSearch && matchesFilter;
+    });
+    const body = $('scenario-table-body');
+    body.replaceChildren();
+    rows.forEach((item) => {
+      const result = recordHistoryResult(item.case_id);
+      const row = document.createElement('tr');
+      const selected = state.selectedScenarioIds.has(item.case_id);
+      row.innerHTML =
+        '<td class="lab-check-cell"><input type="checkbox" aria-label="Select ' +
+        escapeHTML(item.case_id) +
+        '" data-scenario-id="' +
+        escapeHTML(item.case_id) +
+        '" ' +
+        (selected ? 'checked' : '') +
+        ' /></td><td><strong>' +
+        escapeHTML(item.title) +
+        '</strong><small>' +
+        escapeHTML(item.case_id) +
+        '</small></td><td>' +
+        escapeHTML(suiteId) +
+        '</td><td>' +
+        (result
+          ? badge(
+              result.status,
+              result.hard_passed === true
+                ? 'passed'
+                : result.hard_passed === false
+                  ? 'failed'
+                  : 'unknown',
+            )
+          : badge('not run', 'unknown')) +
+        '</td><td>' +
+        (result
+          ? '<button class="lab-table-link evidence-link" type="button">Open evidence</button>'
+          : '<span class="lab-muted">Not available</span>') +
+        '</td><td><button class="lab-text-button inspect-scenario" type="button">Inspect →</button></td>';
+      const checkbox = row.querySelector('input');
+      checkbox.addEventListener('change', () => {
+        if (checkbox.checked) state.selectedScenarioIds.add(item.case_id);
+        else state.selectedScenarioIds.delete(item.case_id);
+        renderScenarios();
+      });
+      row.querySelector('.inspect-scenario').addEventListener('click', () => {
+        if (result) openEvaluation(result.evaluation_id);
+        else {
+          navigate('runs');
+          $('case-selection').focus();
+        }
+      });
+      const evidence = row.querySelector('.evidence-link');
+      if (evidence) evidence.addEventListener('click', () => openEvaluation(result.evaluation_id));
+      body.append(row);
+    });
+    $('scenario-empty').hidden = rows.length > 0;
+    $('scenario-note').textContent = suite
+      ? (suite.case_count || suite.cases?.length || 0) +
+        ' cases in ' +
+        suite.title +
+        '. Last result is from loaded history, not a fixture substitute.'
+      : 'Scenario catalog unavailable.';
+    $('scenario-selection-count').textContent = String(state.selectedScenarioIds.size);
   }
 
   function renderCandidates() {
-    const target = $('improvement-candidates');
-    target.replaceChildren();
-    const candidates = state.history.candidates;
+    const list = $('improvement-candidates');
+    list.replaceChildren();
+    const candidates = state.history.candidates || [];
     if (!candidates.length) {
-      target.textContent = 'No candidates yet. Negative feedback may create a draft for review.';
+      list.innerHTML = '<p class="lab-empty">No regression drafts in this owner scope.</p>';
       return;
     }
-    candidates.forEach((candidate) => target.append(renderCandidate(candidate)));
+    candidates.forEach((candidate) => {
+      const row = document.createElement('article');
+      row.className = 'lab-candidate-row';
+      const source = candidate.artifact || candidate.patch || {};
+      const sourceSession = first(
+        candidate.source_session_id,
+        source.source_session_id,
+        candidate.evaluation?.source_session_id,
+      );
+      row.innerHTML =
+        '<div><div class="lab-history-title"><strong>' +
+        escapeHTML(candidate.title || candidate.case_id || 'Regression draft') +
+        '</strong>' +
+        badge(candidate.status) +
+        '</div><p>' +
+        escapeHTML(candidate.note || 'Expected behavior review required.') +
+        '</p><small>' +
+        escapeHTML(candidate.case_id || 'case unavailable') +
+        ' · source ' +
+        escapeHTML(sourceSession ? shortId(sourceSession) : 'unlinked') +
+        '</small></div><div class="lab-candidate-actions"></div>';
+      const actions = row.querySelector('.lab-candidate-actions');
+      if (sourceSession) {
+        const inspect = document.createElement('button');
+        inspect.className = 'lab-button lab-button-secondary';
+        inspect.type = 'button';
+        inspect.textContent = 'Open source';
+        inspect.addEventListener('click', () => openSourceSession(sourceSession));
+        actions.append(inspect);
+      }
+      list.append(row);
+    });
   }
 
-  async function refreshHistory({ reset = true } = {}) {
-    if (!state.sessionId) {
-      $('history-status').textContent = 'Start a synthetic session to load persisted history.';
-      return;
+  async function loadHistory({ reset = true } = {}) {
+    if (!state.sessionId || state.historyBusy) return;
+    state.historyBusy = true;
+    if (reset) {
+      state.historyOffset = 0;
+      state.history = { evaluations: [], candidates: [], next_offset: null, has_more: false };
     }
-    if (state.historyLoading) return;
-    const offset = reset ? 0 : state.history.nextOffset;
-    if (!reset && !Number.isInteger(offset)) return;
-    state.historyLoading = true;
-    state.historyLoadingMore = !reset;
-    updateActionState();
+    renderHistory();
     try {
-      const query = new URLSearchParams({
-        session_id: state.sessionId,
-        ...(offset ? { offset: String(offset) } : {}),
-      });
-      const data = await request(`/v1/admin/lab/history?${query.toString()}`);
-      const evaluations = Array.isArray(data.evaluations) ? data.evaluations : [];
-      const candidates = Array.isArray(data.candidates) ? data.candidates : [];
-      const pageSizeValue = Number(firstDefined(data.page_size, data.limit));
-      const nextOffsetValue =
-        data.next_offset === null || data.next_offset === undefined
-          ? null
-          : Number(data.next_offset);
-      state.history = {
-        evaluations: reset
-          ? evaluations
-          : mergeHistoryRecords(state.history.evaluations, evaluations, 'evaluation'),
-        candidates: reset
-          ? candidates
-          : mergeHistoryRecords(state.history.candidates, candidates, 'candidate'),
-        hasMore: data.has_more === true && Number.isInteger(nextOffsetValue),
-        candidatesHasMore: data.candidates_has_more === true,
-        nextOffset:
-          data.has_more === true && Number.isInteger(nextOffsetValue) ? nextOffsetValue : null,
-        pageSize:
-          Number.isInteger(pageSizeValue) && pageSizeValue > 0
-            ? pageSizeValue
-            : Number(data.candidates_limit) || 100,
-      };
-      state.historyLoading = false;
-      state.historyLoadingMore = false;
-      renderHistory();
-      $('history').classList.remove('is-error');
+      const result = await request(
+        API +
+          '/history?session_id=' +
+          encodeURIComponent(state.sessionId) +
+          '&offset=' +
+          state.historyOffset,
+      );
+      state.history.evaluations = reset
+        ? result.evaluations || []
+        : state.history.evaluations.concat(result.evaluations || []);
+      state.history.candidates = result.candidates || [];
+      state.history.next_offset = result.next_offset;
+      state.history.has_more = Boolean(result.has_more);
+      renderCandidates();
     } catch (error) {
-      state.historyLoading = false;
-      state.historyLoadingMore = false;
-      $('history-status').textContent = `History unavailable: ${error.message}`;
-      $('history').textContent = 'Synthetic session history could not be loaded.';
-      $('history').classList.add('is-error');
-      updateActionState();
-    }
-  }
-
-  async function loadMoreHistory() {
-    if (state.historyLoading || state.historyLoadingMore || !state.history.hasMore) return;
-    await refreshHistory({ reset: false });
-  }
-
-  async function pollHistoryDuringEvaluation(control) {
-    while (!control.done) {
-      await new Promise((resolve) => setTimeout(resolve, 2000));
-      if (control.done) return;
-      await refreshHistory();
-    }
-  }
-
-  async function refresh() {
-    if (!state.sessionId) return;
-    const view = await request(`/v1/admin/lab/sessions/${encodeURIComponent(state.sessionId)}`);
-    render(view);
-    await refreshHistory();
-  }
-
-  async function poll(statusUrl) {
-    state.polling = true;
-    updateActionState();
-    try {
-      for (let index = 0; index < 90; index += 1) {
-        const job = await request(statusUrl);
-        const done = !['pending', 'running'].includes(job.status);
-        setStatus(
-          `Worker status: ${job.status}${job.stage ? ` · ${job.stage}` : ''}`,
-          job.status === 'failed',
-        );
-        if (done) {
-          await refresh();
-          return;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 800));
-      }
-      setStatus('The durable job is still running; refresh to continue watching.', true);
+      $('history-status').textContent = 'History unavailable: ' + errorText(error);
+      $('history').innerHTML =
+        '<p class="lab-empty">No history response. Values are not inferred.</p>';
+      setStatus('History unavailable: ' + errorText(error), true);
     } finally {
-      state.polling = false;
-      updateActionState();
+      state.historyBusy = false;
+      renderHistory();
     }
   }
 
-  async function processWorkerResult(result) {
-    const triggerStatus = result.worker_trigger?.status;
-    if (triggerStatus === 'failed') {
-      setStatus('Worker start failed; retrying the durable job…', true);
-      const retry = await request(
-        `/v1/admin/lab/jobs/${result.work_id}/trigger?session_id=${encodeURIComponent(state.sessionId)}`,
-        { method: 'POST' },
-      );
-      if (retry.status !== 'started') {
-        setStatus(
-          `Worker unavailable (${retry.status || 'unknown'}); the durable job was retained.`,
-          true,
-        );
-        await refresh();
-        return;
-      }
-    } else if (triggerStatus !== 'started') {
-      setStatus(
-        triggerStatus === 'not_configured'
-          ? 'Worker is not configured; the durable job was retained.'
-          : `Worker could not be started (${triggerStatus || 'unknown'}); the durable job was retained.`,
-        true,
-      );
-      await refresh();
-      return;
-    } else {
-      setStatus('Queued on the durable inbox…');
-    }
-    if (result.status_url) await poll(result.status_url);
-    else await refresh();
+  async function refreshSession() {
+    if (!state.sessionId) return;
+    const view = await request(apiSession());
+    renderSession(view);
+    await loadHistory();
+    renderSettings();
   }
 
-  async function create(mode = $('mode').value) {
+  async function createSession(mode = $('mode').value || 'mock') {
     try {
-      setStatus('Creating synthetic session…');
-      const result = await request('/v1/admin/lab/sessions', {
+      setBusy(true, 'Creating ' + mode + ' session…');
+      const result = await request(API + '/sessions', {
         method: 'POST',
         body: JSON.stringify({ mode }),
       });
       saveSessionId(result.session_id);
-      state.evalResult = null;
-      state.evalDetails.clear();
+      state.details.clear();
       state.selectedEvaluationId = null;
-      await refresh();
-      $('mode').value = result.mode || mode;
-      setStatus(`Ready in ${result.mode || mode} mode. No channel delivery is enabled.`);
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  function renderCaseSelection(suite) {
-    const selection = $('case-selection');
-    selection.replaceChildren();
-    if (!suite || !(suite.cases || []).length) {
-      selection.textContent = 'No cases are available for this suite.';
-      return;
-    }
-    suite.cases.forEach((item, index) => {
-      const wrapper = document.createElement('label');
-      wrapper.className = 'case-option';
-      const input = document.createElement('input');
-      input.type = 'checkbox';
-      input.name = 'case_ids';
-      input.value = item.case_id;
-      input.checked = true;
-      input.id = `case-${index}`;
-      const text = document.createElement('span');
-      text.textContent = `${item.title || item.case_id} · ${item.case_id}`;
-      wrapper.append(input, text);
-      selection.append(wrapper);
-    });
-  }
-
-  async function loadSuites() {
-    try {
-      const result = await request('/v1/admin/lab/suites');
-      state.suiteResult = result;
-      const suites = result.suites || [];
-      const suiteSelect = $('suite-id');
-      suiteSelect.replaceChildren();
-      suites.forEach((suite) => {
-        const option = document.createElement('option');
-        option.value = suite.suite_id;
-        option.textContent = `${suite.title || suite.suite_id} · ${suite.case_count || 0} cases`;
-        suiteSelect.append(option);
-      });
-      renderCaseSelection(suites[0]);
-      const health = result.judge?.health;
-      const judge = result.judge?.model || 'configured judge';
-      $('suite-health').textContent = suites.length
-        ? `${suites.length} suite${suites.length === 1 ? '' : 's'} · ${judge} · ${health?.model_available ? 'judge available' : 'judge unavailable or not checked'}`
-        : 'No evaluation suite is available.';
-      if (result.cloud_budget) {
-        const budget = result.cloud_budget;
-        $('evaluation-budget').textContent =
-          `Evaluation budget ledger · used ${formatCost(budget.used_usd)} · reserved ${formatCost(budget.reserved_usd)} · remaining ${formatCost(budget.remaining_usd)} · limit ${formatCost(budget.limit_usd)}`;
-      } else {
-        $('evaluation-budget').textContent = 'Evaluation budget ledger unavailable.';
-      }
-    } catch (error) {
-      $('suite-health').textContent = error.message;
-    }
-  }
-
-  function selectedCaseIds() {
-    return [...document.querySelectorAll('#case-selection input[name="case_ids"]:checked')].map(
-      (input) => input.value,
-    );
-  }
-
-  function selectedValues(id) {
-    return [...$(id).selectedOptions].map((option) => option.value).filter(Boolean);
-  }
-
-  async function hydrateEvaluationDetails(result) {
-    const evaluationIds = (result.evaluations || [])
-      .map((item) => item.evaluation_id)
-      .filter(Boolean);
-    const sessionId = state.sessionId;
-    await Promise.all(
-      evaluationIds.map(async (evaluationId) => {
-        if (state.evalDetails.has(evaluationId)) return;
-        try {
-          const detail = await request(
-            `/v1/admin/lab/evaluations/${encodeURIComponent(evaluationId)}?session_id=${encodeURIComponent(sessionId)}`,
-          );
-          state.evalDetails.set(evaluationId, detail);
-        } catch (_error) {
-          // The summary remains useful when an older server lacks detail records.
-        }
-      }),
-    );
-    renderEvaluation();
-  }
-
-  async function openHistoryEvaluation(item) {
-    const evaluationId = item?.evaluation_id;
-    if (!evaluationId || !state.sessionId) return;
-    state.selectedEvaluationId = evaluationId;
-    renderHistory();
-    try {
-      setStatus(`Loading ${caseTitle(item)} result…`);
-      const detail = await request(
-        `/v1/admin/lab/evaluations/${encodeURIComponent(evaluationId)}?session_id=${encodeURIComponent(state.sessionId)}`,
-      );
-      state.evalDetails.set(evaluationId, detail);
-      const provenance = detail.provenance || {};
-      state.evalResult = {
-        evaluation_id: evaluationId,
-        session_id: state.sessionId,
-        suite_id: detail.suite_id,
-        status: detail.status,
-        execution_mode: firstDefined(detail.execution_mode, provenance.execution_mode),
-        judge_mode: firstDefined(detail.judge_mode, provenance.judge_mode, detail.mode),
-        purpose: firstDefined(detail.purpose, provenance.purpose),
-        estimated_cost: detail.estimated_cost,
-        cost_status: detail.cost_status,
-        evaluations: [detail],
-      };
-      renderEvaluation();
-      selectTab('evaluations');
-      const evidence = $(evaluationEvidenceId(detail));
-      evidence?.scrollIntoView({ block: 'nearest' });
+      await refreshSession();
       setStatus(
-        `${caseTitle(detail)} result opened. Hard checks and quality evidence are shown below.`,
+        'Ready in ' + (result.mode || mode) + ' mode. This session is synthetic and owner-scoped.',
       );
     } catch (error) {
-      setStatus(`Could not open ${caseTitle(item)} result: ${error.message}`, true);
+      saveSessionId(null);
+      setStatus('Session unavailable: ' + errorText(error), true);
+    } finally {
+      setBusy(false);
     }
   }
 
-  function renderEvaluationActions() {
-    const actions = $('evaluation-actions');
-    actions.replaceChildren();
-    (state.evalResult?.evaluations || []).forEach((evaluation) => {
-      const row = document.createElement('div');
-      row.className = 'evaluation-action';
-      const label = document.createElement('span');
-      label.textContent = `${evaluation.case_id || 'case'} · ${evaluation.status || 'unknown'}`;
-      row.append(label);
-      const review = document.createElement('button');
-      review.className = 'button quiet';
-      review.type = 'button';
-      review.textContent = 'Review regression form';
-      review.addEventListener('click', () => {
-        selectTab('improvements', true);
-        $('expected').focus();
-        setStatus('Review the playground transcript and expected JSON before saving a regression.');
-      });
-      row.append(review);
-      actions.append(row);
-    });
-  }
-
-  function reportSourceSessionId(detail) {
-    const report = detail?.report || {};
-    const provenance = detail?.provenance || {};
-    return firstDefined(
-      detail?.source_session_id,
-      report.source_session_id,
-      provenance.source_session_id,
-    );
-  }
-
-  function shortText(value, limit = 96) {
-    const text = value == null ? '' : String(value).replace(/\s+/g, ' ').trim();
-    if (!text) return 'No input recorded';
-    return text.length > limit ? `${text.slice(0, limit - 1)}…` : text;
-  }
-
-  function routeText(observation) {
-    const route = firstDefined(
-      observation?.route_decision,
-      observation?.routing_decision,
-      observation?.route,
-    );
-    if (!route) return 'Not recorded';
-    if (typeof route === 'string') return route;
-    if (typeof route === 'object') {
-      const label = [route.route, route.handler].filter(Boolean).join(' · ');
-      return label || safeJson(route);
+  async function resetSession() {
+    if (!state.sessionId) return createSession($('mode').value);
+    try {
+      setBusy(true, 'Resetting isolated session…');
+      const result = await request(apiSession('/reset'), { method: 'POST' });
+      saveSessionId(result.session_id);
+      state.details.clear();
+      state.selectedEvaluationId = null;
+      await refreshSession();
+      setStatus('Reset complete. A new isolated synthetic session is active.');
+    } catch (error) {
+      setStatus('Reset failed: ' + errorText(error), true);
+    } finally {
+      setBusy(false);
     }
-    return String(route);
   }
 
-  function appendObservationField(parent, label, value, className = '') {
-    const field = document.createElement('div');
-    field.className = `observation-field${className ? ` ${className}` : ''}`;
-    const labelNode = document.createElement('dt');
-    labelNode.textContent = label;
-    const valueNode = document.createElement('dd');
-    valueNode.textContent = value == null || value === '' ? 'Not recorded' : String(value);
-    field.append(labelNode, valueNode);
-    parent.append(field);
-  }
-
-  function appendJsonDetails(parent, label, value) {
-    const details = document.createElement('details');
-    details.className = 'observation-json';
-    const summary = document.createElement('summary');
-    const count = Array.isArray(value) ? ` (${value.length})` : '';
-    summary.textContent = `${label}${count}`;
-    const pre = document.createElement('pre');
-    pre.textContent = value == null ? 'Not recorded' : safeJson(value);
-    details.append(summary, pre);
-    parent.append(details);
-  }
-
-  function observationHardChecks(detail, observation, index) {
-    if (Array.isArray(observation?.hard_checks)) return observation.hard_checks;
-    const report = detail?.report || {};
-    const checks =
-      [detail?.hard_checks, report.hard_checks, detail?.checks, report.checks].find((item) =>
-        Array.isArray(item),
-      ) || [];
-    const turn = observation?.turn || index + 1;
-    const prefix = `turn.${turn}.`;
-    return checks.filter((check) => String(check?.rule_id || '').startsWith(prefix));
-  }
-
-  function appendHardChecks(parent, checks) {
-    const section = document.createElement('div');
-    section.className = 'observation-checks';
-    const heading = document.createElement('strong');
-    heading.textContent = 'Hard checks';
-    section.append(heading);
-    if (!checks.length) {
-      const note = document.createElement('p');
-      note.textContent = 'No turn-specific hard checks recorded.';
-      section.append(note);
-      parent.append(section);
-      return;
-    }
-    const list = document.createElement('ul');
-    checks.forEach((check) => {
-      const item = document.createElement('li');
-      const result =
-        check?.passed === true ? 'passed' : check?.passed === false ? 'failed' : 'unverified';
-      item.append(
-        badge(result, result),
-        document.createTextNode(` ${check?.message || check?.rule_id || 'Hard check'}`),
+  async function pollJob(statusUrl) {
+    for (let attempt = 0; attempt < 90; attempt += 1) {
+      const job = await request(statusUrl);
+      const done = !['pending', 'running'].includes(job.status);
+      setStatus(
+        'Worker status: ' + statusLabel(job.status) + (job.stage ? ' · ' + job.stage : ''),
+        job.status === 'failed',
       );
+      if (done) return job;
+      await new Promise((resolve) => setTimeout(resolve, 800));
+    }
+    throw new Error('The durable job is still running; refresh to continue watching.');
+  }
+
+  async function sendMessage(event) {
+    event.preventDefault();
+    const text = $('message').value.trim();
+    if (!text || !state.sessionId || state.busy) return;
+    $('message').value = '';
+    try {
+      setBusy(true, 'Queueing message on the protected runtime…');
+      const result = await request(apiSession('/messages'), {
+        method: 'POST',
+        body: JSON.stringify({ text }),
+      });
+      const trigger = result.worker_trigger?.status;
+      if (trigger !== 'started') {
+        setStatus(
+          'Worker status: ' + (trigger || 'unknown') + '; the durable job was retained.',
+          true,
+        );
+      } else {
+        setStatus('Queued on the durable inbox…');
+      }
+      if (result.status_url) await pollJob(result.status_url);
+      await refreshSession();
+    } catch (error) {
+      setStatus('Message failed: ' + errorText(error), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function reportFor(detail) {
+    return detail?.report && typeof detail.report === 'object' ? detail.report : {};
+  }
+
+  function evaluationTitle(detail) {
+    const report = reportFor(detail);
+    const item = (state.catalog?.suites || [])
+      .flatMap((suite) => suite.cases || [])
+      .find((entry) => entry.case_id === detail?.case_id);
+    return (
+      detail?.case_id +
+      (item?.title ? ' · ' + item.title : report.title ? ' · ' + report.title : '')
+    );
+  }
+
+  function observableEvents(detail) {
+    const report = reportFor(detail);
+    const events = [
+      {
+        label: 'Evaluation recorded',
+        kind: 'evaluation',
+        at: detail?.created_at,
+        data: { status: detail?.status, suite_id: detail?.suite_id },
+      },
+    ];
+    (report.observations || []).forEach((observation, index) => {
+      events.push({
+        label:
+          'Turn ' +
+          (observation.turn || index + 1) +
+          ' · ' +
+          (observation.input || 'input unavailable'),
+        kind: 'conversation',
+        at: null,
+        data: observation,
+      });
+      (observation.tool_calls || []).forEach((tool) => {
+        events.push({
+          label: 'Tool · ' + (tool.name || tool.tool_name || 'unnamed'),
+          kind: 'tool',
+          at: null,
+          data: tool,
+        });
+      });
+      if (observation.process_status && observation.process_status !== 'completed') {
+        events.push({
+          label: 'Worker · ' + observation.process_status,
+          kind: 'infrastructure',
+          at: null,
+          data: observation,
+        });
+      }
+    });
+    (report.hard_checks || []).forEach((check) => {
+      events.push({
+        label: 'Check · ' + (check.rule_id || check.message || 'unnamed'),
+        kind: check.passed ? 'check-pass' : 'check-fail',
+        at: null,
+        data: check,
+      });
+    });
+    return events;
+  }
+
+  function renderDebuggerEvents(detail) {
+    const events = observableEvents(detail);
+    const list = $('debug-events');
+    list.replaceChildren();
+    events.forEach((event, index) => {
+      const item = document.createElement('li');
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'lab-event-button' + (index === 0 ? ' is-selected' : '');
+      button.innerHTML =
+        '<span class="lab-event-marker lab-event-' +
+        escapeHTML(event.kind) +
+        '"></span><span><strong>' +
+        escapeHTML(event.label) +
+        '</strong><small>' +
+        escapeHTML(event.at ? formatTime(event.at) : 'Observable trace') +
+        '</small></span>';
+      button.addEventListener('click', () => {
+        all('.lab-event-button').forEach((node) => node.classList.remove('is-selected'));
+        button.classList.add('is-selected');
+        renderDebugEvent(event);
+      });
+      item.append(button);
       list.append(item);
     });
-    section.append(list);
-    parent.append(section);
+    $('debug-event-count').textContent = String(events.length);
+    renderDebugEvent(events[0]);
   }
 
-  function renderObservation(detail, observation, index) {
-    const turn = observation?.turn || index + 1;
-    const input = firstDefined(observation?.input, observation?.text);
-    const response = firstDefined(observation?.response, observation?.reply);
-    const route = routeText(observation);
-    const toolCalls = Array.isArray(observation?.tool_calls) ? observation.tool_calls : [];
-    const details = document.createElement('details');
-    details.className = 'observation';
-    const summary = document.createElement('summary');
-    const summaryText = document.createElement('span');
-    summaryText.textContent = `Turn ${turn} · ${shortText(input)}`;
-    const summaryMeta = document.createElement('span');
-    summaryMeta.className = 'observation-summary-meta';
-    summaryMeta.textContent = `${route} · ${toolCalls.length} tool call${toolCalls.length === 1 ? '' : 's'}`;
-    summary.append(summaryText, summaryMeta);
-
-    const content = document.createElement('div');
-    content.className = 'observation-content';
-    const facts = document.createElement('dl');
-    facts.className = 'observation-facts';
-    appendObservationField(facts, 'Input', input, 'observation-text');
-    appendObservationField(facts, 'Response', response, 'observation-text');
-    appendObservationField(facts, 'Route', route);
-    appendObservationField(facts, 'Process', observation?.process_status || 'Not recorded');
-    content.append(facts);
-    appendHardChecks(content, observationHardChecks(detail, observation, index));
-
-    const jsonGrid = document.createElement('div');
-    jsonGrid.className = 'observation-json-grid';
-    appendJsonDetails(
-      jsonGrid,
-      'State before',
-      firstDefined(observation?.state_before, observation?.before_state, {}),
-    );
-    appendJsonDetails(jsonGrid, 'State diff', observation?.state_diff || {});
-    appendJsonDetails(jsonGrid, 'Tool calls', toolCalls);
-    content.append(jsonGrid);
-    details.append(summary, content);
-    return details;
+  function renderDebugEvent(event) {
+    if (!event) return;
+    $('debug-observable-title').textContent =
+      event.kind === 'conversation' ? 'Observable turn' : statusLabel(event.kind);
+    const data = event.data || {};
+    const reply = data.reply ?? data.response;
+    const stateDiff = data.state_diff || data.stateDiff;
+    $('debug-observable').innerHTML =
+      '<div class="lab-observable-callout"><span class="lab-eyebrow">Event</span><strong>' +
+      escapeHTML(event.label) +
+      '</strong><p>' +
+      escapeHTML(reply || data.message || 'No response recorded for this event.') +
+      '</p></div>' +
+      '<div class="lab-observable-grid"><div><span class="lab-eyebrow">Route</span><strong>' +
+      escapeHTML(data.route_decision?.route || data.route_decision?.handler || 'Not recorded') +
+      '</strong></div><div><span class="lab-eyebrow">Tool calls</span><strong>' +
+      escapeHTML(data.tool_calls ? String(data.tool_calls.length) : 'Not recorded') +
+      '</strong></div><div><span class="lab-eyebrow">Latency</span><strong>' +
+      escapeHTML(formatDuration(data.latency_ms)) +
+      '</strong></div><div><span class="lab-eyebrow">Cost</span><strong>' +
+      escapeHTML(formatCost(data.cost, data.cost_status)) +
+      '</strong></div></div>' +
+      '<div class="lab-debug-section"><div class="lab-subheading"><span>Plan / state change</span></div><pre class="lab-code-block">' +
+      escapeHTML(safeJSON(stateDiff || { status: 'No state diff recorded' })) +
+      '</pre></div>';
   }
 
-  function evaluationEvidenceId(detail) {
-    return `evaluation-case-${String(detail?.evaluation_id || detail?.case_id || 'case').replace(
-      /[^A-Za-z0-9_-]/g,
-      '-',
-    )}`;
+  function checkEvidence(check) {
+    return check?.evidence && typeof check.evidence === 'object'
+      ? check.evidence
+      : { message: check?.message || 'No evidence payload recorded.' };
   }
 
-  function renderEvaluationEvidence(detail) {
-    const report = detail?.report || {};
-    const observations = Array.isArray(report.observations) ? report.observations : [];
-    const article = document.createElement('article');
-    article.className = 'evaluation-case';
-    article.id = evaluationEvidenceId(detail);
-    const heading = document.createElement('div');
-    heading.className = 'evaluation-case-heading';
-    const title = document.createElement('h3');
-    title.textContent = `${detail.case_id || report.case_id || 'Case'} · per-turn evidence`;
-    const meta = document.createElement('div');
-    meta.className = 'evaluation-case-meta';
-    meta.append(
-      badge(detail.status || report.status || 'unknown', detail.status || report.status),
-      document.createTextNode(
-        `${hardCheckText(detail)} · ${qualityText(detail)} · ${observations.length} observation${observations.length === 1 ? '' : 's'} · Cost ${recordedCost(detail)}`,
-      ),
-    );
-    heading.append(title, meta);
-    article.append(heading);
+  function openEvidence(check, label) {
+    $('evidence-dialog-title').textContent = label || check?.rule_id || 'Source evidence';
+    $('evidence-dialog-body').textContent = safeJSON(checkEvidence(check));
+    openDialog('evidence-dialog', $('debug-checks'));
+  }
 
-    const sourceSessionId = reportSourceSessionId(detail);
-    if (sourceSessionId) {
-      const source = document.createElement('a');
-      source.className = 'button quiet source-session-link';
-      source.href = '#panel-playground';
-      source.textContent = `Review source session ${shortId(sourceSessionId)} in Playground`;
-      source.addEventListener('click', (event) => {
-        event.preventDefault();
-        openSourceSession(sourceSessionId);
-      });
-      article.append(source);
-    }
-
-    const timeline = document.createElement('div');
-    timeline.className = 'observation-list';
-    if (!observations.length) {
-      timeline.textContent = 'No per-turn observation trace was returned for this case.';
+  function renderDebuggerChecks(detail) {
+    const report = reportFor(detail);
+    const checks = report.hard_checks || [];
+    const container = $('debug-checks');
+    container.replaceChildren();
+    if (!checks.length) {
+      container.innerHTML =
+        '<p class="lab-empty">No deterministic checks were recorded. This is not a pass.</p>';
     } else {
-      observations.forEach((observation, index) => {
-        timeline.append(renderObservation(detail, observation, index));
+      checks.forEach((check) => {
+        const row = document.createElement('article');
+        row.className = 'lab-check-row ' + (check.passed ? 'is-pass' : 'is-fail');
+        const evidence = checkEvidence(check);
+        row.innerHTML =
+          '<div class="lab-check-heading"><strong>' +
+          escapeHTML(check.rule_id || 'Deterministic check') +
+          '</strong>' +
+          badge(check.passed ? 'passed' : 'failed', check.passed ? 'passed' : 'failed') +
+          '</div><p>' +
+          escapeHTML(check.message || 'Message unavailable') +
+          '</p><div class="lab-expected-observed"><span><small>Expected</small><strong>' +
+          escapeHTML(first(evidence.expected, evidence.expected_value, 'Not recorded')) +
+          '</strong></span><span><small>Observed</small><strong>' +
+          escapeHTML(
+            first(evidence.observed, evidence.actual, evidence.observed_value, 'Not recorded'),
+          ) +
+          '</strong></span></div><button class="lab-table-link" type="button">Open source evidence</button>';
+        row
+          .querySelector('button')
+          .addEventListener('click', () => openEvidence(check, check.rule_id || 'Source evidence'));
+        container.append(row);
       });
     }
-    article.append(timeline);
-    if (detail.evaluation_id === state.selectedEvaluationId) {
-      const firstObservation = timeline.querySelector('details');
-      if (firstObservation) firstObservation.open = true;
-    }
-    return article;
+    $('debug-evidence-count').textContent = String(checks.length);
+    $('debug-evidence').innerHTML = checks.length
+      ? '<p class="lab-source-note">Evidence is report-backed and sanitized before persistence. Select a check to inspect its payload.</p>'
+      : '<p class="lab-source-note">No evidence is available for this result.</p>';
   }
 
-  function renderEvaluationOutcome(detail) {
-    const status = detail.status || 'unknown';
-    const messages = failureMessages(detail);
-    const card = document.createElement('article');
-    card.className =
-      status === 'failed'
-        ? 'failure'
-        : status === 'passed'
-          ? 'evaluation-outcome'
-          : 'review-warning';
-    if (detail.evaluation_id) card.dataset.evaluationId = detail.evaluation_id;
-    const heading = document.createElement('strong');
-    heading.append(caseTitle(detail), document.createTextNode(' · '), badge(status, status));
-    const facts = document.createElement('p');
-    facts.textContent = `${hardCheckText(detail)} · ${qualityText(detail)} · Cost ${recordedCost(detail)}`;
-    card.append(heading, facts);
-    if (messages.length) {
-      const list = document.createElement('ul');
-      messages.forEach((message) => {
-        const entry = document.createElement('li');
-        entry.textContent = message;
-        list.append(entry);
-      });
-      card.append(list);
-    } else if (status === 'blocked') {
-      const note = document.createElement('p');
-      note.textContent = 'Evaluation was blocked before semantic review.';
-      card.append(note);
-    }
-    const evidenceLink = document.createElement('a');
-    evidenceLink.className = 'evidence-link';
-    evidenceLink.href = `#${evaluationEvidenceId(detail)}`;
-    evidenceLink.textContent = 'View per-turn evidence';
-    card.append(evidenceLink);
-    return card;
+  function renderDebugTabs(detail) {
+    const report = reportFor(detail);
+    $('debug-trace').innerHTML =
+      '<p class="lab-source-note">Trace contains observable calls and state transitions. Internal model reasoning is not exposed.</p><pre class="lab-code-block">' +
+      escapeHTML(safeJSON(report.observations || [])) +
+      '</pre>';
+    $('debug-state').textContent = safeJSON({
+      final_state: report.final_state,
+      observations: (report.observations || []).map((item) => ({
+        turn: item.turn,
+        state_diff: item.state_diff,
+      })),
+    });
+    const quality = report.quality;
+    $('debug-review').innerHTML =
+      '<div class="lab-review-grid">' +
+      '<div><span class="lab-eyebrow">Deterministic</span><strong>' +
+      escapeHTML(
+        detail?.hard_passed === true
+          ? 'Passed'
+          : detail?.hard_passed === false
+            ? 'Failed'
+            : 'Unknown',
+      ) +
+      '</strong><small>Hard checks are authoritative.</small></div>' +
+      '<div><span class="lab-eyebrow">Preference assessment</span><strong>' +
+      escapeHTML(detail?.quality_score ?? 'Not judged') +
+      '</strong><small>' +
+      escapeHTML(quality?.provider || 'No model-judge result') +
+      '</small></div>' +
+      '<div><span class="lab-eyebrow">Human review</span><strong>' +
+      escapeHTML(
+        state.history.candidates.some((item) => item.case_id === detail?.case_id)
+          ? 'Draft exists'
+          : 'Not recorded',
+      ) +
+      '</strong><small>Review is separate from automated checks.</small></div>' +
+      '<div><span class="lab-eyebrow">Provenance</span><strong>' +
+      escapeHTML(detail?.provenance?.synthetic ? 'Synthetic' : 'Not recorded') +
+      '</strong><small>Fixture/runtime status comes from the API.</small></div>' +
+      '</div>';
   }
 
-  function renderEvaluation() {
-    const summary = $('evaluation-summary');
-    const outcomes = $('evaluation-failures');
-    const evidence = $('evaluation-evidence');
-    const result = state.evalResult;
-    summary.replaceChildren();
-    outcomes.replaceChildren();
-    evidence.replaceChildren();
-    if (!result) {
-      summary.textContent = 'No evaluation run yet.';
-      outcomes.textContent = 'No case outcomes yet.';
-      evidence.textContent = 'No per-turn evidence yet.';
-      $('evaluation').textContent = 'No evaluation run yet.';
-      $('evaluation-actions').replaceChildren();
-      return;
-    }
-    const evaluations = Array.isArray(result.evaluations) ? result.evaluations : [];
-    const resultCost = Object.prototype.hasOwnProperty.call(result, 'estimated_cost')
-      ? result.estimated_cost
-      : firstDefined(result.total_cost, result.cost);
-    const resultCostStatus = firstDefined(result.cost_status, result.report?.cost_status);
-    const detailedEvaluations = evaluations.map((item) => ({
-      ...item,
-      ...(state.evalDetails.get(item.evaluation_id) || {}),
-    }));
-    const aggregateCost =
-      resultCost !== null && resultCost !== undefined && resultCost !== ''
-        ? formatCost(resultCost, resultCostStatus)
-        : summarizedCost(detailedEvaluations);
-    const provenance = detailedEvaluations[0]?.provenance || {};
-    const metadata = document.createElement('div');
-    metadata.className = 'result-summary-line';
-    metadata.append(
-      badge(result.status || 'unknown', result.status),
-      document.createTextNode(
-        `Evaluation rows ${evaluations.length} · execution ${firstDefined(result.execution_mode, provenance.execution_mode, 'not recorded')} · judge ${firstDefined(result.judge_mode, provenance.judge_mode, 'not recorded')} · purpose ${firstDefined(result.purpose, provenance.purpose, 'not recorded')} · cost ${aggregateCost}`,
-      ),
+  function setDebugTab(tab) {
+    state.debugTab = tab;
+    all('[data-debug-tab]').forEach((button) => {
+      const selected = button.dataset.debugTab === tab;
+      button.classList.toggle('is-active', selected);
+      button.setAttribute('aria-selected', String(selected));
+    });
+    $('debug-observable').hidden = tab !== 'result';
+    $('debug-trace').hidden = tab !== 'trace';
+    $('debug-state').hidden = tab !== 'state';
+    $('debug-review').hidden = tab !== 'review';
+  }
+
+  function renderDebugger(detail) {
+    const report = reportFor(detail);
+    $('debugger-case-title').textContent = evaluationTitle(detail);
+    $('debugger-run-meta').textContent = detail
+      ? [detail.suite_id, formatTime(detail.created_at), detail.evaluation_id]
+          .filter(Boolean)
+          .join(' · ')
+      : 'No evaluation selected.';
+    $('debugger-status').className =
+      'lab-badge lab-badge-' +
+      (detail?.hard_passed === true
+        ? 'passed'
+        : detail?.hard_passed === false
+          ? 'failed'
+          : 'unknown');
+    $('debugger-status').textContent = statusLabel(detail?.status);
+    $('debug-open-source').disabled = !first(
+      report.source_session_id,
+      detail?.provenance?.source_session_id,
     );
-    summary.append(metadata);
-    if (!evaluations.length) {
-      outcomes.textContent = 'No case results returned.';
-    } else {
-      detailedEvaluations.forEach((detail) => outcomes.append(renderEvaluationOutcome(detail)));
-    }
-    detailedEvaluations.forEach((detail) => evidence.append(renderEvaluationEvidence(detail)));
-    $('evaluation').textContent = safeJson(result);
-    renderEvaluationActions();
+    $('debug-open-source').title = $('debug-open-source').disabled
+      ? 'No accessible source session was returned'
+      : 'Restore the source session';
+    $('debug-save-regression').disabled = !detail?.case_id || !state.sessionId;
+    renderDebuggerEvents(detail);
+    renderDebuggerChecks(detail);
+    renderDebugTabs(detail);
+    setDebugTab(state.debugTab);
   }
 
-  async function submitEvaluation(body, progressMessage) {
-    const historyControl = { done: false };
-    const historyWatcher = pollHistoryDuringEvaluation(historyControl);
-    historyWatcher.catch(() => {});
-    let result;
+  async function openEvaluation(evaluationId, updateLocation = true) {
+    if (!evaluationId || !state.sessionId) return;
     try {
-      setStatus(progressMessage);
-      result = await request('/v1/admin/lab/evaluations', {
-        method: 'POST',
-        body: JSON.stringify(body),
-      });
-      state.evalResult = result;
-      state.evalDetails.clear();
-      renderEvaluation();
-      await hydrateEvaluationDetails(result);
-      await refreshHistory();
-    } finally {
-      historyControl.done = true;
-    }
-    return result;
-  }
-
-  async function runEvaluation() {
-    if (state.evaluationRunning) return;
-    state.evaluationRunning = true;
-    updateActionState();
-    try {
-      if (!state.sessionId) await create($('execution-mode').value);
-      if (!state.sessionId) return;
-      const caseIds = selectedCaseIds();
-      if (!caseIds.length) {
-        setStatus('Select at least one evaluation case.', true);
-        selectTab('evaluations', true);
-        return;
-      }
-      const calibrationId = $('regression-calibration-id').value.trim() || null;
-      const result = await submitEvaluation(
-        {
-          session_id: state.sessionId,
-          suite_id: $('suite-id').value || 'traveler-protected',
-          case_ids: caseIds,
-          execution_mode: $('execution-mode').value,
-          judge_mode: $('judge-mode').value,
-          purpose: $('purpose').value,
-          calibration_id: calibrationId,
-        },
-        'Regression suite is running; persisted case rows will appear in synthetic session history as they finish.',
+      setStatus('Loading observable evidence…');
+      const detail = await request(
+        API +
+          '/evaluations/' +
+          encodeURIComponent(evaluationId) +
+          '?session_id=' +
+          encodeURIComponent(state.sessionId),
       );
-      setStatus(
-        `Evaluation finished: ${result.status || 'unknown'}. Hard checks remain authoritative.`,
-      );
+      state.details.set(evaluationId, detail);
+      state.selectedEvaluationId = evaluationId;
+      renderDebugger(detail);
+      showView('debugger');
+      if (updateLocation)
+        history.replaceState(
+          null,
+          '',
+          '#panel-evaluations?evaluation=' + encodeURIComponent(evaluationId),
+        );
+      setStatus('Evidence loaded. Observable traces are shown; internal model reasoning is not.');
     } catch (error) {
-      setStatus(error.message, true);
-    } finally {
-      state.evaluationRunning = false;
-      renderHistory();
-      updateActionState();
+      setStatus('Evaluation unavailable: ' + errorText(error), true);
+      if (updateLocation) navigate('runs');
     }
   }
 
-  async function runQuickEvaluation() {
-    if (state.evaluationRunning) return;
-    state.evaluationRunning = true;
-    updateActionState();
-    try {
-      $('execution-mode').value = 'mock';
-      $('judge-mode').value = 'none';
-      $('purpose').value = 'regression';
-      $('regression-calibration-id').value = '';
-      if (!state.sessionId) await create('mock');
-      if (!state.sessionId) return;
-      if (!state.suiteResult) await loadSuites();
-      const suite = (state.suiteResult?.suites || []).find(
-        (item) => item.suite_id === 'traveler-protected',
-      );
-      const caseIds = (suite?.cases || []).map((item) => item.case_id).filter(Boolean);
-      if (!caseIds.length) throw new Error('The protected traveler suite has no runnable cases.');
-      $('suite-id').value = 'traveler-protected';
-      const result = await submitEvaluation(
-        {
-          session_id: state.sessionId,
-          suite_id: 'traveler-protected',
-          mode: 'mock',
-          case_ids: caseIds,
-          execution_mode: 'mock',
-          judge_mode: 'none',
-          purpose: 'regression',
-        },
-        'Quick protected regression is running in mock mode; no paid judge or model call is enabled.',
-      );
-      const firstEvaluationId = result.evaluations?.[0]?.evaluation_id;
-      if (firstEvaluationId) {
-        state.selectedEvaluationId = firstEvaluationId;
-        renderEvaluation();
-      }
-      setStatus(
-        `Quick evaluation finished: ${result.status || 'unknown'}. Mock hard checks remain authoritative.`,
-      );
-    } catch (error) {
-      setStatus(error.message, true);
-    } finally {
-      state.evaluationRunning = false;
-      renderHistory();
-      updateActionState();
-    }
-  }
-
-  async function runCalibration() {
-    if (!state.sessionId) await create('mock');
-    const examples = state.calibrationExamples;
-    if (!state.sessionId || !examples) {
-      setOutput('calibration-result', 'Choose a reviewed examples JSON file first.', true);
+  async function openSourceSession() {
+    const detail = currentEvaluation();
+    const source = first(
+      reportFor(detail).source_session_id,
+      detail?.provenance?.source_session_id,
+    );
+    if (!source) {
+      setStatus('This evaluation did not return an accessible source session.', true);
       return;
     }
-    const datasetVersion = $('calibration-dataset-version').value.trim();
-    if (!datasetVersion) {
-      setOutput('calibration-result', 'Enter a dataset version.', true);
-      return;
-    }
-    state.evaluationRunning = true;
-    updateActionState();
     try {
-      setStatus('Running reviewed calibration…');
-      const result = await request('/v1/admin/lab/calibration', {
-        method: 'POST',
-        body: JSON.stringify({
-          session_id: state.sessionId,
-          examples,
-          dataset_version: datasetVersion,
-        }),
-      });
-      const calibrationId = result.calibration_id || result.evaluation_id;
-      if (calibrationId) {
-        $('calibration-id').value = calibrationId;
-        $('regression-calibration-id').value = calibrationId;
-      }
-      setOutput(
-        'calibration-result',
-        `${result.status || 'completed'}${calibrationId ? ` · calibration ${calibrationId}` : ''}`,
-      );
-      await refreshHistory();
-      setStatus(`Calibration finished: ${result.status || 'unknown'}.`);
+      saveSessionId(source);
+      await refreshSession();
+      navigate('playground');
+      $('message').focus();
+      setStatus('Source session restored. Review the transcript before saving any draft.');
     } catch (error) {
-      setOutput('calibration-result', error.message, true);
-      setStatus(error.message, true);
-    } finally {
-      state.evaluationRunning = false;
-      updateActionState();
+      setStatus('Source session unavailable: ' + errorText(error), true);
     }
   }
 
-  async function runComparison() {
-    if (!state.sessionId) await create('mock');
-    if (!state.sessionId) return;
-    const baselineIds = selectedValues('baseline-evaluations');
-    const candidateIds = selectedValues('candidate-evaluations');
-    const calibrationId = $('calibration-id').value.trim();
-    if (!baselineIds.length || !candidateIds.length || !calibrationId) {
-      setOutput(
-        'comparison-result',
-        'Select baseline and candidate evaluations and enter a calibration ID.',
-        true,
-      );
-      return;
-    }
-    state.evaluationRunning = true;
-    updateActionState();
-    try {
-      setStatus('Running blinded comparison…');
-      const result = await request('/v1/admin/lab/comparison', {
-        method: 'POST',
-        body: JSON.stringify({
-          session_id: state.sessionId,
-          baseline_ids: baselineIds,
-          candidate_ids: candidateIds,
-          calibration_id: calibrationId,
-        }),
-      });
-      setOutput(
-        'comparison-result',
-        `${result.status || 'completed'}${result.candidate_id ? ` · candidate ${result.candidate_id}` : ''}`,
-      );
-      await refreshHistory();
-      setStatus(`Comparison finished: ${result.status || 'unknown'}.`);
-    } catch (error) {
-      setOutput('comparison-result', error.message, true);
-      setStatus(error.message, true);
-    } finally {
-      state.evaluationRunning = false;
-      updateActionState();
-    }
+  let regressionSource = 'session';
+
+  function openRegressionDialog(source = 'session') {
+    const detail = currentEvaluation();
+    regressionSource = source;
+    const expected = source === 'evaluation' ? reportFor(detail).expected : {};
+    $('expected').value = safeJSON(expected);
+    $('expected').readOnly = source === 'evaluation';
+    $('expected-label').textContent =
+      source === 'evaluation'
+        ? 'Expected behavior JSON (server-recorded evaluation expectation)'
+        : 'Expected behavior JSON';
+    $('regression-note').value =
+      source === 'evaluation' ? 'Reviewed failing case: ' + (detail?.case_id || 'case') : '';
+    $('reviewed').checked = false;
+    $('export-note').textContent =
+      source === 'evaluation'
+        ? 'This accepts the evaluated case into the owner-scoped review queue. Git review is still required.'
+        : 'This saves an API-backed draft from the current session. It does not edit Git.';
+    openDialog('regression-dialog', $('debug-save-regression'));
   }
 
-  async function decide(approvalId, approved) {
-    try {
-      setStatus('Recording simulated decision…');
-      const result = await request(
-        `/v1/admin/lab/sessions/${state.sessionId}/approvals/${encodeURIComponent(approvalId)}`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ approved, response: '' }),
-        },
-      );
-      await processWorkerResult(result);
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  async function giveFeedback(runId) {
-    const correction = window.prompt('Correction note (optional):', '') ?? '';
-    const helpful = window.confirm('Was this response helpful?');
-    try {
-      await request(`/v1/admin/lab/sessions/${state.sessionId}/feedback`, {
-        method: 'POST',
-        body: JSON.stringify({ run_id: runId, helpful, correction: correction || null }),
-      });
-      await refresh();
-      setStatus(
-        helpful
-          ? 'Helpful feedback recorded.'
-          : 'Negative feedback recorded as a draft regression candidate for review.',
-      );
-      selectTab('improvements');
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  }
-
-  async function saveRegression() {
-    if (!state.sessionId) {
-      setOutput('export-note', 'Start or restore a playground session first.', true);
+  async function saveRegression(event) {
+    event.preventDefault();
+    if (!state.sessionId || !$('reviewed').checked) {
+      $('export-note').textContent =
+        'Review the evidence and check the confirmation before saving.';
       return;
     }
     let expected;
     try {
-      expected = $('expected').value.trim() ? JSON.parse($('expected').value) : {};
+      expected = JSON.parse($('expected').value);
     } catch (_error) {
-      setOutput('export-note', 'Expected JSON is not valid JSON.', true);
-      return;
-    }
-    if (!expected || Array.isArray(expected) || typeof expected !== 'object') {
-      setOutput('export-note', 'Expected JSON must be an object.', true);
-      return;
-    }
-    if (!$('reviewed').checked) {
-      setOutput('export-note', 'Review the expected behavior before saving a regression.', true);
+      $('export-note').textContent = 'Expected behavior must be valid JSON.';
       return;
     }
     try {
-      setStatus('Saving reviewed regression artifact…');
-      const result = await request('/v1/admin/lab/regression', {
+      $('export').disabled = true;
+      const detail = currentEvaluation();
+      const result =
+        regressionSource === 'evaluation' && detail?.case_id
+          ? await request(API + '/cases/' + encodeURIComponent(detail.case_id) + '/accept', {
+              method: 'POST',
+              body: JSON.stringify({
+                session_id: state.sessionId,
+                note: $('regression-note').value.trim(),
+              }),
+            })
+          : await request(API + '/regression', {
+              method: 'POST',
+              body: JSON.stringify({
+                session_id: state.sessionId,
+                expected,
+                note: $('regression-note').value.trim(),
+                reviewed: true,
+              }),
+            });
+      $('export-note').textContent =
+        'Saved candidate ' + shortId(result.candidate_id) + '. Git review remains required.';
+      await loadHistory();
+      setStatus(
+        'Regression draft saved as a reviewable candidate. No Git or provider action was invoked.',
+      );
+      setTimeout(() => $('regression-dialog').close(), 250);
+    } catch (error) {
+      $('export-note').textContent = 'Draft was not saved: ' + errorText(error);
+    } finally {
+      $('export').disabled = false;
+    }
+  }
+
+  async function runEvaluation(caseIds = null) {
+    if (!state.sessionId) {
+      setStatus('Create a session before evaluating cases.', true);
+      navigate('playground');
+      return;
+    }
+    const suiteId = $('suite-id').value || 'traveler-protected';
+    const selected =
+      caseIds || Array.from($('case-selection').selectedOptions).map((option) => option.value);
+    if (!selected.length) {
+      setStatus('Select at least one case.', true);
+      return;
+    }
+    const executionMode = $('execution-mode').value;
+    const judgeMode = $('judge-mode').value;
+    const mode =
+      judgeMode === 'ollama' ? 'ollama' : judgeMode === 'openai' ? 'openai_compare' : 'mock';
+    const calibration = $('calibration-id').value.trim();
+    const body = {
+      suite_id: suiteId,
+      mode,
+      case_ids: selected,
+      session_id: state.sessionId,
+      calibration_ok: false,
+      execution_mode: executionMode,
+      judge_mode: judgeMode,
+      purpose: $('purpose').value,
+    };
+    if (calibration) body.calibration_id = calibration;
+    try {
+      setBusy(true, 'Running protected cases with the existing traveler harness…');
+      const result = await request(API + '/evaluations', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      await loadHistory();
+      const firstResult = result.evaluations?.[0];
+      if (firstResult?.evaluation_id) await openEvaluation(firstResult.evaluation_id);
+      setStatus('Evaluation recorded. Open each case to inspect its evidence and checks.');
+    } catch (error) {
+      setStatus('Evaluation did not complete: ' + errorText(error), true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function loadMoreHistory() {
+    if (!state.history.has_more || state.historyBusy) return;
+    state.historyOffset =
+      state.history.next_offset || state.historyOffset + (state.history.evaluations.length || 0);
+    await loadHistory({ reset: false });
+  }
+
+  async function runComparison() {
+    const baseline = $('comparison-baseline')
+      .value.split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const candidate = $('comparison-candidate')
+      .value.split(',')
+      .map((value) => value.trim())
+      .filter(Boolean);
+    const calibration = $('calibration-id').value.trim();
+    if (!baseline.length || !candidate.length || !calibration) {
+      $('comparison-output').textContent =
+        'Comparison requires baseline IDs, candidate IDs, and a calibration ID.';
+      return;
+    }
+    try {
+      $('comparison-output').textContent = 'Running actual matched-case comparison…';
+      const result = await request(API + '/comparison', {
         method: 'POST',
         body: JSON.stringify({
           session_id: state.sessionId,
-          expected,
-          note: $('regression-note').value.trim(),
-          reviewed: true,
+          baseline_ids: baseline,
+          candidate_ids: candidate,
+          calibration_id: calibration,
         }),
       });
-      setOutput(
-        'export-note',
-        `Saved ${result.status || 'reviewed regression'}${result.candidate_id ? ` · candidate ${result.candidate_id}` : ''}. Git review is still required.`,
-      );
-      await refreshHistory();
-      setStatus(
-        'Reviewed regression recorded from the playground; add the returned artifact to Git deliberately.',
-      );
+      $('comparison-output').textContent = safeJSON(result);
+      setStatus('Matched comparison returned by the evaluation service.');
     } catch (error) {
-      setOutput('export-note', error.message, true);
-      setStatus(error.message, true);
+      $('comparison-output').textContent = 'Comparison unavailable: ' + errorText(error);
+      setStatus('Comparison unavailable: ' + errorText(error), true);
     }
   }
 
-  async function loadCalibrationFile(event) {
-    const file = event.target.files?.[0];
-    state.calibrationExamples = null;
-    $('calibration-file-status').classList.remove('is-error');
-    if (!file) {
-      $('calibration-file-status').textContent = 'No file selected.';
+  async function runCalibration() {
+    const count = Number($('calibration-examples').value);
+    if (!Number.isInteger(count) || count < 40) {
+      $('calibration-status').textContent =
+        'Calibration requires 40 reviewed examples. No examples are fabricated by the lab.';
       return;
     }
-    try {
-      const parsed = JSON.parse(await file.text());
-      const examples = Array.isArray(parsed) ? parsed : parsed.examples;
-      if (!Array.isArray(examples) || examples.length !== 40)
-        throw new Error('Upload exactly 40 examples.');
-      if (examples.some((example) => example?.reviewed !== true))
-        throw new Error('Every calibration example must have reviewed: true.');
-      state.calibrationExamples = examples;
-      $('calibration-file-status').textContent =
-        `${file.name} · ${examples.length} reviewed examples loaded.`;
-    } catch (error) {
-      $('calibration-file-status').textContent = error.message;
-      $('calibration-file-status').classList.add('is-error');
-    }
+    $('calibration-status').textContent =
+      'Calibration needs the reviewed examples payload; this UI does not synthesize one.';
+    setStatus('Calibration is unavailable until reviewed examples are supplied.', true);
   }
 
-  assertDomContract();
-  $('new-session').addEventListener('click', () => create());
-  $('quick-run-evaluation').addEventListener('click', runQuickEvaluation);
-  $('run-evaluation').addEventListener('click', runEvaluation);
-  $('run-calibration').addEventListener('click', runCalibration);
-  $('run-comparison').addEventListener('click', runComparison);
-  $('refresh-history').addEventListener('click', refreshHistory);
-  $('history-load-more').addEventListener('click', loadMoreHistory);
-  $('history-search').addEventListener('input', renderHistory);
-  $('history-filter').addEventListener('change', renderHistory);
-  $('export').addEventListener('click', saveRegression);
-  $('calibration-file').addEventListener('change', loadCalibrationFile);
-  $('suite-id').addEventListener('change', () => {
-    const suite = (state.suiteResult?.suites || []).find(
-      (item) => item.suite_id === $('suite-id').value,
+  function renderTools() {
+    const sessionAvailable = Boolean(state.session);
+    const judge = state.catalog?.judge || {};
+    const tools = [
+      {
+        name: 'Traveler runtime',
+        boundary: sessionAvailable
+          ? 'Available through the session API'
+          : 'Unknown until a session loads',
+        status: sessionAvailable ? 'available' : 'unknown',
+        detail: sessionAvailable
+          ? 'Uses the existing Agent Lab conversation worker. Session mode is ' +
+            state.session.mode +
+            '.'
+          : 'No runtime response was returned.',
+      },
+      {
+        name: 'Protected evaluator',
+        boundary: state.catalog
+          ? (state.catalog.suites?.length || 0) + ' repository-backed suites'
+          : 'Catalog unavailable',
+        status: state.catalog ? 'available' : 'unknown',
+        detail: 'Runs the existing traveler harness and persists compact sanitized reports.',
+      },
+      {
+        name: 'Model judge',
+        boundary: judge.model || 'Not configured',
+        status: judge.health?.status || (state.catalog ? 'not reported' : 'unknown'),
+        detail: judge.health
+          ? safeJSON(judge.health)
+          : 'No judge health response. A missing judge is not a passing result.',
+      },
+      {
+        name: 'Booking provider writes',
+        boundary: 'Not exposed by Agent Lab',
+        status: 'blocked',
+        detail: 'This internal surface cannot book, cancel, reschedule, or send traveler messages.',
+      },
+      {
+        name: 'Source evidence',
+        boundary: 'Persisted report evidence only',
+        status: 'available',
+        detail:
+          'Evidence is opened from the selected evaluation payload. No live provenance is invented.',
+      },
+    ];
+    $('tools-boundary').innerHTML =
+      '<strong>Capability boundary</strong><span>Tool and infrastructure status is separate from deterministic checks, preference assessments, and human review.</span>';
+    const list = $('tool-list');
+    list.replaceChildren();
+    tools.forEach((tool) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.className = 'lab-tool-row';
+      row.innerHTML =
+        '<span class="lab-tool-icon">' +
+        (tool.status === 'available' ? '↗' : tool.status === 'blocked' ? '×' : '?') +
+        '</span><span class="lab-tool-copy"><strong>' +
+        escapeHTML(tool.name) +
+        '</strong><small>' +
+        escapeHTML(tool.boundary) +
+        '</small></span>' +
+        badge(tool.status, tool.status);
+      row.addEventListener('click', () => {
+        $('tool-dialog-title').textContent = tool.name;
+        $('tool-dialog-body').innerHTML =
+          '<p>' +
+          escapeHTML(tool.detail) +
+          '</p><p class="lab-source-note">Status is an observation of this lab boundary, not a claim about an external provider.</p>';
+        openDialog('tool-dialog', row);
+      });
+      list.append(row);
+    });
+  }
+
+  function renderSettings() {
+    const budget = state.session?.daily_model_budget || state.catalog?.cloud_budget;
+    const versions = state.catalog?.versions || {};
+    const rows = [
+      [
+        'Session',
+        state.sessionId ? shortId(state.sessionId) : 'Not loaded',
+        state.sessionId ? 'Owner-scoped identifier' : 'Unknown',
+      ],
+      [
+        'Execution mode',
+        state.session?.mode || 'Unknown',
+        state.session?.synthetic ? 'Synthetic flag returned by API' : 'Not reported',
+      ],
+      [
+        'Live runtime',
+        state.session ? (state.session.live_available ? 'Available' : 'Unavailable') : 'Unknown',
+        'No credentials exposed',
+      ],
+      [
+        'Evaluation suites',
+        state.catalog ? String(state.catalog.suites?.length || 0) : 'Unknown',
+        'Repository-backed catalog',
+      ],
+      ['Workspace version', versions.commit || 'Unavailable', 'Read-only release metadata'],
+      [
+        'Judge',
+        state.catalog?.judge?.model || 'Unknown',
+        state.catalog?.judge?.health?.status || 'Health not reported',
+      ],
+      [
+        'Cloud evaluation',
+        state.catalog ? (state.catalog.cloud_enabled ? 'Enabled' : 'Disabled') : 'Unknown',
+        'Server configuration only',
+      ],
+      [
+        'Budget',
+        budget ? formatCost(budget.remaining_usd ?? budget.remaining) + ' remaining' : 'Unknown',
+        budget ? 'Missing costs stay unknown' : 'No budget response',
+      ],
+    ];
+    $('settings-list').innerHTML = rows
+      .map(
+        ([label, value, note]) =>
+          '<div class="lab-setting-row"><span>' +
+          escapeHTML(label) +
+          '</span><strong>' +
+          escapeHTML(value) +
+          '</strong><small>' +
+          escapeHTML(note) +
+          '</small></div>',
+      )
+      .join('');
+  }
+
+  let dialogReturnFocus = null;
+
+  function openDialog(id, returnFocus = null) {
+    const dialog = $(id);
+    if (!dialog) return;
+    dialogReturnFocus = returnFocus || document.activeElement;
+    if (typeof dialog.showModal === 'function') dialog.showModal();
+    else dialog.setAttribute('open', '');
+    const focusable = dialog.querySelector('input, textarea, button');
+    if (focusable) setTimeout(() => focusable.focus(), 0);
+  }
+
+  function closeDialog(id) {
+    const dialog = $(id);
+    if (dialog?.open) dialog.close();
+    if (dialogReturnFocus?.focus) dialogReturnFocus.focus();
+    dialogReturnFocus = null;
+  }
+
+  function renderCommands() {
+    const commands = [
+      ['Overview', 'overview'],
+      ['Playground', 'playground'],
+      ['Scenarios', 'scenarios'],
+      ['Runs', 'runs'],
+      ['Version comparison', 'runs?view=compare'],
+      ['Tool bench', 'tools'],
+      ['Settings', 'settings'],
+    ];
+    const query = $('command-search').value.trim().toLowerCase();
+    const list = $('command-list');
+    list.replaceChildren();
+    commands
+      .filter(([label]) => !query || label.toLowerCase().includes(query))
+      .forEach(([label, target]) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'lab-command-item';
+        button.textContent = label;
+        button.addEventListener('click', () => {
+          const [view, search] = target.split('?');
+          closeDialog('command-dialog');
+          navigate(view, search ? { view: 'compare' } : {});
+        });
+        list.append(button);
+      });
+    if (!list.children.length)
+      list.innerHTML = '<p class="lab-empty">No workspace destination matches.</p>';
+  }
+
+  function setupDialogs() {
+    $('command-trigger').addEventListener('click', () => {
+      $('command-search').value = '';
+      renderCommands();
+      openDialog('command-dialog', $('command-trigger'));
+    });
+    $('command-search').addEventListener('input', renderCommands);
+    $('command-close').addEventListener('click', () => closeDialog('command-dialog'));
+    $('evidence-close').addEventListener('click', () => closeDialog('evidence-dialog'));
+    $('tool-close').addEventListener('click', () => closeDialog('tool-dialog'));
+    $('regression-close').addEventListener('click', () => closeDialog('regression-dialog'));
+    $('regression-cancel').addEventListener('click', () => closeDialog('regression-dialog'));
+    all('dialog').forEach((dialog) => {
+      dialog.addEventListener('click', (event) => {
+        if (event.target === dialog) closeDialog(dialog.id);
+      });
+    });
+    document.addEventListener('keydown', (event) => {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault();
+        $('command-trigger').click();
+      }
+      if (event.key === 'Escape') {
+        const open = all('dialog[open]')[0];
+        if (open) closeDialog(open.id);
+      }
+    });
+  }
+
+  function setupEvents() {
+    $('message-form').addEventListener('submit', sendMessage);
+    $('new-session').addEventListener('click', () => createSession($('mode').value));
+    $('reset-session').addEventListener('click', resetSession);
+    $('quick-run-evaluation').addEventListener('click', () => {
+      $('suite-id').value = 'traveler-protected';
+      renderCaseSelection();
+      runEvaluation();
+    });
+    $('runs-run-suite').addEventListener('click', () => {
+      $('suite-id').value = 'traveler-protected';
+      renderCaseSelection();
+      runEvaluation();
+    });
+    $('run-selected-scenarios').addEventListener('click', () => {
+      const suite = currentSuite();
+      const ids = (suite?.cases || [])
+        .map((item) => item.case_id)
+        .filter((id) => state.selectedScenarioIds.has(id));
+      runEvaluation(ids);
+    });
+    $('refresh-history').addEventListener('click', async () => {
+      try {
+        setStatus('Refreshing session and evaluation history…');
+        await refreshSession();
+        setStatus('History refreshed from the owner-scoped API.');
+      } catch (error) {
+        setStatus('Refresh failed: ' + errorText(error), true);
+      }
+    });
+    $('history-load-more').addEventListener('click', loadMoreHistory);
+    $('history-search').addEventListener('input', renderHistory);
+    $('history-filter').addEventListener('change', renderHistory);
+    $('scenario-search').addEventListener('input', renderScenarios);
+    $('scenario-filter').addEventListener('change', renderScenarios);
+    $('scenario-suite').addEventListener('change', () => {
+      $('suite-id').value = $('scenario-suite').value;
+      renderCaseSelection();
+      renderScenarios();
+    });
+    $('suite-id').addEventListener('change', () => {
+      $('scenario-suite').value = $('suite-id').value;
+      renderCaseSelection();
+    });
+    $('mode').addEventListener('change', () => {
+      $('playground-mode-note').textContent =
+        'Selected ' +
+        $('mode').value +
+        ' for the next session. Current session remains ' +
+        (state.session?.mode || 'unknown') +
+        '.';
+    });
+    $('execution-mode').addEventListener('change', () => {
+      $('suite-health').textContent =
+        suiteHealthText() + ' Selected execution: ' + $('execution-mode').value + '.';
+    });
+    $('judge-mode').addEventListener('change', () => {
+      $('suite-health').textContent =
+        suiteHealthText() + ' Selected judge: ' + $('judge-mode').value + '.';
+    });
+    $('run-evaluation').addEventListener('click', () => runEvaluation());
+    $('run-calibration').addEventListener('click', runCalibration);
+    $('run-comparison').addEventListener('click', runComparison);
+    $('tools-refresh').addEventListener('click', () => {
+      renderTools();
+      renderSettings();
+      setStatus('Tool boundary status refreshed from loaded data.');
+    });
+    all('[data-debug-tab]').forEach((button) =>
+      button.addEventListener('click', () => setDebugTab(button.dataset.debugTab)),
     );
-    renderCaseSelection(suite);
-  });
-  $('reset-session').addEventListener('click', async () => {
-    try {
-      const result = await request(
-        `/v1/admin/lab/sessions/${encodeURIComponent(state.sessionId)}/reset`,
-        { method: 'POST' },
-      );
-      saveSessionId(result.session_id);
-      state.evalResult = null;
-      state.evalDetails.clear();
-      state.selectedEvaluationId = null;
-      await refresh();
-      setStatus('Reset complete: this is a new isolated synthetic session.');
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  });
-  $('message-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const text = $('message').value.trim();
-    if (!text || !state.sessionId || state.polling) return;
-    $('message').value = '';
-    try {
-      const result = await request(
-        `/v1/admin/lab/sessions/${encodeURIComponent(state.sessionId)}/messages`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ text }),
-        },
-      );
-      await processWorkerResult(result);
-    } catch (error) {
-      setStatus(error.message, true);
-    }
-  });
+    $('debug-open-source').addEventListener('click', openSourceSession);
+    $('debug-save-regression').addEventListener('click', () => openRegressionDialog('evaluation'));
+    $('regression-form').addEventListener('submit', saveRegression);
+    $('overview-suite').addEventListener('change', () => {
+      $('suite-id').value = $('overview-suite').value;
+      $('scenario-suite').value = $('overview-suite').value;
+      renderCaseSelection();
+      renderScenarios();
+    });
+  }
 
   async function start() {
-    setupTabs();
-    selectTab(tabFromHash() || 'evaluations');
-    const suitePromise = loadSuites();
+    setupNavigation();
+    setupDialogs();
+    setupEvents();
+    renderHistory();
+    renderCandidates();
+    renderTools();
+    renderSettings();
+    applyLocation();
+    const catalogPromise = loadSuites();
     if (state.sessionId) {
       try {
-        await refresh();
-        setStatus(`Restored synthetic session ${shortId(state.sessionId)}.`);
+        await refreshSession();
+        setStatus('Restored synthetic session ' + shortId(state.sessionId) + '.');
       } catch (_error) {
-        clearSessionId();
-        await create($('mode').value);
+        saveSessionId(null);
+        await createSession($('mode').value);
       }
     } else {
-      await create($('mode').value);
+      await createSession($('mode').value);
     }
-    await suitePromise;
-    renderHistory();
-    updateActionState();
+    await catalogPromise;
+    renderTools();
+    renderSettings();
+    applyLocation();
   }
 
   start();
