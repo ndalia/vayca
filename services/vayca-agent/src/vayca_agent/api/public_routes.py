@@ -10,6 +10,12 @@ def allowed(method: str, path: str) -> bool:
     if method == "GET" and (
         path in {"/v1/admin/lab/suites", "/v1/admin/lab/history"}
         or re.fullmatch(r"/v1/admin/lab/evaluations/" + UUID_PATH, path)
+        or path == "/v1/admin/lab/replanning/scenarios"
+        or re.fullmatch(
+            r"/v1/admin/lab/replanning/artifacts/[A-Za-z0-9-]{1,80}/"
+            r"(?:run\.json|trace\.jsonl|proposal\.json|evaluation\.json|report\.md)",
+            path,
+        )
     ):
         return True
     if method == "POST" and (
@@ -19,6 +25,8 @@ def allowed(method: str, path: str) -> bool:
             "/v1/admin/lab/calibration",
             "/v1/admin/lab/comparison",
             "/v1/admin/lab/regression",
+            "/v1/admin/lab/replanning/run",
+            "/v1/admin/lab/replanning/batch",
             "/itinerary/api/undo",
         }
         or re.fullmatch(
@@ -62,8 +70,11 @@ def allowed(method: str, path: str) -> bool:
             "/admin/assets/app.js",
             "/admin/assets/style.css",
             "/admin/lab",
+            "/admin/lab/replanning",
             "/admin/lab/assets/app.js",
             "/admin/lab/assets/style.css",
+            "/admin/lab/assets/replanning.js",
+            "/admin/lab/assets/replanning.css",
             "/itinerary",
             "/itinerary/assets/editor.js",
             "/itinerary/assets/style.css",

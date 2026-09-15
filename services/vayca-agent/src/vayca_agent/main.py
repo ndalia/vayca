@@ -6,6 +6,7 @@ import asyncio
 import base64
 import importlib
 import inspect
+import json
 import secrets
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
@@ -53,6 +54,8 @@ from vayca_agent.api.schemas import (
     TripCopyRequest,
     TripJoinRequest,
     TripPersonRequest,
+    VaycaLabReplanningBatchRequest,
+    VaycaLabReplanningRunRequest,
     WhatsAppLinkRequest,
 )
 from vayca_agent.api.throttle import RequestThrottle
@@ -104,6 +107,7 @@ MARKETING_HEADERS = {
 }
 ADMIN_DIRECTORY = Path(__file__).resolve().parent / "static" / "admin"
 LAB_DIRECTORY = Path(__file__).resolve().parent / "static" / "lab"
+LAB_RUNTIME_DIRECTORY = Path(__file__).resolve().parents[2] / "lab" / "runs" / "ui"
 ADMIN_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": "default-src 'self'; style-src 'self'; script-src 'self'; "
@@ -445,6 +449,56 @@ def _jsonable(value: Any) -> Any:
     return str(value)
 
 
+def _replanning_scenario_view(scenario: Any) -> dict[str, Any]:
+    """Return the visible fixture without evaluator-only expectations."""
+
+    return _jsonable(
+        {
+            "schema": scenario.schema,
+            "case_id": scenario.case_id,
+            "family_id": scenario.family_id,
+            "fixture_reference": scenario.fixture_reference,
+            "source": scenario.source,
+            "scenario_version": scenario.scenario_version,
+            "actor_id": scenario.actor_id,
+            "generator": scenario.generator,
+            "task": scenario.task,
+            "trip": scenario.trip,
+            "disruption": scenario.disruption,
+        }
+    )
+
+
+def _replanning_artifact(path: Path) -> Any:
+    if path.suffix == ".json":
+        return json.loads(path.read_text(encoding="utf-8"))
+    if path.suffix == ".jsonl":
+        return [
+            json.loads(line)
+            for line in path.read_text(encoding="utf-8").splitlines()
+            if line.strip()
+        ]
+    return path.read_text(encoding="utf-8")
+
+
+def _replanning_run_view(result: Any, scenario: Any) -> dict[str, Any]:
+    artifact_paths = {
+        name: result.output_dir / filename for name, filename in result.record.artifacts.items()
+    }
+    return _jsonable(
+        {
+            "scenario": _replanning_scenario_view(scenario),
+            "run": result.record,
+            "proposal": _replanning_artifact(artifact_paths["proposal"]),
+            "evaluation": _replanning_artifact(artifact_paths["evaluation"]),
+            "trace": _replanning_artifact(artifact_paths["trace"]),
+            "report": _replanning_artifact(artifact_paths["report"]),
+            "artifact_names": sorted(path.name for path in artifact_paths.values()),
+            "artifact_directory": str(result.output_dir),
+        }
+    )
+
+
 def _response(value: Any) -> Any:
     if value is None:
         return {"accepted": True}
@@ -757,6 +811,159 @@ def create_app(
     async def agent_lab_script(request: Request) -> FileResponse:
         _require_agent_lab(request)
         return FileResponse(LAB_DIRECTORY / "app.js", headers=LAB_HEADERS)
+
+    @app.get("/admin/lab/replanning", include_in_schema=False)
+    async def agent_lab_replanning_home(request: Request) -> FileResponse:
+        _require_agent_lab(request)
+        return FileResponse(LAB_DIRECTORY / "replanning.html", headers=LAB_HEADERS)
+
+    @app.get("/admin/lab/assets/replanning.css", include_in_schema=False)
+    async def agent_lab_replanning_styles(request: Request) -> FileResponse:
+        _require_agent_lab(request)
+        return FileResponse(LAB_DIRECTORY / "replanning.css", headers=LAB_HEADERS)
+
+    @app.get("/admin/lab/assets/replanning.js", include_in_schema=False)
+    async def agent_lab_replanning_script(request: Request) -> FileResponse:
+        _require_agent_lab(request)
+        return FileResponse(LAB_DIRECTORY / "replanning.js", headers=LAB_HEADERS)
+
+    @app.get("/v1/admin/lab/replanning/scenarios", include_in_schema=False)
+    async def agent_lab_replanning_scenarios(
+        request: Request,
+        seed: int = Query(default=7),
+        count: int = Query(default=3, ge=1, le=10),
+    ) -> JSONResponse:
+        _require_agent_lab(request)
+        from vayca_agent.lab.models import GeneratedCaseConfig
+        from vayca_agent.lab.scenario import generate_cases, load_reference_bundle
+
+        try:
+            config = GeneratedCaseConfig(seed=seed, count=count)
+            generated = generate_cases(config)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return JSONResponse(
+            content={
+                "reference": _replanning_scenario_view(load_reference_bundle().scenario),
+                "generated": [_replanning_scenario_view(bundle.scenario) for bundle in generated],
+                "generator": _jsonable(config),
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/admin/lab/replanning/run", include_in_schema=False)
+    async def agent_lab_replanning_run(
+        body: VaycaLabReplanningRunRequest,
+        request: Request,
+    ) -> JSONResponse:
+        _require_agent_lab(request)
+        if body.mode == "real" and (not body.confirm_real or not body.model):
+            raise HTTPException(
+                status_code=400,
+                detail="real mode requires an explicit model and confirm_real=true",
+            )
+        from vayca_agent.lab.runner import run_case
+        from vayca_agent.lab.scenario import load_reference_bundle
+
+        if body.case_id != "delayed_arrival_001":
+            raise HTTPException(status_code=404, detail="only the reference case is available here")
+        bundle = load_reference_bundle()
+        output_dir = LAB_RUNTIME_DIRECTORY / uuid4().hex
+        result = await run_case(
+            bundle.scenario,
+            expectations=bundle.expectations,
+            mode=body.mode,
+            model=body.model if body.mode == "real" else None,
+            output_dir=output_dir,
+            wall_clock_seconds=60.0,
+            max_tool_calls=20,
+        )
+        return JSONResponse(
+            content=_replanning_run_view(result, bundle.scenario),
+            status_code=status.HTTP_201_CREATED,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/admin/lab/replanning/batch", include_in_schema=False)
+    async def agent_lab_replanning_batch(
+        body: VaycaLabReplanningBatchRequest,
+        request: Request,
+    ) -> JSONResponse:
+        _require_agent_lab(request)
+        if body.mode == "real" and (not body.confirm_real or not body.model):
+            raise HTTPException(
+                status_code=400,
+                detail="real mode requires an explicit model and confirm_real=true",
+            )
+        from vayca_agent.lab.models import GeneratedCaseConfig
+        from vayca_agent.lab.runner import run_batch
+        from vayca_agent.lab.scenario import generate_cases
+
+        try:
+            config = GeneratedCaseConfig(
+                seed=body.seed,
+                count=body.count,
+                arrival_delay_minutes=tuple(body.arrival_delay_minutes),
+                transfer_minutes=tuple(body.transfer_minutes),
+                required_buffer_minutes=tuple(body.required_buffer_minutes),
+                alternative_available=body.alternative_available,
+            )
+            bundles = generate_cases(config)
+        except ValueError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+        output_dir = LAB_RUNTIME_DIRECTORY / "batches" / uuid4().hex
+        result = await run_batch(
+            config,
+            mode=body.mode,
+            model=body.model if body.mode == "real" else None,
+            output_dir=output_dir,
+            wall_clock_seconds=60.0,
+        )
+        return JSONResponse(
+            content={
+                "generator": _jsonable(config),
+                "summary": _jsonable(result.summary),
+                "report": (output_dir / "report.md").read_text(encoding="utf-8"),
+                "cases": [
+                    _replanning_run_view(run, bundle.scenario)
+                    for bundle, run in zip(bundles, result.runs, strict=True)
+                ],
+                "artifact_directory": str(output_dir),
+            },
+            status_code=status.HTTP_201_CREATED,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get(
+        "/v1/admin/lab/replanning/artifacts/{run_id}/{artifact_name}",
+        include_in_schema=False,
+    )
+    async def agent_lab_replanning_artifact(
+        run_id: str,
+        artifact_name: str,
+        request: Request,
+    ) -> FileResponse:
+        _require_agent_lab(request)
+        allowed_artifacts = {
+            "run.json",
+            "trace.jsonl",
+            "proposal.json",
+            "evaluation.json",
+            "report.md",
+        }
+        if artifact_name not in allowed_artifacts or not LAB_RUNTIME_DIRECTORY.is_dir():
+            raise HTTPException(status_code=404, detail="lab artifact not found")
+        for run_file in LAB_RUNTIME_DIRECTORY.rglob("run.json"):
+            try:
+                record = json.loads(run_file.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                continue
+            if str(record.get("run_id")) != run_id:
+                continue
+            target = run_file.parent / artifact_name
+            if target.is_file():
+                return FileResponse(target, headers=LAB_HEADERS)
+        raise HTTPException(status_code=404, detail="lab artifact not found")
 
     @app.post("/v1/admin/lab/sessions", include_in_schema=False)
     async def agent_lab_create_session(

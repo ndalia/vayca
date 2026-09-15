@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VAYCA / Replanning Lab</title>
+    <link rel="stylesheet" href="/admin/lab/assets/style.css" />
+    <link rel="stylesheet" href="/admin/lab/assets/replanning.css" />
+    <script src="/admin/lab/assets/replanning.js" defer></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="wordmark" href="/admin/lab">VAYCA <span>/</span> REPLANNING LAB</a>
+      <div class="topbar-actions">
+        <span class="private-label">PRIVATE · SYNTHETIC ONLY</span>
+        <a class="button quiet" href="/admin/lab">Agent Lab</a>
+      </div>
+    </header>
+
+    <main class="shell replanning-shell">
+      <section class="intro replanning-intro" aria-labelledby="replanning-title">
+        <div class="intro-copy-block">
+          <p class="eyebrow">VAYCA LAB / CONTROLLED EXPERIMENT</p>
+          <h1 id="replanning-title">Travel replanning, made visible</h1>
+          <p class="intro-copy">
+            Watch one fictional trip move through the isolated MCP environment, the existing VAYCA
+            replanner, and deterministic checks.
+          </p>
+        </div>
+        <div class="intro-actions">
+          <span class="badge">OFFLINE BY DEFAULT</span>
+          <span class="panel-note">No bookings, cancellations, or messages are possible here.</span>
+        </div>
+      </section>
+
+      <p class="status" id="page-status" role="status" aria-live="polite">
+        Loading the reference scenario…
+      </p>
+
+      <section class="lab-steps" aria-label="Experiment flow">
+        <div class="lab-step is-active">
+          <span>01</span>
+          <strong>Scenario</strong>
+          <small>Fictional trip and change request</small>
+        </div>
+        <div class="lab-step">
+          <span>02</span>
+          <strong>Observe</strong>
+          <small>Read-only MCP tools over local stdio</small>
+        </div>
+        <div class="lab-step">
+          <span>03</span>
+          <strong>Propose</strong>
+          <small>Existing VAYCA replanning path</small>
+        </div>
+        <div class="lab-step">
+          <span>04</span>
+          <strong>Evaluate</strong>
+          <small>Timing, evidence, safety, usefulness</small>
+        </div>
+      </section>
+
+      <div class="replanning-layout">
+        <aside class="scenario-column">
+          <article class="panel scenario-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">REFERENCE CASE</p>
+                <h2>Delayed arrival</h2>
+              </div>
+              <span class="status-badge" id="reference-source">loading</span>
+            </div>
+            <div id="reference-scenario" class="scenario-content">Loading fixture…</div>
+            <button class="button button-large full-width" id="run-reference" type="button" disabled>
+              Run reference case
+            </button>
+          </article>
+
+          <article class="panel batch-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">BOUNDED GENERATOR</p>
+                <h2>Run variations</h2>
+              </div>
+              <span class="badge">MAX 10</span>
+            </div>
+            <p class="panel-note">
+              The generator creates fictional trips. It does not call the planner or live travel
+              data, and related cases remain one scenario family.
+            </p>
+            <div class="form-grid">
+              <label for="batch-seed">Seed</label>
+              <input id="batch-seed" type="number" value="7" step="1" />
+              <label for="batch-count">Cases</label>
+              <input id="batch-count" type="number" value="3" min="1" max="10" step="1" />
+            </div>
+            <button class="button full-width" id="run-batch" type="button" disabled>
+              Generate and run batch
+            </button>
+            <p class="control-note" id="batch-note">
+              Default batch covers a still-feasible delay, a repairable conflict, and a
+              no-replacement conflict.
+            </p>
+          </article>
+
+          <article class="panel execution-panel">
+            <div class="panel-heading">
+              <div>
+                <p class="eyebrow">EXECUTION</p>
+                <h2>Model connection</h2>
+              </div>
+            </div>
+            <label for="execution-mode">Mode</label>
+            <select id="execution-mode">
+              <option value="offline" selected>Offline verification</option>
+              <option value="real">Real model (explicit opt-in)</option>
+            </select>
+            <div id="real-model-fields" class="real-model-fields" hidden>
+              <label for="model-name">Provider:model</label>
+              <input id="model-name" type="text" placeholder="ollama:qwen2.5:7b" />
+              <label class="check" for="confirm-real">
+                <input id="confirm-real" type="checkbox" /> I intend to make a real model call.
+              </label>
+            </div>
+            <p class="control-note">
+              Offline mode still invokes <code>create_replan_proposal</code>. Real mode only adds
+              the explicitly selected provider connection.
+            </p>
+          </article>
+        </aside>
+
+        <section class="results-column" aria-labelledby="results-title">
+          <article class="panel empty-result" id="empty-result">
+            <p class="eyebrow">RESULTS INSPECTOR</p>
+            <h2 id="results-title">Run the experiment to see the evidence</h2>
+            <p>
+              The result view will separate what the agent observed, what it proposed, and what the
+              evaluator independently accepted or rejected.
+            </p>
+            <div class="boundary-note">
+              <strong>Important boundary</strong>
+              <span>Removing an item from a proposal never cancels its fictional booking.</span>
+            </div>
+          </article>
+
+          <div id="single-result" hidden></div>
+          <div id="batch-result" hidden></div>
+        </section>
+      </div>
+    </main>
+  </body>
+</html>

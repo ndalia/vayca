@@ -244,6 +244,29 @@ class AgentLabExportRequest(APIRequestModel):
     reviewed: bool = False
 
 
+class VaycaLabReplanningRunRequest(APIRequestModel):
+    case_id: str = Field(default="delayed_arrival_001", min_length=1, max_length=160)
+    mode: Literal["offline", "real"] = "offline"
+    model: str | None = Field(default=None, max_length=120)
+    confirm_real: bool = False
+
+
+class VaycaLabReplanningBatchRequest(APIRequestModel):
+    seed: int = 7
+    count: int = Field(default=3, ge=1, le=10)
+    arrival_delay_minutes: list[int] = Field(
+        default_factory=lambda: [20, 40, 60], min_length=1, max_length=10
+    )
+    transfer_minutes: list[int] = Field(default_factory=lambda: [40], min_length=1, max_length=10)
+    required_buffer_minutes: list[int] = Field(
+        default_factory=lambda: [10], min_length=1, max_length=10
+    )
+    alternative_available: bool | None = None
+    mode: Literal["offline", "real"] = "offline"
+    model: str | None = Field(default=None, max_length=120)
+    confirm_real: bool = False
+
+
 __all__ = [
     "ApprovalResponse",
     "AccessSessionRequest",
@@ -258,6 +281,8 @@ __all__ = [
     "AgentLabReleaseRequest",
     "AgentLabRegressionRequest",
     "AgentLabSessionRequest",
+    "VaycaLabReplanningBatchRequest",
+    "VaycaLabReplanningRunRequest",
     "EventRequest",
     "FriendRequestCreate",
     "MessageRequest",

@@ -36,6 +36,22 @@ PYTHONPATH=src:. uv run python scripts/vayca_lab.py show \
   lab/runs/delayed_arrival_001/report.md
 ```
 
+## Operator UI
+
+The existing private Agent Lab now links to a focused replanning view. After
+the documented local Agent Lab launcher is running, open:
+
+```text
+http://127.0.0.1:8000/admin/lab/replanning
+```
+
+The page runs the fixed case or a bounded generated batch, then shows the
+scenario, MCP discovery and read calls, structured proposal, evaluator
+findings, readable report, and links to `run.json`, `trace.jsonl`,
+`proposal.json`, and `evaluation.json`. It uses the existing Basic Auth
+boundary and keeps offline mode selected by default. Real-model mode requires
+an explicit `provider:model` and confirmation in the page.
+
 `--mode real` is opt-in and is skipped if the requested credentials/provider
 are unavailable. The offline path uses the actual
 `vayca_agent.services.itinerary_replanning.create_replan_proposal` entry point
