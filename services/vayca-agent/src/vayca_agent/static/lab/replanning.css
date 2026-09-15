@@ -1,28 +1,151 @@
-.replanning-shell {
-  max-width: 1520px;
+.replanning-app {
+  --replanning-surface: var(--lab-surface);
+  --replanning-raised: var(--lab-raised);
+  --replanning-line: var(--lab-border);
+  --replanning-muted: var(--lab-muted);
+  --replanning-faint: var(--lab-faint);
+  --replanning-accent: var(--lab-accent);
+  --replanning-pass: var(--lab-pass);
+  --replanning-fail: var(--lab-fail);
 }
 
-.replanning-intro {
-  grid-template-columns: minmax(0, 1fr) minmax(220px, 320px);
+.replanning-app .replanning-brand {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 0 10px 31px;
+  font-family: inherit;
+  letter-spacing: 0;
 }
 
-.replanning-intro .intro-actions {
-  align-items: flex-start;
+.replanning-app .replanning-brandmark {
+  color: var(--replanning-accent);
+  font:
+    italic 37px/1 Georgia,
+    'Times New Roman',
+    serif;
+}
+
+.replanning-app .replanning-brand-copy {
+  display: block;
+}
+
+.replanning-app .replanning-wordmark {
+  display: block;
+  color: var(--lab-text);
+  font-family: inherit;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.18em;
+  line-height: 1.1;
+}
+
+.replanning-app .replanning-brand-copy small {
+  display: block;
+  margin-top: 7px;
+  color: var(--replanning-faint);
+  font-size: 9px;
+  letter-spacing: 0.2em;
+}
+
+.replanning-nav-label {
+  padding: 10px 12px 8px;
+  color: var(--replanning-faint);
+  font-size: 9px;
+  letter-spacing: 0.16em;
+}
+
+.replanning-boundary {
+  margin: 0 5px 3px;
+  padding: 11px;
+  border: 1px solid var(--replanning-line);
+  border-left: 2px solid var(--replanning-accent);
+  border-radius: 6px;
+  background: #211f18;
+  color: var(--replanning-muted);
+  font-size: 10px;
+}
+
+.replanning-boundary span {
+  color: var(--replanning-accent);
+}
+
+.replanning-heading {
+  margin-bottom: 20px;
+}
+
+.replanning-app .lab-page-heading h1 {
+  font-size: 36px;
+  line-height: 1.2;
+}
+
+.replanning-heading-actions {
+  align-items: flex-end;
+  flex-direction: column;
+  max-width: 290px;
+  text-align: right;
+}
+
+.replanning-scope,
+.replanning-badge {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #4b4029;
+  border-radius: 5px;
+  background: var(--lab-accent-bg);
+  color: var(--replanning-accent);
+  font-size: 9px;
+  letter-spacing: 0.08em;
+  line-height: 1.4;
+  padding: 4px 7px;
+  white-space: nowrap;
+}
+
+.replanning-note,
+.replanning-control-note {
+  color: var(--replanning-muted);
+  font-size: 11px;
+  line-height: 1.55;
+}
+
+.replanning-note {
+  margin: 0;
+}
+
+.replanning-control-note {
+  margin: 0;
+  color: var(--replanning-faint);
+}
+
+.replanning-status {
+  min-height: 37px;
+  margin: 0 0 16px;
+  padding: 9px 12px;
+  border: 1px solid var(--replanning-line);
+  border-left: 2px solid var(--replanning-accent);
+  border-radius: 6px;
+  background: var(--replanning-raised);
+}
+
+.replanning-status.is-error {
+  border-left-color: var(--replanning-fail);
+  color: var(--replanning-fail);
 }
 
 .lab-steps {
-  border-bottom: 1px solid var(--line);
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  margin-bottom: 18px;
+  margin-bottom: 20px;
+  border-top: 1px solid var(--replanning-line);
+  border-bottom: 1px solid var(--replanning-line);
 }
 
 .lab-step {
-  border-right: 1px solid var(--line);
   display: grid;
   gap: 2px;
-  min-height: 82px;
+  min-height: 76px;
   padding: 13px 16px 13px 0;
+  border-right: 1px solid var(--replanning-line);
 }
 
 .lab-step + .lab-step {
@@ -34,52 +157,79 @@
 }
 
 .lab-step span {
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 800;
+  color: var(--replanning-faint);
+  font-size: 10px;
   letter-spacing: 0.1em;
 }
 
 .lab-step strong {
-  color: var(--navy);
-  font-size: 14px;
+  color: var(--lab-text);
+  font-size: 12px;
+  font-weight: 550;
 }
 
 .lab-step small {
-  color: var(--muted);
-  font-size: 11px;
+  color: var(--replanning-faint);
+  font-size: 10px;
 }
 
 .lab-step.is-active span,
 .lab-step.is-active strong {
-  color: var(--cobalt);
+  color: var(--replanning-accent);
 }
 
 .replanning-layout {
-  align-items: start;
   display: grid;
-  gap: 18px;
-  grid-template-columns: minmax(290px, 0.7fr) minmax(0, 1.7fr);
+  grid-template-columns: minmax(300px, 0.72fr) minmax(0, 1.7fr);
+  align-items: start;
+  gap: 20px;
 }
 
 .scenario-column,
 .results-column {
   display: grid;
-  gap: 18px;
   min-width: 0;
+  gap: 18px;
 }
 
 .scenario-panel,
 .batch-panel,
-.execution-panel {
+.execution-panel,
+.run-result,
+#batch-result > .lab-card {
   display: grid;
   gap: 12px;
+  padding: 0 18px 18px;
 }
 
-.scenario-panel .panel-heading,
-.batch-panel .panel-heading,
-.execution-panel .panel-heading {
-  margin-bottom: 4px;
+.replanning-app .lab-card,
+.replanning-app .replanning-status,
+.replanning-app .replanning-scope,
+.replanning-app .replanning-badge {
+  border-radius: 12px;
+}
+
+.replanning-app .replanning-scope,
+.replanning-app .replanning-badge {
+  border-radius: 5px;
+}
+
+.scenario-panel .lab-card-heading,
+.batch-panel .lab-card-heading,
+.execution-panel .lab-card-heading {
+  margin: 0 -18px 3px;
+  padding: 17px 18px 14px;
+  border-bottom: 1px solid var(--replanning-line);
+}
+
+.replanning-app .lab-card h2,
+.replanning-app .result-header h2,
+.replanning-app .empty-result h2 {
+  color: var(--lab-text);
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 550;
+  letter-spacing: -0.01em;
 }
 
 .scenario-content {
@@ -89,55 +239,58 @@
 
 .scenario-facts,
 .result-metrics {
-  background: var(--line);
   display: grid;
-  gap: 1px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1px;
+  background: var(--replanning-line);
 }
 
 .scenario-fact,
 .result-metric {
-  background: var(--paper-deep);
   display: grid;
   gap: 3px;
   min-width: 0;
-  padding: 9px;
+  padding: 10px;
+  background: var(--replanning-raised);
 }
 
 .scenario-fact span,
 .result-metric span {
-  color: var(--muted);
-  font-size: 10px;
-  font-weight: 800;
-  letter-spacing: 0.04em;
+  color: var(--replanning-faint);
+  font-size: 9px;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
 }
 
 .scenario-fact strong,
 .result-metric strong {
-  color: var(--navy);
-  font-size: 14px;
   overflow-wrap: anywhere;
+  color: var(--lab-text);
+  font-size: 13px;
+  font-weight: 500;
 }
 
 .scenario-request {
-  background: var(--navy);
-  color: var(--white);
   padding: 12px;
+  border: 1px solid #49412b;
+  border-left: 2px solid var(--replanning-accent);
+  border-radius: 6px;
+  background: #28251b;
+  color: var(--lab-text);
 }
 
 .scenario-request strong {
-  color: #b9cbe6;
   display: block;
-  font-size: 10px;
-  letter-spacing: 0.08em;
   margin-bottom: 4px;
+  color: var(--replanning-accent);
+  font-size: 9px;
+  letter-spacing: 0.08em;
   text-transform: uppercase;
 }
 
 .scenario-request span {
   display: block;
-  font-size: 13px;
+  font-size: 11px;
 }
 
 .scenario-list,
@@ -146,55 +299,67 @@
 .proposal-list {
   display: grid;
   gap: 8px;
-  list-style: none;
   margin: 0;
   padding: 0;
+  list-style: none;
 }
 
 .scenario-list li,
 .proposal-list li {
-  border-top: 1px solid var(--line);
   display: grid;
   gap: 2px;
   padding-top: 8px;
+  border-top: 1px solid var(--replanning-line);
 }
 
 .scenario-list strong,
 .proposal-list strong {
-  color: var(--navy);
-  font-size: 13px;
+  color: var(--lab-text);
+  font-size: 11px;
+  font-weight: 550;
 }
 
 .scenario-list span,
 .proposal-list span {
-  color: var(--muted);
+  color: var(--replanning-faint);
+  font-size: 10px;
+}
+
+.replanning-run-button {
+  width: 100%;
+  min-height: 39px;
+}
+
+.replanning-form-grid {
+  display: grid;
+  grid-template-columns: 62px minmax(0, 1fr);
+  align-items: center;
+  gap: 9px 12px;
+}
+
+.replanning-form-grid label,
+.execution-panel > label,
+.real-model-fields label {
+  color: var(--replanning-muted);
   font-size: 11px;
 }
 
-.full-width {
+.replanning-app input,
+.replanning-app select {
   width: 100%;
-}
-
-.form-grid {
-  align-items: center;
-  display: grid;
-  gap: 9px 12px;
-  grid-template-columns: 72px minmax(0, 1fr);
-}
-
-.form-grid label,
-.execution-panel > label,
-.real-model-fields label {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.form-grid input,
-.execution-panel select,
-.real-model-fields input {
   min-width: 0;
-  width: 100%;
+  min-height: 34px;
+  padding: 7px 9px;
+  border: 1px solid var(--replanning-line);
+  border-radius: 5px;
+  background: #151713;
+  color: var(--lab-text);
+  font-size: 11px;
+}
+
+.replanning-app input:focus,
+.replanning-app select:focus {
+  border-color: var(--replanning-accent);
 }
 
 .real-model-fields {
@@ -202,57 +367,56 @@
   gap: 8px;
 }
 
-.real-model-fields .check {
-  align-items: start;
+.real-model-fields .replanning-check {
   display: flex;
+  align-items: start;
   gap: 7px;
 }
 
-.real-model-fields .check input {
-  accent-color: var(--cobalt);
-  margin-top: 3px;
+.real-model-fields .replanning-check input {
   width: auto;
+  min-height: 0;
+  margin-top: 3px;
+  accent-color: var(--replanning-accent);
 }
 
 .empty-result {
-  min-height: 370px;
-  padding: 32px;
+  min-height: 360px;
+  padding: 28px;
 }
 
 .empty-result h2 {
   max-width: 620px;
 }
 
-.empty-result > p:not(.eyebrow) {
-  color: var(--muted);
+.empty-result > p:not(.lab-eyebrow) {
   max-width: 650px;
+  color: var(--replanning-muted);
+  font-size: 12px;
 }
 
 .boundary-note {
-  background: var(--paper-deep);
-  border-left: 3px solid var(--cobalt);
   display: grid;
+  max-width: 650px;
   gap: 3px;
   margin-top: 24px;
-  max-width: 650px;
-  padding: 12px;
 }
 
 .boundary-note strong {
-  color: var(--navy);
-  font-size: 12px;
+  color: var(--lab-text);
+  font-size: 11px;
 }
 
 .boundary-note span {
-  color: var(--muted);
-  font-size: 12px;
+  color: var(--replanning-muted);
+  font-size: 11px;
 }
 
 .result-header {
-  align-items: start;
   display: flex;
-  gap: 14px;
+  align-items: start;
   justify-content: space-between;
+  gap: 14px;
 }
 
 .result-header h2 {
@@ -269,107 +433,116 @@
 }
 
 .result-metric strong {
-  font-size: 18px;
+  font-size: 17px;
 }
 
 .result-section {
-  border-top: 1px solid var(--line);
   margin-top: 18px;
   padding-top: 18px;
+  border-top: 1px solid var(--replanning-line);
 }
 
 .result-section h3 {
-  color: var(--navy);
-  font-size: 16px;
   margin: 0 0 10px;
+  color: var(--lab-text);
+  font-size: 13px;
+  font-weight: 550;
 }
 
 .proposal-summary {
-  background: var(--paper-deep);
-  border-left: 3px solid var(--cobalt);
   display: grid;
   gap: 5px;
   margin-bottom: 12px;
   padding: 12px;
+  border: 1px solid #4b4029;
+  border-left: 2px solid var(--replanning-accent);
+  border-radius: 6px;
+  background: #211f18;
 }
 
 .proposal-summary strong {
-  color: var(--navy);
-  font-size: 14px;
+  color: var(--lab-text);
+  font-size: 12px;
+  font-weight: 550;
 }
 
-.proposal-summary span {
-  color: var(--muted);
-  font-size: 12px;
+.proposal-summary span,
+.proposal-message {
+  color: var(--replanning-muted);
+  font-size: 11px;
 }
 
 .proposal-message {
-  color: var(--ink);
-  font-size: 14px;
   margin: 12px 0 0;
   white-space: pre-wrap;
 }
 
 .finding,
 .event {
-  background: var(--paper-deep);
-  border-left: 3px solid var(--line);
   padding: 11px 12px;
+  border: 1px solid var(--replanning-line);
+  border-left: 2px solid var(--replanning-line);
+  border-radius: 6px;
+  background: var(--replanning-raised);
 }
 
 .finding.passed {
-  border-left-color: var(--success);
+  border-left-color: var(--replanning-pass);
 }
 
 .finding.failed,
 .finding.error {
-  background: #f2e3df;
-  border-left-color: var(--danger);
+  border-color: #55372e;
+  border-left-color: var(--replanning-fail);
+  background: var(--lab-fail-bg);
 }
 
 .finding.unsupported {
-  background: #f2e8d9;
-  border-left-color: var(--warning);
+  border-color: #4b4029;
+  border-left-color: var(--replanning-accent);
+  background: var(--lab-accent-bg);
 }
 
 .finding-heading,
 .event-heading {
-  align-items: center;
   display: flex;
+  align-items: center;
+  justify-content: space-between;
   flex-wrap: wrap;
   gap: 8px;
-  justify-content: space-between;
 }
 
 .finding-heading strong,
 .event-heading strong {
-  color: var(--navy);
-  font-size: 13px;
+  color: var(--lab-text);
+  font-size: 11px;
+  font-weight: 550;
 }
 
 .finding p,
 .event p {
-  font-size: 12px;
   margin: 7px 0 0;
+  color: var(--replanning-muted);
+  font-size: 11px;
 }
 
 .evidence-refs {
-  color: var(--muted);
-  font-size: 10px;
   margin-top: 8px;
   overflow-wrap: anywhere;
+  color: var(--replanning-faint);
+  font-size: 9px;
 }
 
 .event {
-  border-left-color: var(--cobalt);
+  border-left-color: var(--replanning-accent);
 }
 
 .event.tool-call {
-  border-left-color: var(--success);
+  border-left-color: var(--replanning-pass);
 }
 
 .event.error {
-  border-left-color: var(--danger);
+  border-left-color: var(--replanning-fail);
 }
 
 .event details {
@@ -378,26 +551,33 @@
 
 .event summary,
 .raw-artifacts summary {
-  color: var(--cobalt);
   cursor: pointer;
-  font-size: 11px;
-  font-weight: 700;
+  color: var(--replanning-accent);
+  font-size: 10px;
 }
 
 .event pre,
 .raw-artifacts pre,
 .report-output {
-  background: var(--navy);
-  color: #d8e5f8;
   max-height: 360px;
+  margin-top: 9px;
   overflow: auto;
   padding: 12px;
+  border: 1px solid var(--replanning-line);
+  border-radius: 6px;
+  background: #12150f;
+  color: #c7c9bd;
+  font:
+    10px/1.7 ui-monospace,
+    SFMono-Regular,
+    Consolas,
+    monospace;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 .report-output {
-  font-size: 12px;
+  font-size: 11px;
   margin: 0;
 }
 
@@ -408,30 +588,27 @@
 }
 
 .artifact-links a {
-  border: 1px solid var(--line);
-  color: var(--cobalt);
-  font-size: 12px;
   padding: 7px 9px;
+  border: 1px solid var(--replanning-line);
+  border-radius: 5px;
+  color: var(--replanning-accent);
+  font-size: 10px;
   text-decoration: none;
 }
 
 .artifact-links a:hover {
-  background: var(--paper-deep);
-  border-color: var(--cobalt);
+  border-color: var(--replanning-accent);
+  background: var(--replanning-raised);
 }
 
 .batch-case {
-  border-top: 1px solid var(--line);
-  padding: 16px 0 0;
+  padding-top: 16px;
+  border-top: 1px solid var(--replanning-line);
 }
 
 .batch-case:first-child {
-  border-top: 0;
   padding-top: 0;
-}
-
-.batch-case > .panel-heading {
-  margin-bottom: 10px;
+  border-top: 0;
 }
 
 .batch-case .result-metrics {
@@ -442,8 +619,8 @@
   margin-top: 18px;
 }
 
-code {
-  color: var(--navy);
+.replanning-app code {
+  color: var(--replanning-accent);
   font-size: 0.9em;
 }
 
@@ -459,20 +636,12 @@ code {
   .scenario-panel {
     grid-row: span 2;
   }
-
-  .result-metrics {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
 }
 
 @media (max-width: 620px) {
-  .replanning-intro,
-  .scenario-column {
-    grid-template-columns: 1fr;
-  }
-
-  .scenario-panel {
-    grid-row: auto;
+  .replanning-heading-actions {
+    align-items: flex-start;
+    text-align: left;
   }
 
   .lab-steps {
@@ -484,15 +653,31 @@ code {
   }
 
   .lab-step:nth-child(n + 3) {
-    border-top: 1px solid var(--line);
+    border-top: 1px solid var(--replanning-line);
   }
 
   .lab-step:nth-child(3) {
     padding-left: 0;
   }
 
+  .scenario-column {
+    grid-template-columns: 1fr;
+  }
+
+  .scenario-panel {
+    grid-row: auto;
+  }
+
+  .result-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
   .empty-result {
     min-height: 280px;
     padding: 22px;
+  }
+
+  .replanning-app .lab-page-heading h1 {
+    font-size: 31px;
   }
 }

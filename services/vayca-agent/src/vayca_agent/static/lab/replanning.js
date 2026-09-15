@@ -20,7 +20,7 @@
   }
 
   function formatTime(value) {
-    if (!value) return '—';
+    if (!value) return '-';
     const date = new Date(value);
     return Number.isNaN(date.getTime())
       ? String(value)
@@ -28,7 +28,7 @@
   }
 
   function formatClock(value) {
-    if (!value) return '—';
+    if (!value) return '-';
     const date = new Date(value);
     return Number.isNaN(date.getTime())
       ? String(value)
@@ -88,11 +88,11 @@
       const line = node('li');
       append(
         line,
-        node('strong', '', `${item.title} · ${label}`),
+        node('strong', '', `${item.title} / ${label}`),
         node(
           'span',
           '',
-          `${formatClock(item.start_at)}–${formatClock(item.end_at)} · ${item.venue} · ${item.booking_status}`,
+          `${formatClock(item.start_at)} - ${formatClock(item.end_at)} / ${item.venue} / ${item.booking_status}`,
         ),
       );
       items.append(line);
@@ -119,7 +119,7 @@
     const routes = node(
       'p',
       'panel-note',
-      `${trip.routes.length} route facts · ${trip.availability.length} availability facts`,
+      `${trip.routes.length} route facts / ${trip.availability.length} availability facts`,
     );
     return append(node('div', 'scenario-content'), facts, requestBox, items, routes);
   }
@@ -175,7 +175,7 @@
       copy,
       node('p', 'eyebrow', label),
       node('h2', '', record.case_id),
-      node('p', 'panel-note', `${record.mode} · ${record.run_id}`),
+      node('p', 'panel-note', `${record.mode} / ${record.run_id}`),
     );
     append(header, copy, statusBadge(runStatus(record), runStatus(record)));
     return header;
@@ -206,11 +206,11 @@
     const summary = node('div', 'proposal-summary');
     append(
       summary,
-      node('strong', '', `${proposal.conflict_status} · ${proposal.resolution}`),
+      node('strong', '', `${proposal.conflict_status} / ${proposal.resolution}`),
       node(
         'span',
         '',
-        `Infeasible: ${proposal.infeasible_item_ids.join(', ') || 'none'} · Removed from proposal: ${proposal.removed_from_schedule_ids.join(', ') || 'none'}`,
+        `Infeasible: ${proposal.infeasible_item_ids.join(', ') || 'none'} / Removed from proposal: ${proposal.removed_from_schedule_ids.join(', ') || 'none'}`,
       ),
     );
 
@@ -345,7 +345,7 @@
       append(
         itemHeading,
         node('strong', '', eventLabel(event)),
-        node('span', 'panel-note', `${event.event_id} · ${event.elapsed_ms ?? 0} ms`),
+        node('span', 'panel-note', `${event.event_id} / ${event.elapsed_ms ?? 0} ms`),
       );
       item.append(itemHeading);
       if (event.error) item.append(node('p', 'is-error', event.error));
@@ -385,7 +385,7 @@
         : record.evaluation_passed
           ? 'passed'
           : 'failed';
-    const article = node('article', compact ? 'batch-case' : 'panel run-result');
+    const article = node('article', compact ? 'batch-case' : 'lab-card run-result');
     const metrics = node('div', 'result-metrics');
     append(
       metrics,
@@ -419,20 +419,20 @@
     $('batch-result').hidden = false;
     const summary = data.summary || {};
     const counts = summary.counts || {};
-    const article = node('article', 'panel');
+    const article = node('article', 'lab-card batch-result-card');
     const header = node('div', 'result-header');
     const copy = node('div');
     append(
       copy,
       node('p', 'eyebrow', 'BATCH RESULT'),
       node('h2', '', `${counts.cases || 0} generated cases`),
-      node('p', 'panel-note', `seed ${data.generator?.seed ?? '—'} · ${summary.mode || 'offline'}`),
+      node('p', 'panel-note', `seed ${data.generator?.seed ?? '-'} / ${summary.mode || 'offline'}`),
     );
     append(
       header,
       copy,
       statusBadge(
-        `${counts.passed || 0} passed · ${counts.failed || 0} failed`,
+        `${counts.passed || 0} passed / ${counts.failed || 0} failed`,
         counts.failed ? 'failed' : 'passed',
       ),
     );
@@ -502,6 +502,20 @@
   }
 
   function setup() {
+    const sidebar = $('lab-sidebar');
+    const backdrop = $('nav-backdrop');
+    const navToggle = $('nav-toggle');
+    const setNavigationOpen = (open) => {
+      sidebar.classList.toggle('is-open', open);
+      backdrop.hidden = !open;
+      navToggle.setAttribute('aria-expanded', String(open));
+    };
+
+    navToggle.addEventListener('click', () => {
+      setNavigationOpen(!sidebar.classList.contains('is-open'));
+    });
+    backdrop.addEventListener('click', () => setNavigationOpen(false));
+
     $('execution-mode').addEventListener('change', () => {
       $('real-model-fields').hidden = $('execution-mode').value !== 'real';
     });

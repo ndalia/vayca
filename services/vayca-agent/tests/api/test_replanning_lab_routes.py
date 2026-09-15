@@ -24,6 +24,9 @@ async def test_replanning_surface_is_private_and_runs_the_lab():
         page = await client.get("/admin/lab/replanning", auth=auth)
         assert page.status_code == 200
         assert "Travel replanning, made visible" in page.text
+        assert 'class="lab-app replanning-app"' in page.text
+        assert "DEMO · FIXTURES ONLY" in page.text
+        assert 'id="lab-sidebar"' in page.text
 
         scenarios = await client.get("/v1/admin/lab/replanning/scenarios?seed=7&count=3", auth=auth)
         assert scenarios.status_code == 200
