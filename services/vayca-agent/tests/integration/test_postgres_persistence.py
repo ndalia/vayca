@@ -1905,7 +1905,7 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
         )
         current.monitor_claim_token = uuid4()
         current.monitor_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
-    provider.observations["UA218"] = flight("B12", now + timedelta(minutes=6))
+    provider.observations["UA218"] = flight("B12", now + timedelta(seconds=299))
     concurrent = await asyncio.gather(
         MonitorWorker(factory, registry, on_change=notifier.notify).poll_once(
             tenant.id, at=now + timedelta(seconds=6)
@@ -2286,6 +2286,79 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
     assert "diverted" in console_a.messages[2].text
     assert current_a.last_state_payload["status"] == "diverted"
     assert current_b.last_state_payload["status"] == "diverted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("push", [False, True])
+async def test_monitor_rejects_stale_evidence_and_recovers(engine, push):
+    from vayca_agent.providers.fake import FakeFlightProvider
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    now = datetime(2026, 9, 2, 12, tzinfo=UTC)
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("freshness", "Freshness")
+        subscription = await repo.create_monitoring_subscription(
+            tenant.id, provider="fake", subject="UA218", interval_seconds=1
+        )
+        await session.commit()
+    baseline = FlightObservation(
+        flight_number="UA218",
+        observed_at=now,
+        status="scheduled",
+        departure_gate="A4",
+        source="fake",
+    )
+    provider = FakeFlightProvider()
+    registry = ProviderRegistry()
+    registry.register("flight", "fake", provider)
+    callbacks = []
+
+    async def on_change(change, repo):
+        callbacks.append(change)
+
+    worker = MonitorWorker(factory, registry, on_change=on_change)
+
+    async def observe(value, at):
+        if push:
+            return await worker.handle_provider_event(tenant.id, subscription.id, value, at=at)
+        provider.observations["UA218"] = value
+        return (await worker.poll_once(tenant.id, at=at))[0]
+
+    assert not (await observe(baseline, now)).changed
+    for index, (updates, expected) in enumerate(
+        [
+            ({"observed_at": now - timedelta(minutes=1)}, "provider_out_of_order"),
+            ({"last_updated": now - timedelta(minutes=16), "fetched_at": now}, "provider_stale"),
+            ({"observed_at": now + timedelta(minutes=6)}, "provider_future_timestamp"),
+        ],
+        start=1,
+    ):
+        rejected = await observe(
+            baseline.model_copy(update={"departure_gate": "OLD", **updates}),
+            now + timedelta(seconds=index),
+        )
+        assert rejected.status == expected
+        assert not rejected.changed and rejected.observation is None
+    assert callbacks == []
+    async with factory() as session:
+        current = await session.get(MonitoringSubscription, subscription.id)
+        assert current.last_state_payload["departure_gate"] == "A4"
+        assert current.last_state_sequence == 1
+        rows = list(await session.scalars(select(MonitoringObservation)))
+        assert len(rows) == 4
+        assert sum(row.fingerprint is not None for row in rows) == 1
+    fresh = baseline.model_copy(
+        update={
+            "observed_at": now + timedelta(seconds=4),
+            "departure_gate": "B12",
+        }
+    )
+    assert (await observe(fresh, now + timedelta(seconds=4))).changed
+    assert not (await observe(fresh, now + timedelta(seconds=5))).changed
+    assert len(callbacks) == 1
 
 
 @pytest.mark.asyncio

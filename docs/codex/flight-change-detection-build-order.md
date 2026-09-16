@@ -163,6 +163,31 @@ tenant leak, consent violation, or paid-send attempt.
 
 ### 6. Execute the next product slice: controlled flight alert
 
+#### 6a. Provider freshness (implemented)
+
+Polling and provider pushes validate evidence under the subscription lock before
+comparing material state. Use `last_updated` when supplied, otherwise `observed_at`;
+`fetched_at` never refreshes old evidence. Reject evidence older than 15 minutes,
+more than five minutes in the future, or earlier than the last accepted evidence.
+These are conservative pilot limits, not a provider freshness guarantee.
+
+Persist rejected snapshots as health observations (`provider_stale`,
+`provider_future_timestamp`, or `provider_out_of_order`) with no successful-state
+fingerprint. Preserve the last successful state and sequence and queue no alert.
+Polling still advances its retry schedule and releases its claim. Rejected pushes
+leave the polling schedule unchanged. Fresh evidence resumes normal comparison.
+Providers without an upstream update time offer only observation-time freshness.
+
+Gate: both entry paths reject each invalid time case without a state change or
+callback, then accept a fresh change exactly once. The real-Postgres regression is
+`test_monitor_rejects_stale_evidence_and_recovers`.
+
+#### 6b. Remaining pilot dependencies
+
+Build participant/trip relevance next, then quiet hours and cooldown, followed by
+channel template/window eligibility. Verify each policy through the same durable
+outbox path before enabling the provider pilot below.
+
 After the local harness passes, run one controlled provider-backed pilot
 fixture. Keep the external provider read-only and keep delivery in a reviewable
 or no-send mode until live credentials, recipient scope, and status callbacks

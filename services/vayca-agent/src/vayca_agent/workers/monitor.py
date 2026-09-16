@@ -285,6 +285,11 @@ class MonitorWorker:
                 self.max_interval_seconds,
             )
             previous_fingerprint, previous = await _current_state(session, tenant_id, subscription)
+            if observation is not None:
+                rejection = _freshness_rejection(observation, previous, now)
+                if rejection is not None:
+                    status = rejection
+                    observation = None
             changed = (
                 observation is not None
                 and previous_fingerprint is not None
@@ -377,6 +382,28 @@ class MonitorWorker:
             )
             fingerprint = fingerprint_for_observation(value, subject=subject)
             previous_fingerprint, previous = await _current_state(session, tenant_id, subscription)
+            rejection = _freshness_rejection(value, previous, now)
+            if rejection is not None:
+                await _repo(uow).record_monitoring_observation(
+                    tenant_id,
+                    subscription_id=subscription_id,
+                    status=rejection,
+                    source=provider,
+                    payload=value.model_dump(mode="json"),
+                    observed_at=now,
+                )
+                return MonitorChange(
+                    tenant_id=tenant_id,
+                    subscription_id=subscription_id,
+                    provider=provider,
+                    subject=subject,
+                    changed=False,
+                    fingerprint=fingerprint,
+                    observation=None,
+                    status=rejection,
+                    observed_at=now,
+                    previous_payload=previous,
+                )
             changed = previous_fingerprint is not None and observation_changed(
                 previous_fingerprint, value, subject=subject
             )
@@ -473,6 +500,24 @@ def observation_changed(
     """Return whether an observation differs from the last material state."""
 
     return previous_fingerprint != fingerprint_for_observation(observation, subject=subject)
+
+
+def _freshness_rejection(
+    value: FlightObservation, previous: Mapping[str, Any] | None, now: datetime
+) -> str | None:
+    # Retrieval time cannot make old provider evidence fresh.
+    evidence_at = value.last_updated or value.observed_at
+    if evidence_at > now + timedelta(minutes=5):
+        return "provider_future_timestamp"
+    if evidence_at < now - timedelta(minutes=15):
+        return "provider_stale"
+    if previous:
+        raw = previous.get("last_updated") or previous.get("observed_at")
+        if raw:
+            previous_at = datetime.fromisoformat(raw) if isinstance(raw, str) else raw
+            if evidence_at < previous_at:
+                return "provider_out_of_order"
+    return None
 
 
 def _observation(value: Any) -> FlightObservation | None:
