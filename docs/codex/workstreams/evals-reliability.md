@@ -12,7 +12,7 @@ May modify: eval cases, metrics, harnesses, fixtures, and eval tests. Avoid cons
 planner/provider behavior, prompt auto-promotion, production mutations, and schema migrations
 unless an explicitly agreed contract requires a separate dependency.
 
-Run focused eval tests and `UV_CACHE_DIR=../../.uv-cache uv run python scripts/run_traveler_eval.py --mode mock --json`;
+Run focused eval tests and `cd services/vayca-agent && UV_CACHE_DIR=../../.uv-cache uv run python scripts/run_traveler_eval.py --mode mock --json`;
 report live-model, database, or calibration gates as unverified/blocked rather than passing
 them implicitly. Do not merge, rebase, switch another worktree, or automatically integrate a
 different branch.

@@ -3,6 +3,10 @@
 set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 cd "$repo"
+if [ -z "${UV_CACHE_DIR:-}" ]; then
+  UV_CACHE_DIR="$repo/.uv-cache"
+  export UV_CACHE_DIR
+fi
 if [ -d "$repo/.ci-tools/node_modules/.bin" ]; then
   PATH="$repo/.ci-tools/node_modules/.bin:$PATH"
   export PATH
