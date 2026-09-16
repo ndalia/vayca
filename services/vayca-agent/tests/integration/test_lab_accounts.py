@@ -64,7 +64,7 @@ async def sign_in(client: httpx.AsyncClient, email: str, password: str) -> str:
 
 
 @pytest.mark.asyncio
-async def test_hosted_accounts_cannot_bypass_run_admission_through_legacy_routes(engine):  # noqa: F811
+async def test_hosted_accounts_serve_the_evidence_workspace(engine):  # noqa: F811
     factory = create_session_factory(engine)
     config = settings()
     await LabAuth(factory, config).bootstrap(
@@ -74,21 +74,16 @@ async def test_hosted_accounts_cannot_bypass_run_admission_through_legacy_routes
         transport=httpx.ASGITransport(app=app_for(factory, config)), base_url="http://test"
     ) as client:
         csrf = await sign_in(client, "owner@example.test", "owner-password-1234")
-        for path in (
-            "/v1/admin/lab/replanning/run",
-            "/v1/admin/lab/replanning/batch",
-            "/v1/admin/lab/sessions",
-            "/v1/admin/lab/sessions/00000000-0000-0000-0000-000000000001/messages",
-            "/v1/admin/lab/evaluations",
-            "/v1/admin/lab/comparison",
-        ):
-            response = await client.post(
-                path,
-                json={"mode": "real", "model": "openai:unapproved", "confirm_real": True},
-                headers={"X-CSRF-Token": csrf},
-            )
-            assert response.status_code == 409
-            assert "Run Center" in response.text
+        page = await client.get("/admin/lab")
+        assert page.status_code == 200
+        assert "Make the next version better." in page.text
+        assert 'href="#panel-scenarios"' in page.text
+        assert 'href="#panel-evaluations"' in page.text
+        assert (await client.get("/admin/lab/assets/app.js")).status_code == 200
+        assert (await client.get("/admin/lab/replanning")).status_code == 200
+        assert (await client.get("/admin/lab/assets/replanning.js")).status_code == 200
+        assert (await client.get("/admin/lab/assets/replanning.css")).status_code == 200
+        assert csrf
 
 
 def csrf_headers(token: str) -> dict[str, str]:

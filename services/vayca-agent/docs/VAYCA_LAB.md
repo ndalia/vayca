@@ -40,12 +40,13 @@ PYTHONPATH=src:. uv run python scripts/vayca_lab.py show \
 
 ## Operator UI
 
-On the hosted account-enabled deployment, open `/admin/lab`, choose **Repair a
-trip**, and select the fixed reference or bounded seeded batch. The same view
-is directly available at `/admin/lab/replanning`. Live execution is primary but
-requires confirmation; offline verification remains available. Both use the
-same harness and save results in Cloud SQL. The legacy local UI description
-below applies when Lab account mode is disabled.
+On the hosted account-enabled deployment, open `/admin/lab`. Use the sidebar to
+move between Overview, Playground, Scenarios, Runs, Tool bench, and Settings;
+open Replanning for the fixed reference or bounded seeded batch. Runs open a
+chronology-first debugger for observable behavior, deterministic checks, and
+source evidence. Live execution is gated; offline verification remains
+available. The legacy local UI description below applies when Lab account mode
+is disabled.
 
 The private Agent Lab has the shared Overview, Playground, Scenarios, Runs,
 Tool bench, and Settings shell. Runs open a three-pane debugger with

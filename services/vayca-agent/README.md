@@ -150,9 +150,9 @@ uv run python scripts/run_lab.py --check-dom
 It verifies every static `$('id')` binding in `app.js` has a matching element in
 the Lab HTML.
 
-Open `/admin/lab`, choose deterministic mock mode, and start with `Plan my trip`.
-The four native-button tabs separate Overview, Playground, Evaluations, and
-Improvements. Overview reads persisted rows from
+Open `/admin/lab`, choose deterministic mock mode, and start in Playground.
+The sidebar separates Overview, Playground, Scenarios, Runs, Tool bench, and
+Settings. Runs open a chronology-first debugger. Overview reads persisted rows from
 `GET /v1/admin/lab/history?session_id=...`; while an evaluation POST is pending,
 the browser refreshes that history about every two seconds so completed case
 rows appear without claiming the run is finished. The UI shows hard-pass status,

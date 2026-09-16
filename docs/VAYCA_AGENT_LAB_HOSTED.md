@@ -51,11 +51,13 @@ network-reachable; application accounts, not IAP, protect the Lab. Owners
 select from the server's model allowlist. Keys and budget ceilings remain
 deployment configuration.
 
-On account-enabled hosting, legacy execution POST routes are closed and the
-worker does not drain legacy inbox work. This prevents older endpoints from
-bypassing the chosen model and atomic budget controls. New hosted experiments
-must use the Run Center. Historical owner-readable APIs remain available, and
-the legacy workbench/CLI remain available locally with account mode disabled.
+On account-enabled hosting, `/admin/lab` serves the evidence workspace with
+separate Overview, Playground, Scenarios, Runs, Tool bench, and Settings pages.
+Runs open a chronology-first debugger for observable behavior, checks, and source
+evidence; Replanning remains a dedicated page. The account session and CSRF
+boundary protect the existing session/evaluation APIs, and the worker does not
+drain legacy inbox work. The legacy CLI remains available locally with account
+mode disabled.
 
 ## Durable execution and evidence
 

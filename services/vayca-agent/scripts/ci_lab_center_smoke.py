@@ -59,56 +59,30 @@ def main() -> int:
             page.locator("#admin-password").fill(environment["ADMIN_PASSWORD"])
             page.locator("#login-submit").click()
             page.wait_for_url(base + "/admin/lab")
+            page.locator("#panel-overview").wait_for(state="visible")
             page.wait_for_function(
-                "() => document.querySelector('#page-status').textContent.startsWith('Ready.')"
+                "() => document.querySelector('#status').textContent.includes('Ready in mock mode')"
             )
-            page.locator("#execution-mode").select_option("offline")
-            page.locator("#plan-message").fill("Plan my trip")
-            page.locator("#run-plan").click()
+            assert page.locator("#quick-run-evaluation").is_visible()
+            page.locator("a[data-view='playground']").click()
+            page.locator("#panel-playground").wait_for(state="visible")
+            page.locator("#new-session").click()
             page.wait_for_function(
-                "() => document.querySelector('#run-summary').textContent.includes('completed')",
-                timeout=60_000,
+                "() => document.querySelector('#status').textContent.includes('Ready in mock mode')"
             )
-            plan_url = page.url
-            page.reload()
-            page.wait_for_function(
-                "() => document.querySelector('#run-summary').textContent.includes('completed')"
-            )
-            assert page.url == plan_url
-            assert page.locator("#artifact-panel").inner_text().strip()
-            page.locator("#execution-mode").select_option("offline")
-            page.locator("#run-repair").click()
-            page.wait_for_function(
-                "() => document.querySelector('#debugger-title').textContent"
-                ".startsWith('replanning')"
-            )
-            page.wait_for_function(
-                "() => document.querySelector('#run-summary').textContent.includes('completed')",
-                timeout=60_000,
-            )
-            page.reload()
-            page.wait_for_function(
-                "() => document.querySelector('#run-summary').textContent.includes('completed')"
-            )
-            page.get_by_role("tab", name="Messages", exact=True).click()
-            page.get_by_text("Our train now gets in at 4", exact=False).first.wait_for()
-            page.get_by_role("tab", name="Checks", exact=True).click()
-            page.get_by_text("Recorded pass", exact=False).first.wait_for()
-            assert "Agent checks:" in page.locator("#run-summary").inner_text()
+            page.locator("a[data-view='runs']").first.click()
+            page.locator("#panel-evaluations").wait_for(state="visible")
+            page.locator("a[data-view='tools']").click()
+            page.locator("#panel-tools").wait_for(state="visible")
+            page.locator("a[data-view='settings']").click()
+            page.locator("#panel-settings").wait_for(state="visible")
             for width, height in ((390, 844), (768, 1024), (1440, 1000)):
                 page.set_viewport_size({"width": width, "height": height})
                 page.evaluate("window.scrollTo(0, 0)")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-                page.screenshot(path=str(output / f"lab-center-real-{width}.png"), full_page=True)
-            page.locator("#logout").click()
-            page.wait_for_url(base + "/admin/lab/login")
-            page.locator("#email").fill("owner@example.test")
-            page.locator("#password").fill("local-test-password-123")
-            page.locator("#login-submit").click()
-            page.wait_for_url(base + "/admin/lab")
-            page.wait_for_function(
-                "() => document.querySelectorAll('.lab-table-link').length === 2"
-            )
+                page.screenshot(
+                    path=str(output / f"lab-workspace-account-{width}.png"), full_page=True
+                )
             assert not errors, errors
             context.close()
             browser.close()

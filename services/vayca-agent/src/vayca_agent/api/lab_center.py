@@ -144,6 +144,9 @@ def install_lab_center(app: Any, settings: Any) -> None:
         "/admin/lab/assets/login.js",
         "/admin/lab/assets/center.css",
         "/admin/lab/assets/style.css",
+        "/admin/lab/assets/app.js",
+        "/admin/lab/assets/replanning.css",
+        "/admin/lab/assets/replanning.js",
         "/v1/admin/lab/auth/login",
         "/v1/admin/lab/auth/setup",
         "/v1/admin/lab/auth/reset",
@@ -179,11 +182,6 @@ def install_lab_center(app: Any, settings: Any) -> None:
                     request.state.lab_login_session = session
                     if path not in member_paths and not path.startswith("/v1/admin/lab/runs"):
                         owner(request)
-                    if request.method not in {"GET", "HEAD", "OPTIONS"} and not (
-                        path.startswith(("/v1/admin/lab/runs", "/v1/admin/lab/members"))
-                        or path in {"/v1/admin/lab/auth/logout", "/v1/admin/lab/settings"}
-                    ):
-                        raise HTTPException(409, "Start hosted experiments from the Run Center")
             except HTTPException as exc:
                 if exc.status_code == 401 and path.startswith("/admin/lab"):
                     return RedirectResponse("/admin/lab/login", status_code=303, headers=HEADERS)
@@ -203,9 +201,12 @@ def install_lab_center(app: Any, settings: Any) -> None:
         return FileResponse(STATIC / "login.html", headers=HEADERS)
 
     @router.get("/admin/lab")
+    async def lab_page() -> FileResponse:
+        return FileResponse(STATIC / "index.html", headers=HEADERS)
+
     @router.get("/admin/lab/replanning")
-    async def center_page() -> FileResponse:
-        return FileResponse(STATIC / "center.html", headers=HEADERS)
+    async def replanning_page() -> FileResponse:
+        return FileResponse(STATIC / "replanning.html", headers=HEADERS)
 
     @router.get("/admin/lab/advanced")
     async def advanced_page() -> RedirectResponse:
@@ -215,6 +216,9 @@ def install_lab_center(app: Any, settings: Any) -> None:
     @router.get("/admin/lab/assets/center.css")
     @router.get("/admin/lab/assets/login.js")
     @router.get("/admin/lab/assets/style.css")
+    @router.get("/admin/lab/assets/app.js")
+    @router.get("/admin/lab/assets/replanning.css")
+    @router.get("/admin/lab/assets/replanning.js")
     async def asset(request: Request) -> FileResponse:
         return FileResponse(STATIC / request.url.path.rsplit("/", 1)[1], headers=HEADERS)
 

@@ -27,6 +27,7 @@
     historyBusy: false,
     suitesBusy: true,
     mode: 'mock',
+    csrfToken: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -106,23 +107,39 @@
   }
 
   function request(path, options = {}) {
+    const method = options.method || 'GET';
+    const headers = {
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      ...(method !== 'GET' && method !== 'HEAD' && state.csrfToken
+        ? { 'X-CSRF-Token': state.csrfToken }
+        : {}),
+      ...(options.headers || {}),
+    };
     return fetch(path, {
       credentials: 'same-origin',
-      headers: {
-        Accept: 'application/json',
-        'Content-Type': 'application/json',
-        ...(options.headers || {}),
-      },
       ...options,
+      headers,
     }).then(async (response) => {
       const payload = await response.json().catch(() => ({}));
       if (!response.ok) {
         const detail =
           payload.detail || payload.message || 'Request failed (' + response.status + ')';
-        throw new Error(String(detail));
+        const error = new Error(String(detail));
+        error.status = response.status;
+        throw error;
       }
       return payload;
     });
+  }
+
+  async function loadAccountSession() {
+    try {
+      const auth = await request(API + '/auth/me');
+      state.csrfToken = auth.csrf_token || null;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
   }
 
   function saveSessionId(value) {
@@ -1848,6 +1865,7 @@
     setupNavigation();
     setupDialogs();
     setupEvents();
+    await loadAccountSession();
     renderHistory();
     renderCandidates();
     renderTools();

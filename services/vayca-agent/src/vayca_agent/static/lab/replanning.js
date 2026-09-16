@@ -1,6 +1,6 @@
 (() => {
   const $ = (id) => document.getElementById(id);
-  const state = { scenarios: null, busy: false };
+  const state = { scenarios: null, busy: false, csrfToken: null };
 
   function node(tag, className, text) {
     const value = document.createElement(tag);
@@ -63,21 +63,35 @@
 
   async function request(path, options = {}) {
     const headers = new Headers(options.headers || {});
+    const method = options.method || 'GET';
     headers.set('Accept', 'application/json');
     if (options.body) headers.set('Content-Type', 'application/json');
+    if (method !== 'GET' && method !== 'HEAD' && state.csrfToken)
+      headers.set('X-CSRF-Token', state.csrfToken);
     const response = await fetch(path, { ...options, credentials: 'same-origin', headers });
     const body = await response.json().catch(() => ({}));
     if (!response.ok) {
       const detail = body.detail;
-      throw new Error(
+      const error = new Error(
         typeof detail === 'string'
           ? detail
           : detail
             ? JSON.stringify(detail)
             : `Request failed (${response.status})`,
       );
+      error.status = response.status;
+      throw error;
     }
     return body;
+  }
+
+  async function loadAccountSession() {
+    try {
+      const auth = await request('/v1/admin/lab/auth/me');
+      state.csrfToken = auth.csrf_token || null;
+    } catch (error) {
+      if (error.status !== 404) throw error;
+    }
   }
 
   function scenarioView(scenario) {
@@ -501,7 +515,7 @@
     }
   }
 
-  function setup() {
+  async function setup() {
     const sidebar = $('lab-sidebar');
     const backdrop = $('nav-backdrop');
     const navToggle = $('nav-toggle');
@@ -521,9 +535,12 @@
     });
     $('run-reference').addEventListener('click', runReference);
     $('run-batch').addEventListener('click', runBatch);
-    request('/v1/admin/lab/replanning/scenarios?seed=7&count=3')
-      .then(renderScenarios)
-      .catch((error) => setStatus(error.message, true));
+    try {
+      await loadAccountSession();
+      renderScenarios(await request('/v1/admin/lab/replanning/scenarios?seed=7&count=3'));
+    } catch (error) {
+      setStatus(error.message, true);
+    }
   }
 
   setup();
