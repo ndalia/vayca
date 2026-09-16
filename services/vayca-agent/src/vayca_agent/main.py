@@ -720,6 +720,10 @@ def create_app(
                 latency_ms=round((time.perf_counter() - started) * 1000),
             )
 
+    from vayca_agent.api.lab_center import install_lab_center
+
+    install_lab_center(app, settings)
+
     @app.get("/health", tags=["system"])
     async def health() -> Mapping[str, str]:
         worker = getattr(app.state, "inbox_worker", None)
@@ -759,7 +763,11 @@ def create_app(
         return FileResponse(ADMIN_DIRECTORY / "app.js", headers=ADMIN_HEADERS)
 
     def _require_agent_lab(request: Request) -> None:
-        _require_admin(request, settings)
+        if getattr(settings, "agent_lab_accounts_enabled", False):
+            if getattr(request.state, "lab_member", None) is None:
+                raise HTTPException(status_code=401, detail="Sign in to VAYCA Lab")
+        else:
+            _require_admin(request, settings)
         if not getattr(settings, "agent_lab_enabled", False):
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 

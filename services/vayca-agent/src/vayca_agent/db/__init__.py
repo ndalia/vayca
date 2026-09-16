@@ -1,5 +1,8 @@
 """Persistence public surface for the VAYCA agent service."""
 
+# Register Lab-owned tables for migrations and disposable database verification.
+from . import lab_accounts as lab_accounts
+from . import lab_runs as lab_runs
 from .models import (
     AgentEvaluation,
     Approval,

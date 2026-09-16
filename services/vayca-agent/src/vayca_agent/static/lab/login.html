@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="referrer" content="no-referrer" />
+    <title>VAYCA / Lab sign in</title>
+    <link rel="stylesheet" href="/admin/lab/assets/style.css" />
+    <link rel="stylesheet" href="/admin/lab/assets/center.css" />
+    <script src="/admin/lab/assets/login.js" defer></script>
+  </head>
+  <body class="lab-app lab-login">
+    <main class="lab-card login-card">
+      <div class="lab-brand">
+        <a href="/admin/lab" aria-label="VAYCA Lab"
+          ><span class="lab-brand-logo" aria-hidden="true"></span
+        ></a>
+        <p>Lab / private workspace</p>
+      </div>
+      <h1 id="login-title">Welcome back.</h1>
+      <p id="login-description">Sign in with your Lab account.</p>
+      <form id="login-form">
+        <label id="email-label"
+          >Email<input id="email" name="email" type="email" autocomplete="username" required
+        /></label>
+        <label id="password-label"
+          >Password<input
+            id="password"
+            name="password"
+            type="password"
+            autocomplete="current-password"
+            required
+        /></label>
+        <label id="confirm-label" hidden
+          >Confirm password<input id="password-confirm" type="password" autocomplete="new-password"
+        /></label>
+        <label id="admin-password-label" hidden
+          >Existing Lab admin password<input id="admin-password" type="password" autocomplete="off"
+        /></label>
+        <button class="lab-button lab-button-primary" id="login-submit">Sign in</button>
+      </form>
+      <div class="login-links">
+        <button class="lab-text-button" id="forgot-password" type="button">Forgot password?</button
+        ><button class="lab-text-button" id="back-login" type="button" hidden>
+          Back to sign in</button
+        ><button class="lab-text-button" id="owner-setup" type="button" hidden>
+          Set up workspace owner
+        </button>
+      </div>
+      <div class="lab-status" id="login-status" role="status" aria-live="polite"></div>
+    </main>
+  </body>
+</html>

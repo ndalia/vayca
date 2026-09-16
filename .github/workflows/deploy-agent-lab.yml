@@ -7,9 +7,21 @@ on:
         description: 'Immutable tested Artifact Registry image digest'
         required: true
         type: string
-      operator_email:
-        description: 'One Google account allowed through IAP'
+      owner_email:
+        description: 'Initial Lab account owner email (not IAP or traveler login)'
         required: true
+        type: string
+      source_sha:
+        description: 'Tested source commit for the immutable image'
+        required: true
+        type: string
+      resend_secret:
+        description: 'Optional Secret Manager reference for Lab email, e.g. lab-resend:1'
+        required: false
+        type: string
+      resend_from_email:
+        description: 'Verified sender when Lab email is configured'
+        required: false
         type: string
 
 permissions:
@@ -31,7 +43,10 @@ jobs:
       PROJECT_NUMBER: '1040240521852'
       REGION: us-west1
       IMAGE: ${{ inputs.image }}
-      IAP_OPERATOR_EMAIL: ${{ inputs.operator_email }}
+      AGENT_LAB_OWNER_EMAIL: ${{ inputs.owner_email }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      LAB_RESEND_SECRET: ${{ inputs.resend_secret }}
+      LAB_RESEND_FROM_EMAIL: ${{ inputs.resend_from_email }}
     steps:
       - uses: actions/checkout@v6
       - uses: google-github-actions/auth@v3
@@ -48,6 +63,9 @@ jobs:
             --format=json | python -c 'import json,sys; print(next(t["url"] for t in json.load(sys.stdin)["status"]["traffic"] if t.get("tag")=="candidate"))')
           test -n "$CANDIDATE_URL"
           curl --fail --silent --show-error "$CANDIDATE_URL/health"
-          test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$CANDIDATE_URL/admin/lab/replanning")" = 401
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$CANDIDATE_URL/admin/lab/replanning")" = 303
+          curl --fail --silent --show-error "$CANDIDATE_URL/admin/lab/login" --output /dev/null
+          test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$CANDIDATE_URL/v1/admin/lab/status")" = 401
+          curl --fail --silent --show-error https://vayca-agent-1040240521852.us-west1.run.app/health
           gcloud run services update-traffic vayca-agent-lab --project="$PROJECT_ID" --region="$REGION" \
             --to-tags=candidate=100 --quiet

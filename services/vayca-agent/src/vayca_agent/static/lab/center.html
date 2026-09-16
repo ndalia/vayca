@@ -1,0 +1,303 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>VAYCA / Lab Run Center</title>
+    <link rel="stylesheet" href="/admin/lab/assets/style.css" />
+    <link rel="stylesheet" href="/admin/lab/assets/center.css" />
+    <script src="/admin/lab/assets/center.js" defer></script>
+  </head>
+  <body class="lab-app run-center">
+    <a class="lab-skip-link" href="#lab-main">Skip to Run Center</a>
+    <div class="lab-shell">
+      <aside class="lab-sidebar" aria-label="Lab navigation">
+        <div class="lab-brand">
+          <a href="/admin/lab" aria-label="VAYCA Lab"
+            ><span class="lab-brand-logo" aria-hidden="true"></span
+          ></a>
+          <p>Lab / private workspace</p>
+        </div>
+        <nav class="lab-nav" aria-label="Primary">
+          <a class="lab-nav-item" href="/admin/lab" aria-current="page">Run Center</a>
+          <a class="lab-nav-item" href="#runs">Runs</a>
+          <a class="lab-nav-item" id="owner-link" href="#team-settings" hidden
+            >Team &amp; settings</a
+          >
+        </nav>
+        <div class="lab-sidebar-footer">
+          <p class="center-note" id="member-label">Checking account…</p>
+          <button class="lab-button" id="logout" disabled>Sign out</button>
+        </div>
+      </aside>
+      <div class="lab-main">
+        <header class="lab-topbar">
+          <div class="lab-breadcrumb">Lab <span>/</span> Run Center</div>
+          <span class="lab-environment-badge" id="environment">Checking environment</span>
+        </header>
+        <main class="lab-content" id="lab-main">
+          <div class="lab-status" id="page-status" role="status" aria-live="polite">
+            Loading workspace…
+          </div>
+          <div class="lab-page-heading">
+            <div>
+              <p class="lab-eyebrow" id="workspace-name">Private workspace</p>
+              <h1>Plan. Repair. Inspect.</h1>
+              <p class="lab-lede">
+                Run a trip through VAYCA, then follow the messages, tools and evidence.
+              </p>
+            </div>
+          </div>
+          <section class="lab-card center-execution" aria-labelledby="execution-title">
+            <div class="center-heading">
+              <h2 id="execution-title">Execution</h2>
+              <span class="center-note" id="service-details">Service and revision unknown</span>
+            </div>
+            <p class="center-note" id="runtime-safety">
+              The real VAYCA runtime, using synthetic Lab data. No traveler data access, bookings,
+              cancellations, or messages. Itinerary proposals do not change bookings.
+            </p>
+            <div class="center-controls">
+              <label
+                >Mode<select id="execution-mode">
+                  <option value="live">Live · provider calls</option>
+                  <option value="offline">Offline · fixture providers</option>
+                </select></label
+              >
+              <label
+                >Model<select id="run-model" disabled>
+                  <option value="">Loading…</option>
+                </select></label
+              >
+              <p class="center-note" id="availability">Checking live availability…</p>
+            </div>
+            <dl class="center-facts" id="execution-facts"></dl>
+            <label class="center-check" id="confirmation-label"
+              ><input type="checkbox" id="confirm-live" />I confirm this run may call live providers
+              and spend the displayed workspace budget.</label
+            >
+            <p class="center-note" id="mode-note">
+              Live runs require confirmation for each submission.
+            </p>
+          </section>
+          <div class="center-panels">
+            <form class="lab-card center-panel" id="plan-form">
+              <p class="lab-eyebrow">01 / conversation</p>
+              <h2>Plan trip</h2>
+              <p class="center-note">
+                Start with a destination, dates and what matters to the traveler.
+              </p>
+              <label for="plan-message">Trip request</label
+              ><textarea
+                id="plan-message"
+                rows="5"
+                required
+                placeholder="Plan a relaxed three-day trip to Kyoto in October…"
+              ></textarea>
+              <p class="center-note" id="session-note">Starts a new personal run.</p>
+              <div class="center-actions">
+                <button class="lab-button lab-button-primary" id="run-plan" disabled>
+                  Plan trip</button
+                ><button class="lab-button" id="new-session" type="button" hidden>
+                  Start new conversation
+                </button>
+              </div>
+            </form>
+            <form class="lab-card center-panel" id="repair-form">
+              <p class="lab-eyebrow">02 / replanning</p>
+              <h2>Repair trip</h2>
+              <p class="center-note">
+                Inspect how VAYCA handles a disruption and preserves protected plans.
+              </p>
+              <fieldset class="center-options">
+                <legend>Scenario source</legend>
+                <label
+                  ><input type="radio" name="repair-source" value="fixed" checked /> Fixed reference
+                  case</label
+                ><label
+                  ><input type="radio" name="repair-source" value="generated" /> Generated
+                  cases</label
+                >
+              </fieldset>
+              <div class="center-controls" id="generated-controls" hidden>
+                <label
+                  >Case count<input
+                    id="case-count"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value="3"
+                    required /></label
+                ><label
+                  >Seed<input id="case-seed" type="number" step="1" value="7" required
+                /></label>
+              </div>
+              <p class="center-note" id="repair-note">Runs the fixed repair case once.</p>
+              <div class="center-actions">
+                <button class="lab-button lab-button-primary" id="run-repair" disabled>
+                  Repair trip
+                </button>
+              </div>
+            </form>
+          </div>
+          <section class="lab-card center-section" id="runs" aria-labelledby="runs-title">
+            <div class="center-heading">
+              <div>
+                <p class="lab-eyebrow">Run history</p>
+                <h2 id="runs-title">Personal Runs</h2>
+              </div>
+              <div class="center-actions">
+                <label
+                  >Show<select id="run-scope">
+                    <option value="mine">Mine</option>
+                    <option value="team">Team</option>
+                  </select></label
+                ><button class="lab-button" id="refresh-runs">Refresh</button>
+              </div>
+            </div>
+            <p class="center-note">
+              Execution status describes the job. Recorded checks and supporting evidence are shown
+              in the debugger.
+            </p>
+            <div class="lab-table-wrap">
+              <table class="lab-table">
+                <thead>
+                  <tr>
+                    <th>Run</th>
+                    <th>Execution</th>
+                    <th>Mode / model</th>
+                    <th>Visibility</th>
+                    <th>Created</th>
+                  </tr>
+                </thead>
+                <tbody id="run-list"></tbody>
+              </table>
+            </div>
+            <p class="lab-empty" id="runs-empty">Loading runs…</p>
+          </section>
+          <section
+            class="lab-card center-section"
+            id="debugger"
+            aria-labelledby="debugger-title"
+            hidden
+          >
+            <div class="center-heading">
+              <div>
+                <p class="lab-eyebrow">Unified debugger</p>
+                <h2 id="debugger-title">Run</h2>
+              </div>
+              <div class="center-actions">
+                <label class="center-check" id="visibility-label" hidden
+                  ><input type="checkbox" id="team-visibility" />Share with team</label
+                ><button class="lab-button" id="retry-run" hidden>Retry queued dispatch</button
+                ><button class="lab-button" id="followup" hidden>Continue this plan</button>
+              </div>
+            </div>
+            <p class="center-note" id="run-summary"></p>
+            <p class="center-note" id="run-metrics"></p>
+            <p class="center-error" id="run-error" hidden></p>
+            <div class="center-controls" id="batch-navigation" hidden>
+              <label>Batch case<select id="batch-case"></select></label>
+              <p class="center-note" id="case-summary" aria-live="polite"></p>
+            </div>
+            <p class="center-note">
+              A completed run is not a passed evaluation. Missing or skipped checks remain
+              unverified; offline artifacts use fixture providers.
+            </p>
+            <div class="center-tabs" role="tablist" aria-label="Run debugger">
+              <button
+                role="tab"
+                id="tab-messages"
+                aria-controls="artifact-panel"
+                aria-selected="true"
+                data-tab="messages"
+              >
+                Messages</button
+              ><button
+                role="tab"
+                id="tab-tools"
+                aria-controls="artifact-panel"
+                aria-selected="false"
+                tabindex="-1"
+                data-tab="tools"
+              >
+                Tools</button
+              ><button
+                role="tab"
+                id="tab-proposal"
+                aria-controls="artifact-panel"
+                aria-selected="false"
+                tabindex="-1"
+                data-tab="proposal"
+              >
+                Proposal</button
+              ><button
+                role="tab"
+                id="tab-checks"
+                aria-controls="artifact-panel"
+                aria-selected="false"
+                tabindex="-1"
+                data-tab="checks"
+              >
+                Checks</button
+              ><button
+                role="tab"
+                id="tab-report"
+                aria-controls="artifact-panel"
+                aria-selected="false"
+                tabindex="-1"
+                data-tab="report"
+              >
+                Report</button
+              ><button
+                role="tab"
+                id="tab-raw"
+                aria-controls="artifact-panel"
+                aria-selected="false"
+                tabindex="-1"
+                data-tab="raw"
+              >
+                Raw / downloads
+              </button>
+            </div>
+            <div
+              id="artifact-panel"
+              role="tabpanel"
+              aria-labelledby="tab-messages"
+              tabindex="0"
+            ></div>
+          </section>
+          <section
+            class="lab-card center-section"
+            id="team-settings"
+            aria-labelledby="team-title"
+            hidden
+          >
+            <div class="center-heading">
+              <h2 id="team-title">Team &amp; settings</h2>
+              <span class="center-note">Workspace owner</span>
+            </div>
+            <p class="center-note" id="email-status"></p>
+            <p class="center-note">
+              Owner account invitations send email; they are separate from Lab run tools.
+            </p>
+            <form class="center-controls" id="invite-form">
+              <label
+                >Invite by email<input
+                  type="email"
+                  id="invite-email"
+                  autocomplete="email"
+                  required /></label
+              ><button class="lab-button" id="invite-member">Send invite</button>
+            </form>
+            <div id="member-list"></div>
+            <form class="center-controls" id="settings-form">
+              <label>Workspace default model<select id="settings-model" required></select></label
+              ><button class="lab-button">Save default</button>
+            </form>
+          </section>
+        </main>
+      </div>
+    </div>
+  </body>
+</html>

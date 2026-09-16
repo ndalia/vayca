@@ -115,6 +115,12 @@ location); it does not invent a document when the app cannot be imported.
 
 ## Agent Lab
 
+The hosted service opens the account-based **Run Center** at
+<https://vayca-agent-lab-ff36xert4q-uw.a.run.app/admin/lab>, with planning and
+controlled replanning, durable personal/team history, and live confirmation.
+See [hosted setup and access](../../docs/VAYCA_AGENT_LAB_HOSTED.md).
+The local legacy launcher below keeps Basic Auth when account mode is disabled.
+
 The private operator Agent Lab exercises the same durable private inbox without
 WhatsApp or email. Migrate application tables and create the separate LangGraph
 checkpoint tables explicitly before starting it; the launcher only verifies
@@ -202,7 +208,8 @@ automatic fallback. `VAYCA_EVAL_DAILY_CLOUD_BUDGET_USD` is the bounded ledger
 limit for paid evaluation reservations and settled use.
 
 Feedback is review input, not truth. The lab does not auto-promote corrections,
-modify prompts, send external messages, or create new persistence tables.
+modify prompts, or send traveler messages. Hosted account invitations are
+explicit administrative emails, separate from synthetic agent tools.
 
 For the scale-to-zero Cloud Run service and one-shot worker deployment, see
 [`docs/VAYCA_AGENT_LAB_HOSTED.md`](../../docs/VAYCA_AGENT_LAB_HOSTED.md).

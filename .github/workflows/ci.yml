@@ -68,6 +68,15 @@ jobs:
           VAYCA_EVAL_COMPARATOR_MODEL: none
           CI_LAB_PORT: '8765'
         run: .venv-ci/bin/python scripts/ci_lab_browser_smoke.py
+      - name: Run account-based Lab Run Center browser checks
+        env:
+          ADMIN_USERNAME: ci-synthetic-operator
+          ADMIN_PASSWORD: ci-synthetic-password
+          CI_LAB_PORT: '8766'
+        run: |
+          .venv-ci/bin/python scripts/ci_lab_center_smoke.py
+          export LAB_PLAYWRIGHT_MODULE="$(.venv-ci/bin/python -c 'import pathlib,playwright; print(pathlib.Path(playwright.__file__).parent / "driver" / "package")')"
+          node scripts/check_lab_center.mjs
 
   secrets:
     runs-on: ubuntu-latest

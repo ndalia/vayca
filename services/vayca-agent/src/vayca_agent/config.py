@@ -65,6 +65,10 @@ class Settings(BaseSettings):
         default=False,
         validation_alias=AliasChoices("AGENT_LAB_ONLY", "VAYCA_AGENT_LAB_ONLY"),
     )
+    agent_lab_accounts_enabled: bool = False
+    agent_lab_owner_email: str | None = None
+    agent_lab_base_url: str | None = None
+    agent_lab_allowed_models: str = "openai:gpt-4o-mini,openai:gpt-4.1-mini"
     agent_lab_daily_model_budget_usd: Decimal = Field(
         default=Decimal("1.00"),
         ge=0,

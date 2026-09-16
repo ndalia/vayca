@@ -11,7 +11,7 @@ PROJECT = "project-d7d262e6-00ab-4204-b27"
 IMAGE = f"us-west1-docker.pkg.dev/{PROJECT}/vayca/agent@sha256:" + "a" * 64
 
 
-def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
+def test_hosted_lab_deploy_uses_lab_accounts_scale_to_zero_and_manual(tmp_path):
     executable = tmp_path / "gcloud"
     executable.write_text(
         f"#!{sys.executable}\n"
@@ -26,7 +26,8 @@ def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
         "PATH": f"{tmp_path}:{os.defpath}",
         "PROJECT_ID": PROJECT,
         "IMAGE": IMAGE,
-        "IAP_OPERATOR_EMAIL": "operator@example.com",
+        "AGENT_LAB_OWNER_EMAIL": "owner@example.test",
+        "SOURCE_SHA": "b" * 40,
         "PROJECT_NUMBER": "1040240521852",
         "COMMAND_LOG": str(log),
     }
@@ -56,6 +57,13 @@ def test_hosted_lab_deploy_uses_basic_auth_scale_to_zero_and_manual(tmp_path):
     service_env = next(value for value in service if value.startswith("--set-env-vars="))
     job_env = next(value for value in job if value.startswith("--set-env-vars="))
     assert "AGENT_LAB_ONLY=true" in service_env
+    assert "AGENT_LAB_ACCOUNTS_ENABLED=true" in service_env
+    assert "AGENT_LAB_ACCOUNTS_ENABLED=true" in job_env
+    assert "AGENT_LAB_OWNER_EMAIL=owner@example.test" in service_env
+    assert "AGENT_LAB_BASE_URL=https://vayca-agent-lab-ff36xert4q-uw.a.run.app" in service_env
+    assert "VAYCA_RELEASE_COMMIT=" + "b" * 40 in service_env
+    assert "--task-timeout=900s" in job
+    assert "--max-retries=0" in job
     assert "AGENT_LAB_WORKER_JOB_NAME=vayca-agent-lab-worker" in service_env
     assert "VAYCA_MODEL_FAST=openai:gpt-4o-mini" in service_env
     assert "VAYCA_MODEL_FAST=openai:gpt-4o-mini" in job_env

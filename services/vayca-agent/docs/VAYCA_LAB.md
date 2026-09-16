@@ -2,8 +2,9 @@
 
 The private Agent Lab is the operator workbench for replaying traveler
 behavior, inspecting evidence, and saving reviewable regression candidates.
-The focused replanning page remains a separate, isolated slice for the
-fictional arrival-delay scenario and its bounded variations.
+The hosted Run Center unifies planning and the isolated fictional arrival-delay
+experiment, preserving the existing runtime and evaluator boundaries.
+See [hosted accounts and durable runs](../../../docs/VAYCA_AGENT_LAB_HOSTED.md).
 
 ## Commands
 
@@ -38,6 +39,13 @@ PYTHONPATH=src:. uv run python scripts/vayca_lab.py show \
 ```
 
 ## Operator UI
+
+On the hosted account-enabled deployment, open `/admin/lab`, choose **Repair a
+trip**, and select the fixed reference or bounded seeded batch. The same view
+is directly available at `/admin/lab/replanning`. Live execution is primary but
+requires confirmation; offline verification remains available. Both use the
+same harness and save results in Cloud SQL. The legacy local UI description
+below applies when Lab account mode is disabled.
 
 The private Agent Lab has the shared Overview, Playground, Scenarios, Runs,
 Tool bench, and Settings shell. Runs open a three-pane debugger with

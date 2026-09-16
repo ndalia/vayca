@@ -6,6 +6,48 @@ UUID_PATH = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
 
 
 def allowed(method: str, path: str) -> bool:
+    # Lab account routes enforce their own cookies, CSRF, and workspace ownership.
+    if method == "GET" and path in {
+        "/admin/lab/login",
+        "/admin/lab/advanced",
+        "/admin/lab/assets/center.js",
+        "/admin/lab/assets/center.css",
+        "/admin/lab/assets/login.js",
+        "/v1/admin/lab/auth/options",
+        "/v1/admin/lab/auth/me",
+        "/v1/admin/lab/status",
+        "/v1/admin/lab/runs",
+        "/v1/admin/lab/members",
+    }:
+        return True
+    if method == "POST" and path in {
+        "/v1/admin/lab/auth/login",
+        "/v1/admin/lab/auth/logout",
+        "/v1/admin/lab/auth/setup",
+        "/v1/admin/lab/auth/reset",
+        "/v1/admin/lab/auth/bootstrap",
+        "/v1/admin/lab/runs",
+        "/v1/admin/lab/members",
+        "/v1/admin/lab/settings",
+    }:
+        return True
+    if method == "GET" and re.fullmatch(
+        r"/v1/admin/lab/runs/"
+        + UUID_PATH
+        + r"(?:/artifacts/(?:run\.json|trace\.jsonl|proposal\.json|evaluation\.json|report\.md|"
+        r"session\.json|manifest\.json|summary\.json|artifacts\.json|generator\.json))?",
+        path,
+    ):
+        return True
+    if method == "POST" and re.fullmatch(
+        r"/v1/admin/lab/(?:runs/"
+        + UUID_PATH
+        + r"/(?:visibility|retry)|members/"
+        + UUID_PATH
+        + r"/revoke)",
+        path,
+    ):
+        return True
     # These handlers still enforce operator authentication or itinerary access tokens.
     if method == "GET" and (
         path in {"/v1/admin/lab/suites", "/v1/admin/lab/history"}
