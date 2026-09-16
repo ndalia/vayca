@@ -8,6 +8,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from sqlalchemy import select
 
@@ -109,13 +110,22 @@ async def run(database_url: str) -> dict[str, object]:
         provider.observations.pop("UA218")
         unavailable = (await worker.poll_once(tenant.id, at=DEMO_NOW + timedelta(seconds=5)))[0]
 
+        async with factory() as session, session.begin():
+            current = await session.scalar(
+                select(MonitoringSubscription).where(
+                    MonitoringSubscription.tenant_id == tenant.id,
+                    MonitoringSubscription.id == subscription.id,
+                )
+            )
+            current.monitor_claim_token = uuid4()
+            current.monitor_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
         provider.observations["UA218"] = _flight("B12", DEMO_NOW + timedelta(minutes=6))
         concurrent = await asyncio.gather(
-            MonitorWorker(factory, providers, on_change=notifier.notify).poll_subscription(
-                tenant.id, subscription.id, at=DEMO_NOW + timedelta(seconds=6)
+            MonitorWorker(factory, providers, on_change=notifier.notify).poll_once(
+                tenant.id, at=DEMO_NOW + timedelta(seconds=6)
             ),
-            MonitorWorker(factory, providers, on_change=notifier.notify).poll_subscription(
-                tenant.id, subscription.id, at=DEMO_NOW + timedelta(seconds=6)
+            MonitorWorker(factory, providers, on_change=notifier.notify).poll_once(
+                tenant.id, at=DEMO_NOW + timedelta(seconds=6)
             ),
         )
 
@@ -153,12 +163,15 @@ async def run(database_url: str) -> dict[str, object]:
             raise AssertionError("unexpected synthetic change sequence")
         if unavailable.changed or unavailable.observation is not None:
             raise AssertionError("provider unavailability was treated as a flight change")
-        if sorted(change.changed for change in concurrent) != [False, True]:
-            raise AssertionError("concurrent polling committed more than one transition")
+        changes = [change for batch in concurrent for change in batch]
+        if len(changes) != 1 or changes[0].changed is not True:
+            raise AssertionError("concurrent polling did not recover one claimed transition")
         if len(observations) != 5 or len(deliveries) != 3 or len(console.messages) != 3:
             raise AssertionError("synthetic observation or delivery counts are incorrect")
         if current is None or current.last_state_payload.get("departure_gate") != "B12":
             raise AssertionError("current successful flight state was not persisted")
+        if current.monitor_claim_token is not None or current.monitor_lease_expires_at is not None:
+            raise AssertionError("monitor claim was not released after commit")
         if delivery_counts != {"accepted": 3}:
             raise AssertionError(f"unexpected delivery outcomes: {delivery_counts}")
 
@@ -173,6 +186,7 @@ async def run(database_url: str) -> dict[str, object]:
             },
             "alerts_queued": len(deliveries),
             "delivery_counts": delivery_counts,
+            "claim_recovery": True,
             "console_messages": [message.text for message in console.messages],
         }
     finally:

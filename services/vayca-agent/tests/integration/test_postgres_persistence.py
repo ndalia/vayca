@@ -17,6 +17,7 @@ from vayca_agent.db.models import (
     Conversation,
     InboundWork,
     MonitoringObservation,
+    MonitoringSubscription,
     OutboundDelivery,
 )
 from vayca_agent.db.repositories import ApprovalAlreadyResolvedError, Repository, TenantScopeError
@@ -150,6 +151,42 @@ async def test_worker_readiness_is_tenant_scoped_fresh_and_schema_bound(engine):
             await connection.execute(
                 text("ALTER TABLE hidden_heartbeats RENAME TO worker_heartbeats")
             )
+
+
+@pytest.mark.asyncio
+async def test_monitoring_claim_migration_is_idempotent(engine: AsyncEngine) -> None:
+    import importlib.util
+    from pathlib import Path
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import inspect
+
+    path = Path(__file__).parents[2] / "migrations/versions/0030_monitoring_claim.py"
+    spec = importlib.util.spec_from_file_location("monitoring_claim_migration", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    def migrate(connection, direction):
+        with Operations.context(MigrationContext.configure(connection)):
+            getattr(migration, direction)()
+
+    async with engine.begin() as connection:
+        await connection.run_sync(migrate, "downgrade")
+        await connection.run_sync(migrate, "upgrade")
+        await connection.run_sync(migrate, "upgrade")
+
+        def schema(sync_connection):
+            inspector = inspect(sync_connection)
+            columns = {item["name"] for item in inspector.get_columns("monitoring_subscriptions")}
+            constraints = {
+                item["name"] for item in inspector.get_unique_constraints("monitoring_observations")
+            }
+            return columns, constraints
+
+        columns, constraints = await connection.run_sync(schema)
+    assert {"monitor_claim_token", "monitor_lease_expires_at"} <= columns
+    assert "uq_monitoring_observations_fingerprint" not in constraints
 
 
 @pytest.mark.asyncio
@@ -1859,16 +1896,26 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
     )
     assert unavailable.changed is False and unavailable.observation is None
 
+    async with factory() as session, session.begin():
+        current = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant.id,
+                MonitoringSubscription.id == subscription.id,
+            )
+        )
+        current.monitor_claim_token = uuid4()
+        current.monitor_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
     provider.observations["UA218"] = flight("B12", now + timedelta(minutes=6))
     concurrent = await asyncio.gather(
-        MonitorWorker(factory, registry, on_change=notifier.notify).poll_subscription(
-            tenant.id, subscription.id, at=now + timedelta(seconds=6)
+        MonitorWorker(factory, registry, on_change=notifier.notify).poll_once(
+            tenant.id, at=now + timedelta(seconds=6)
         ),
-        MonitorWorker(factory, registry, on_change=notifier.notify).poll_subscription(
-            tenant.id, subscription.id, at=now + timedelta(seconds=6)
+        MonitorWorker(factory, registry, on_change=notifier.notify).poll_once(
+            tenant.id, at=now + timedelta(seconds=6)
         ),
     )
-    assert sorted(change.changed for change in concurrent) == [False, True]
+    changes = [change for batch in concurrent for change in batch]
+    assert len(changes) == 1 and changes[0].changed is True
 
     console = ConsoleChannelAdapter()
     assert await drain_once(factory, ChannelRegistry({"whatsapp": console}), tenant.id) == {
@@ -1898,6 +1945,347 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
     assert [row.fingerprint is not None for row in observations] == [True, True, True, False, True]
     assert len(deliveries) == 3
     assert current.last_state_payload["departure_gate"] == "B12"
+    assert current.monitor_claim_token is None
+    assert current.monitor_lease_expires_at is None
+
+
+@pytest.mark.asyncio
+async def test_monitor_lease_fences_provider_result_after_expiry(engine: AsyncEngine) -> None:
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    class PausedFlightProvider:
+        def __init__(self, value: FlightObservation) -> None:
+            self.value = value
+            self.calls = 0
+            self.started = asyncio.Event()
+            self.release = asyncio.Event()
+
+        async def observe(self, flight_number, *, departure_date=None):
+            del flight_number, departure_date
+            self.calls += 1
+            if self.calls == 1:
+                self.started.set()
+                await self.release.wait()
+            return self.value
+
+    factory = create_session_factory(engine)
+    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("monitor-lease-fence", "Monitor lease fence")
+        subscription = await repo.create_monitoring_subscription(
+            tenant.id,
+            provider="paused",
+            subject="UA218#2026-09-02",
+            interval_seconds=1,
+            next_check_at=now,
+        )
+        await session.commit()
+
+    provider = PausedFlightProvider(
+        FlightObservation(
+            flight_number="UA218",
+            observed_at=now,
+            status="scheduled",
+            departure_at=datetime(2026, 9, 2, 18, 0, tzinfo=UTC),
+            departure_gate="A4",
+            source="synthetic-flight",
+        )
+    )
+    registry = ProviderRegistry()
+    registry.register("flight", "paused", provider)
+    worker = MonitorWorker(factory, registry)
+    pending = asyncio.create_task(worker.poll_once(tenant.id, at=now))
+    await provider.started.wait()
+
+    async with factory() as session, session.begin():
+        current = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant.id,
+                MonitoringSubscription.id == subscription.id,
+            )
+        )
+        current.monitor_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    provider.release.set()
+
+    assert await pending == []
+    recovered = await worker.poll_once(tenant.id, at=now)
+    assert len(recovered) == 1 and recovered[0].changed is False
+    assert provider.calls == 2
+
+    async with factory() as session:
+        observations = list(
+            await session.scalars(
+                select(MonitoringObservation).where(
+                    MonitoringObservation.tenant_id == tenant.id,
+                )
+            )
+        )
+        current = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant.id,
+                MonitoringSubscription.id == subscription.id,
+            )
+        )
+    assert len(observations) == 1
+    assert current.last_state_payload["departure_gate"] == "A4"
+    assert current.monitor_claim_token is None
+    assert current.monitor_lease_expires_at is None
+
+
+@pytest.mark.asyncio
+async def test_monitor_callback_expiry_rolls_back_claimed_transition(engine: AsyncEngine) -> None:
+    from vayca_agent.providers.fake import FakeFlightProvider
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    factory = create_session_factory(engine)
+    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("monitor-callback-fence", "Monitor callback fence")
+        subscription = await repo.create_monitoring_subscription(
+            tenant.id,
+            provider="fake",
+            subject="UA218#2026-09-02",
+            interval_seconds=1,
+            next_check_at=now,
+        )
+        await session.commit()
+
+    def flight(gate: str, observed_at: datetime) -> FlightObservation:
+        return FlightObservation(
+            flight_number="UA218",
+            observed_at=observed_at,
+            status="scheduled",
+            departure_at=datetime(2026, 9, 2, 18, 0, tzinfo=UTC),
+            departure_gate=gate,
+            source="synthetic-flight",
+        )
+
+    provider = FakeFlightProvider({"UA218": flight("A4", now)})
+    registry = ProviderRegistry()
+    registry.register("flight", "fake", provider)
+    worker = MonitorWorker(factory, registry, monitor_lease_seconds=1)
+    assert (await worker.poll_once(tenant.id, at=now))[0].changed is False
+    provider.observations["UA218"] = flight("B12", now + timedelta(minutes=1))
+
+    async def slow_callback(change, repo):
+        del change, repo
+        await asyncio.sleep(1.25)
+
+    stale_worker = MonitorWorker(
+        factory,
+        registry,
+        on_change=slow_callback,
+        monitor_lease_seconds=1,
+    )
+    assert await stale_worker.poll_once(tenant.id, at=now + timedelta(seconds=1)) == []
+
+    async with factory() as session:
+        observations = list(
+            await session.scalars(
+                select(MonitoringObservation).where(
+                    MonitoringObservation.tenant_id == tenant.id,
+                )
+            )
+        )
+        current = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant.id,
+                MonitoringSubscription.id == subscription.id,
+            )
+        )
+    assert len(observations) == 1
+    assert current.last_state_payload["departure_gate"] == "A4"
+    assert current.monitor_claim_token is not None
+    assert current.monitor_lease_expires_at <= datetime.now(UTC)
+
+    recovered = await worker.poll_once(tenant.id, at=now + timedelta(seconds=1))
+    assert len(recovered) == 1 and recovered[0].changed is True
+    async with factory() as session:
+        observations = list(
+            await session.scalars(
+                select(MonitoringObservation).where(
+                    MonitoringObservation.tenant_id == tenant.id,
+                )
+            )
+        )
+        current = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant.id,
+                MonitoringSubscription.id == subscription.id,
+            )
+        )
+    assert len(observations) == 2
+    assert current.last_state_payload["departure_gate"] == "B12"
+    assert current.monitor_claim_token is None
+    assert current.monitor_lease_expires_at is None
+
+
+@pytest.mark.asyncio
+async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEngine) -> None:
+    from vayca_agent.providers.fake import FakeFlightProvider
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.services.outbox import drain_once
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    factory = create_session_factory(engine)
+    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+
+    async with factory() as session:
+        repo = Repository(session)
+        tenant_a = await repo.create_tenant("flight-matrix-a", "Flight matrix A")
+        user_a = await repo.create_user(tenant_a.id, display_name="Opted-in traveler")
+        identity_a = await repo.create_channel_identity(
+            tenant_a.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15555550124",
+            user_id=user_a.id,
+        )
+        await repo.create_conversation(
+            tenant_a.id,
+            owner_user_id=user_a.id,
+            channel_identity_id=identity_a.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_thread_id="flight-matrix-a",
+            metadata={"reminder_delivery_enabled": True},
+        )
+        subscription_a = await repo.create_monitoring_subscription(
+            tenant_a.id,
+            provider="fake",
+            subject="UA218#2026-09-02",
+            user_id=user_a.id,
+            interval_seconds=1,
+            next_check_at=now,
+        )
+
+        tenant_b = await repo.create_tenant("flight-matrix-b", "Flight matrix B")
+        user_b = await repo.create_user(tenant_b.id, display_name="Opted-out traveler")
+        identity_b = await repo.create_channel_identity(
+            tenant_b.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15555550125",
+            user_id=user_b.id,
+        )
+        await repo.create_conversation(
+            tenant_b.id,
+            owner_user_id=user_b.id,
+            channel_identity_id=identity_b.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_thread_id="flight-matrix-b",
+            metadata={"reminder_delivery_enabled": False},
+        )
+        subscription_b = await repo.create_monitoring_subscription(
+            tenant_b.id,
+            provider="fake",
+            subject="UA218#2026-09-02",
+            user_id=user_b.id,
+            interval_seconds=1,
+            next_check_at=now,
+        )
+        await session.commit()
+
+    def flight(
+        status: str,
+        observed_at: datetime,
+        *,
+        delay_minutes: int | None = None,
+        cancelled: bool = False,
+        diverted: bool = False,
+    ) -> FlightObservation:
+        return FlightObservation(
+            flight_number="UA218",
+            observed_at=observed_at,
+            status=status,
+            departure_at=datetime(2026, 9, 2, 18, 0, tzinfo=UTC),
+            delay_minutes=delay_minutes,
+            cancelled=cancelled,
+            diverted=diverted,
+            source="synthetic-flight",
+        )
+
+    provider = FakeFlightProvider({"UA218": flight("scheduled", now)})
+    registry = ProviderRegistry()
+    registry.register("flight", "fake", provider)
+    notifier = FlightAlertNotifier(factory)
+    worker = MonitorWorker(factory, registry, on_change=notifier.notify)
+
+    changes_a = await worker.poll_once(tenant_a.id, at=now)
+    changes_b = await worker.poll_once(tenant_b.id, at=now)
+
+    provider.observations["UA218"] = flight("delayed", now + timedelta(minutes=1), delay_minutes=30)
+    changes_a += await worker.poll_once(tenant_a.id, at=now + timedelta(seconds=1))
+    changes_b += await worker.poll_once(tenant_b.id, at=now + timedelta(seconds=1))
+
+    provider.observations["UA218"] = flight("delayed", now + timedelta(minutes=2), delay_minutes=30)
+    changes_a += await worker.poll_once(tenant_a.id, at=now + timedelta(seconds=2))
+    changes_b += await worker.poll_once(tenant_b.id, at=now + timedelta(seconds=2))
+
+    provider.observations["UA218"] = flight("cancelled", now + timedelta(minutes=3), cancelled=True)
+    changes_a += await worker.poll_once(tenant_a.id, at=now + timedelta(seconds=3))
+    changes_b += await worker.poll_once(tenant_b.id, at=now + timedelta(seconds=3))
+
+    provider.observations["UA218"] = flight("cancelled", now + timedelta(minutes=4), cancelled=True)
+    changes_a += await worker.poll_once(tenant_a.id, at=now + timedelta(seconds=4))
+    changes_b += await worker.poll_once(tenant_b.id, at=now + timedelta(seconds=4))
+
+    provider.observations["UA218"] = flight("diverted", now + timedelta(minutes=5), diverted=True)
+    changes_a += await worker.poll_once(tenant_a.id, at=now + timedelta(seconds=5))
+    changes_b += await worker.poll_once(tenant_b.id, at=now + timedelta(seconds=5))
+
+    console_a = ConsoleChannelAdapter()
+    console_b = ConsoleChannelAdapter()
+    assert await drain_once(factory, ChannelRegistry({"whatsapp": console_a}), tenant_a.id) == {
+        "accepted": 3
+    }
+    assert await drain_once(factory, ChannelRegistry({"whatsapp": console_b}), tenant_b.id) == {}
+
+    async with factory() as session:
+        observations_a = list(
+            await session.scalars(
+                select(MonitoringObservation)
+                .where(MonitoringObservation.tenant_id == tenant_a.id)
+                .order_by(MonitoringObservation.observed_at)
+            )
+        )
+        observations_b = list(
+            await session.scalars(
+                select(MonitoringObservation)
+                .where(MonitoringObservation.tenant_id == tenant_b.id)
+                .order_by(MonitoringObservation.observed_at)
+            )
+        )
+        deliveries = list(await session.scalars(select(OutboundDelivery)))
+        current_a = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant_a.id,
+                MonitoringSubscription.id == subscription_a.id,
+            )
+        )
+        current_b = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant_b.id,
+                MonitoringSubscription.id == subscription_b.id,
+            )
+        )
+
+    assert [change.changed for change in changes_a] == [False, True, False, True, False, True]
+    assert [change.changed for change in changes_b] == [False, True, False, True, False, True]
+    assert len(observations_a) == 4 and len(observations_b) == 4
+    assert len(deliveries) == 3
+    assert {delivery.tenant_id for delivery in deliveries} == {tenant_a.id}
+    assert len(console_a.messages) == 3 and console_b.messages == []
+    assert "delayed" in console_a.messages[0].text
+    assert "cancelled" in console_a.messages[1].text
+    assert "diverted" in console_a.messages[2].text
+    assert current_a.last_state_payload["status"] == "diverted"
+    assert current_b.last_state_payload["status"] == "diverted"
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,7 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import or_, select
 
@@ -73,6 +73,10 @@ class MonitorChange:
         return self.changed
 
 
+class MonitorLeaseLost(RuntimeError):
+    """A stale monitor worker cannot commit a provider result."""
+
+
 class MonitorWorker:
     """Poll due subscriptions in bounded intervals outside the API process."""
 
@@ -85,6 +89,7 @@ class MonitorWorker:
         min_interval_seconds: int = 1,
         max_interval_seconds: int = 86_400,
         poll_interval_seconds: int = 30,
+        monitor_lease_seconds: int = 120,
     ) -> None:
         if min_interval_seconds <= 0:
             raise ValueError("min_interval_seconds must be positive")
@@ -92,11 +97,14 @@ class MonitorWorker:
             raise ValueError("max_interval_seconds must be at least the minimum")
         if poll_interval_seconds <= 0:
             raise ValueError("poll_interval_seconds must be positive")
+        if monitor_lease_seconds <= 0:
+            raise ValueError("monitor_lease_seconds must be positive")
         self.session_factory = session_factory
         self.provider_registry = provider_registry
         self.on_change = on_change
         self.min_interval_seconds = min_interval_seconds
         self.max_interval_seconds = max_interval_seconds
+        self.monitor_lease_seconds = monitor_lease_seconds
         self.poll_interval_seconds = min(
             max(poll_interval_seconds, min_interval_seconds), max_interval_seconds
         )
@@ -113,7 +121,41 @@ class MonitorWorker:
         now = _aware(at) or datetime.now(UTC)
         if limit <= 0:
             return []
-        subscriptions: list[tuple[UUID, str, str, int, UUID | None]] = []
+        subscriptions = await self._claim_due(tenant_id, now, limit)
+
+        changes: list[MonitorChange] = []
+        for subscription_id, provider, subject, interval, trip_id, claim_token in subscriptions:
+            del trip_id
+            try:
+                change = await self.poll_subscription(
+                    tenant_id,
+                    subscription_id,
+                    provider=provider,
+                    subject=subject,
+                    interval_seconds=interval,
+                    claim_token=claim_token,
+                    at=now,
+                )
+            except MonitorLeaseLost:
+                continue
+            changes.append(change)
+        await record_poll(self.session_factory, tenant_id, "monitor")
+        log_request(
+            get_logger(),
+            "worker_poll",
+            tenant_id=tenant_id,
+            role="monitor",
+            count=len(changes),
+            claimed=len(subscriptions),
+            claim_lost=len(subscriptions) - len(changes),
+        )
+        return changes
+
+    async def _claim_due(
+        self, tenant_id: UUID, now: datetime, limit: int
+    ) -> list[tuple[UUID, str, str, int, UUID | None, UUID]]:
+        claims: list[tuple[UUID, str, str, int, UUID | None, UUID]] = []
+        lease_now = datetime.now(UTC)
         async with UnitOfWork(self.session_factory) as uow:
             session = _session(uow)
             result = await session.execute(
@@ -125,38 +167,33 @@ class MonitorWorker:
                         MonitoringSubscription.next_check_at.is_(None),
                         MonitoringSubscription.next_check_at <= now,
                     ),
+                    or_(
+                        MonitoringSubscription.monitor_claim_token.is_(None),
+                        MonitoringSubscription.monitor_lease_expires_at.is_(None),
+                        MonitoringSubscription.monitor_lease_expires_at <= lease_now,
+                    ),
                 )
                 .order_by(MonitoringSubscription.next_check_at, MonitoringSubscription.created_at)
                 .limit(limit)
+                .with_for_update(skip_locked=True)
             )
             for subscription in result.scalars():
-                subscriptions.append(
+                claim_token = uuid4()
+                subscription.monitor_claim_token = claim_token
+                subscription.monitor_lease_expires_at = lease_now + timedelta(
+                    seconds=self.monitor_lease_seconds
+                )
+                claims.append(
                     (
                         subscription.id,
                         subscription.provider,
                         subscription.subject,
                         subscription.interval_seconds,
                         subscription.trip_id,
+                        claim_token,
                     )
                 )
-
-        changes: list[MonitorChange] = []
-        for subscription_id, provider, subject, interval, trip_id in subscriptions:
-            del trip_id
-            change = await self.poll_subscription(
-                tenant_id,
-                subscription_id,
-                provider=provider,
-                subject=subject,
-                interval_seconds=interval,
-                at=now,
-            )
-            changes.append(change)
-        await record_poll(self.session_factory, tenant_id, "monitor")
-        log_request(
-            get_logger(), "worker_poll", tenant_id=tenant_id, role="monitor", count=len(changes)
-        )
-        return changes
+        return claims
 
     async def poll_subscription(
         self,
@@ -166,6 +203,7 @@ class MonitorWorker:
         provider: str | None = None,
         subject: str | None = None,
         interval_seconds: int | None = None,
+        claim_token: UUID | None = None,
         at: datetime | None = None,
     ) -> MonitorChange:
         """Poll one subscription through the configured flight provider."""
@@ -224,15 +262,21 @@ class MonitorWorker:
         async with UnitOfWork(self.session_factory) as uow:
             repo = _repo(uow)
             session = _session(uow)
-            subscription = await session.scalar(
-                select(MonitoringSubscription)
-                .where(
-                    MonitoringSubscription.tenant_id == tenant_id,
-                    MonitoringSubscription.id == subscription_id,
-                )
-                .with_for_update()
+            query = select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == tenant_id,
+                MonitoringSubscription.id == subscription_id,
             )
+            if claim_token is not None:
+                lease_now = datetime.now(UTC)
+                query = query.where(
+                    MonitoringSubscription.status == "active",
+                    MonitoringSubscription.monitor_claim_token == claim_token,
+                    MonitoringSubscription.monitor_lease_expires_at > lease_now,
+                )
+            subscription = await session.scalar(query.with_for_update())
             if subscription is None:
+                if claim_token is not None:
+                    raise MonitorLeaseLost("monitor lease is no longer owned")
                 raise ValueError(f"monitoring subscription {subscription_id} is not in scope")
             provider = subscription.provider
             subject = subscription.subject
@@ -292,6 +336,11 @@ class MonitorWorker:
                 callback_result = self.on_change(change, repo)
                 if inspect.isawaitable(callback_result):
                     await callback_result
+            if claim_token is not None:
+                if subscription.monitor_lease_expires_at <= datetime.now(UTC):
+                    raise MonitorLeaseLost("monitor lease expired during callback")
+                subscription.monitor_claim_token = None
+                subscription.monitor_lease_expires_at = None
         return change
 
     async def handle_provider_event(
@@ -481,6 +530,7 @@ def _session(uow: UnitOfWork) -> Any:
 
 __all__ = [
     "MonitorChange",
+    "MonitorLeaseLost",
     "MonitorWorker",
     "fingerprint_for_observation",
     "observation_changed",

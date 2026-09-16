@@ -113,14 +113,16 @@ outbox entry so a retry cannot lose the alert.
 ### 3. Worker ownership and replay safety
 
 Make due-subscription work safe when a worker is restarted or two workers run at
-once. The current slice re-checks the row under lock and makes the commit the
-authority; an explicit short-lived due-job lease is the next hardening step
-before live polling at scale. Provider I/O must remain outside the database
-transaction.
+once. The current slice claims each due subscription with a short-lived
+Postgres lease, commits that claim before provider I/O, re-checks ownership
+under lock before applying a result, and releases the claim only after the
+callback completes inside the transaction. Provider I/O must remain outside
+the database transaction. An expired lease fences the stale result and leaves
+the subscription recoverable by the next worker.
 
 Gate: concurrent polling produces at most one committed transition and one
-alert for a state change; the future lease test proves an expired claim is
-recoverable; a failed provider poll advances no successful flight state.
+alert for a state change; an expired claim is recoverable; a failed provider
+poll advances no successful flight state.
 
 ### 4. Alert policy and outbox handoff
 
@@ -225,13 +227,11 @@ focused regression tests
   + no unrelated diff or credential/raw-media changes
 ```
 
-Current slice status: stages 0–2 and 4 are `PASSED` on an isolated local
-PostgreSQL 17 cluster, including the runnable demo and the full agent gate (846
-Python tests and 23 editor tests). Stage 3's locked commit/replay behavior is
-passed; its explicit due-job lease is still a next build step. Stage 5's first
-synthetic replay path is passed, while its complete delay/cancel/divert and
-second-tenant matrix remains `IMPLEMENTED BUT UNVERIFIED`. The workspace gate
-also passed under Node 24 and pnpm 12.0.0. Live provider reads, WhatsApp
-delivery/status callbacks, native device inspection, and the bounded replan
-connection remain `IMPLEMENTED BUT UNVERIFIED` or future gates; they have not
-been substituted with mocks and are not claimed as complete here.
+Current slice status: stages 0–5 are `PASSED` on an isolated local PostgreSQL
+17 cluster, including the runnable demo, expiring-lease callback fencing, the
+complete delay/cancel/divert matrix, second-tenant isolation and consent
+checks, and the full agent gate. The workspace gate also passed under Node 24
+and pnpm 12.0.0. Live provider reads, WhatsApp delivery/status callbacks,
+native device inspection, and the bounded replan connection remain
+`IMPLEMENTED BUT UNVERIFIED` or future gates; they have not been substituted
+with mocks and are not claimed as complete here.

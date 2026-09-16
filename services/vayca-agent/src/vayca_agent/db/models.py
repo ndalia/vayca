@@ -1626,6 +1626,10 @@ class MonitoringSubscription(UUIDMixin, TenantMixin, Base):
     last_state_sequence: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default=text("0")
     )
+    monitor_claim_token: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    monitor_lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSON_TYPE, default=dict, nullable=False
     )
