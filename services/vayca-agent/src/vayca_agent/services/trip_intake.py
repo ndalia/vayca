@@ -44,6 +44,14 @@ def destination_timezone(destination: str) -> str:
     return "UTC"
 
 
+def airport_city(airport_code: str | None) -> str | None:
+    if not airport_code:
+        return None
+    airport = _airports().get(airport_code.upper())
+    city = airport.get("city") if airport else None
+    return city.strip() or None if city else None
+
+
 def trip_query_clues(text):
     """Resolve place names locally; query matching trip IDs in SQL, not all flight rows."""
     query = _normalize(text)

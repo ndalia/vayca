@@ -1603,9 +1603,13 @@ def _trip_route(
     trip_destination = (
         _text(trip_data.get("destination")) if isinstance(trip_data, Mapping) else None
     )
+    origin = journey_origin or (departures[0] if departures else None)
+    destination = journey_destination
+    if destination == origin:
+        destination = next((arrival for arrival in arrivals if arrival != origin), None)
     return (
-        journey_origin or (departures[0] if departures else None),
-        journey_destination or trip_destination or (arrivals[-1] if arrivals else None),
+        origin,
+        destination or trip_destination or (arrivals[-1] if arrivals else None),
     )
 
 

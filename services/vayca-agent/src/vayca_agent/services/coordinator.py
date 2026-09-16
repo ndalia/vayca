@@ -74,7 +74,14 @@ from .reservation_extractor import (
     local_airport_date,
     local_airport_datetime_for_clock,
 )
-from .trip_intake import connected, home_airport, trip_list, trip_number, trip_query_clues
+from .trip_intake import (
+    airport_city,
+    connected,
+    home_airport,
+    trip_list,
+    trip_number,
+    trip_query_clues,
+)
 from .user_memory import memory_reply, save_memory
 
 SessionFactory = Callable[[], Any]
@@ -986,13 +993,41 @@ class ApplicationCoordinator:
                     else None
                 )
             )
-            destination = journey_destination_airport or extraction.arrival_airport
+            journey_origin = journey_origin_airport or extraction.departure_airport
+            journey_destination = journey_destination_airport or extraction.arrival_airport
+            if (
+                journey_destination == journey_origin
+                and extraction.arrival_airport != journey_origin
+            ):
+                journey_destination = extraction.arrival_airport
+            destination = airport_city(journey_destination) or journey_destination
             trips = await repo.list_trips(tenant_id, owner_user_id=user_id)
             trip = next(
                 (candidate for candidate in trips if candidate.id == selected_trip_id), None
             )
             if selected_trip_id is not None and trip is None:
                 raise TenantScopeError("selected trip is not owned by this sender")
+            if trip is None and not separate_trip:
+                same_attachment_trip_id = next(
+                    (
+                        receipt.get("result", {}).get("trip_id")
+                        for key, receipt in (metadata.get("extraction_receipts") or {}).items()
+                        if key.startswith(f"{attachment_index}:")
+                        and key != receipt_key
+                        and isinstance(receipt, Mapping)
+                        and isinstance(receipt.get("result"), Mapping)
+                        and receipt.get("result", {}).get("trip_id")
+                    ),
+                    None,
+                )
+                trip = next(
+                    (
+                        candidate
+                        for candidate in trips
+                        if str(candidate.id) == same_attachment_trip_id
+                    ),
+                    None,
+                )
             if trip is None and not separate_trip:
                 matches = []
                 for candidate in trips:
@@ -1055,8 +1090,8 @@ class ApplicationCoordinator:
                 route = " → ".join(
                     value
                     for value in (
-                        journey_origin_airport or extraction.departure_airport,
-                        destination,
+                        journey_origin,
+                        journey_destination,
                     )
                     if value
                 )
@@ -1089,6 +1124,17 @@ class ApplicationCoordinator:
                         trip.ends_on,
                         local_airport_date(extraction.ends_at, extraction.arrival_airport),
                     )
+                if (
+                    selected_trip_id is None
+                    and journey_destination_airport
+                    and trip.destination == journey_destination_airport
+                    and destination != journey_destination_airport
+                ):
+                    trip.destination = destination
+                    if trip.name == (
+                        f"{journey_origin_airport} → {journey_destination_airport} trip"
+                    ):
+                        trip.name = f"{journey_origin} → {journey_destination} trip"
                 trip.updated_at = datetime.now(UTC)
 
             item_id = uuid5(
