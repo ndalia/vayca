@@ -13,16 +13,47 @@
     <div class="lab-shell">
       <aside class="lab-sidebar" aria-label="Lab navigation">
         <div class="lab-brand">
-          <a href="/admin/lab" aria-label="VAYCA Lab"
+          <a href="/admin/lab/launch" aria-label="VAYCA Lab"
             ><span class="lab-brand-logo" aria-hidden="true"></span
           ></a>
           <p>Lab / private workspace</p>
         </div>
         <nav class="lab-nav" aria-label="Primary">
-          <a class="lab-nav-item" href="/admin/lab" aria-current="page">Run Center</a>
-          <a class="lab-nav-item" href="#runs">Runs</a>
-          <a class="lab-nav-item" id="owner-link" href="#team-settings" hidden
-            >Team &amp; settings</a
+          <a class="lab-nav-item" href="/admin/lab/launch" aria-current="page">Run Center</a>
+          <div class="center-owner-nav" id="owner-workspace-nav" data-owner-only hidden>
+            <p class="center-nav-label">Operator workspace</p>
+            <a class="lab-nav-item" href="/admin/lab#panel-overview" data-owner-only hidden
+              >Overview</a
+            >
+            <a class="lab-nav-item" href="/admin/lab#panel-playground" data-owner-only hidden
+              >Playground</a
+            >
+            <a class="lab-nav-item" href="/admin/lab#panel-scenarios" data-owner-only hidden
+              >Scenarios</a
+            >
+            <a class="lab-nav-item" href="/admin/lab#panel-evaluations" data-owner-only hidden
+              >Runs</a
+            >
+            <a
+              class="lab-nav-subitem"
+              href="/admin/lab#panel-evaluations?view=compare"
+              data-owner-only
+              hidden
+              >Version comparison</a
+            >
+            <a class="lab-nav-item" href="/admin/lab#panel-tools" data-owner-only hidden
+              >Tool bench</a
+            >
+            <a class="lab-nav-item" href="/admin/lab#panel-settings" data-owner-only hidden
+              >Settings</a
+            >
+          </div>
+          <div class="center-nav-group" aria-label="Durable runs">
+            <a class="lab-nav-item" href="#runs">Personal runs</a>
+            <a class="lab-nav-subitem" href="#runs" data-run-scope="team">Team runs</a>
+          </div>
+          <a class="lab-nav-item" id="owner-link" href="#team-settings" data-owner-only hidden
+            >Account settings</a
           >
         </nav>
         <div class="lab-sidebar-footer">
@@ -132,6 +163,18 @@
                   >Seed<input id="case-seed" type="number" step="1" value="7" required
                 /></label>
               </div>
+              <div class="center-controls" id="preset-controls" hidden>
+                <label
+                  >Simulation preset<select id="simulation-preset" disabled>
+                    <option value="">Loading presets…</option>
+                  </select></label
+                ><button class="lab-button" id="preview-cases" type="button" disabled>
+                  Preview cases
+                </button>
+              </div>
+              <p class="center-note" id="preset-note">Preset coverage is loading…</p>
+              <div id="simulation-reference" class="center-reference" hidden></div>
+              <div id="simulation-preview" class="center-preview" hidden></div>
               <p class="center-note" id="repair-note">Runs the fixed repair case once.</p>
               <div class="center-actions">
                 <button class="lab-button lab-button-primary" id="run-repair" disabled>
@@ -207,9 +250,18 @@
             <div class="center-tabs" role="tablist" aria-label="Run debugger">
               <button
                 role="tab"
-                id="tab-messages"
+                id="tab-outcome"
                 aria-controls="artifact-panel"
                 aria-selected="true"
+                data-tab="outcome"
+              >
+                Outcome</button
+              ><button
+                role="tab"
+                id="tab-messages"
+                aria-controls="artifact-panel"
+                aria-selected="false"
+                tabindex="-1"
                 data-tab="messages"
               >
                 Messages</button
@@ -263,7 +315,7 @@
             <div
               id="artifact-panel"
               role="tabpanel"
-              aria-labelledby="tab-messages"
+              aria-labelledby="tab-outcome"
               tabindex="0"
             ></div>
           </section>
@@ -271,6 +323,7 @@
             class="lab-card center-section"
             id="team-settings"
             aria-labelledby="team-title"
+            data-owner-only
             hidden
           >
             <div class="center-heading">

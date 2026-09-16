@@ -53,11 +53,38 @@ deployment configuration.
 
 On account-enabled hosting, `/admin/lab` serves the evidence workspace with
 separate Overview, Playground, Scenarios, Runs, Tool bench, and Settings pages.
-Runs open a chronology-first debugger for observable behavior, checks, and source
-evidence; Replanning remains a dedicated page. The account session and CSRF
-boundary protect the existing session/evaluation APIs, and the worker does not
-drain legacy inbox work. The legacy CLI remains available locally with account
-mode disabled.
+These owner tools remain linked from the Run Center at `/admin/lab/launch`.
+Members land on the Run Center and can see only permitted durable runs; legacy
+workspace history remains owner-only. `/admin/lab/replanning` opens the durable
+repair launch view with the same navigation. Team/account settings are separate
+from the workspace's evaluator settings.
+
+Playground drafts transfer to the Run Center for review before submission.
+No model call occurs during that navigation. Hosted planning and repair use the
+durable queue; old inbox-message and container-local repair POST endpoints are
+blocked. Local account-disabled CLI/workbench behavior is unchanged.
+
+Results lead with the observed itinerary, assistant response, or proposed
+schedule changes; raw artifacts remain available for debugging. No itinerary is
+shown when the runtime only asked a clarifying question. A completed worker is
+not an agent pass, and a proposed activity is not a booking.
+
+## Understand a simulation before running it
+
+Scenarios in the evidence workspace expose the repository-backed traveler turns,
+initial state, expected checks, and family. These are operator inspection data,
+not extra instructions supplied to the agent. Existing conversation suites cover
+topics beyond arrival delays; the repair generator remains deliberately narrower.
+
+The Run Center offers named, deterministic repair presets and a preview of each
+case's arrival, routes, buffers, availability, and checks. The baseline retains
+the original three categories; other presets vary tight connections, missing
+alternatives, and transfer durations. Previewing never creates a run or calls
+a model. The server resolves the selected preset, independently validates every
+fixture before admission, and stores the complete generation configuration.
+Use the same preset, seed, and count to reproduce fixtures, not model responses.
+The hand-authored reference remains unchanged. These variations share one family
+and do not establish broad travel-replanning quality or independent holdout evidence.
 
 ## Durable execution and evidence
 

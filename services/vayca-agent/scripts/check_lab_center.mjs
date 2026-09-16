@@ -8,6 +8,10 @@ import { join } from 'node:path';
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.LAB_PLAYWRIGHT_MODULE || 'playwright');
 const assets = new URL('../src/vayca_agent/static/lab/', import.meta.url);
+const fixtures = new URL('../src/vayca_agent/lab/fixtures/', import.meta.url);
+const referenceScenario = JSON.parse(
+  await readFile(new URL('delayed_arrival_001.json', fixtures), 'utf8'),
+);
 const screenshots = process.env.LAB_SCREENSHOTS_DIR || tmpdir();
 await mkdir(screenshots, { recursive: true });
 const browser = await chromium.launch({ headless: true });
@@ -53,6 +57,26 @@ const run = {
       transcript: [{ role: 'user', text: '<img src=x onerror=alert(1)> Plan Kyoto' }],
       tool_calls: [{ name: 'places', status: 'unverified', evidence: 'fixture' }],
       evaluation: { checks: [{ name: 'Protection', status: 'skipped' }], cost: null },
+      final_state: {
+        pending_question: null,
+        itinerary: {
+          timezone: 'America/Los_Angeles',
+          options: [{ title: 'Kyoto Station', location: 'Kyoto Station' }],
+          days: [
+            {
+              date: '2026-10-01',
+              timezone: 'America/Los_Angeles',
+              schedule: [
+                {
+                  option_index: 0,
+                  starts_local: '2026-10-01T09:00',
+                  ends_local: '2026-10-01T10:00',
+                },
+              ],
+            },
+          ],
+        },
+      },
     },
     files: {
       'case/proposal.json': { changes: [{ title: 'Later arrival' }] },
@@ -83,6 +107,46 @@ await context.route('**/*', async (route) => {
     if (url.pathname.endsWith('/auth/me'))
       return reply(unauthorized ? { detail: 'Sign in' } : auth, unauthorized ? 401 : 200);
     if (url.pathname.endsWith('/status')) return reply(status);
+    if (url.pathname.endsWith('/simulations'))
+      return reply({
+        presets: [
+          {
+            id: 'baseline',
+            title: 'Baseline',
+            description: 'The existing delayed-arrival mix across all three outcome categories.',
+            coverage: ['original_feasible', 'repair_available', 'no_replacement'],
+            limits: { max_count: 10 },
+          },
+          {
+            id: 'no_replacement',
+            title: 'No replacement',
+            description: 'No available alternative, covering feasible and no-replacement outcomes.',
+            coverage: ['original_feasible', 'no_replacement'],
+            limits: { max_count: 10 },
+          },
+        ],
+        reference: { scenario: referenceScenario },
+      });
+    if (url.pathname.endsWith('/simulations/preview')) {
+      assert.equal(url.searchParams.get('preset_id'), 'no_replacement');
+      assert.equal(url.searchParams.get('seed'), '91');
+      assert.equal(url.searchParams.get('count'), '3');
+      return reply({
+        configuration: {
+          seed: 91,
+          count: 3,
+          arrival_delay_minutes: [1, 5, 10],
+          transfer_minutes: [40],
+          required_buffer_minutes: [10],
+          alternative_available: false,
+        },
+        cases: [0, 1, 2].map((index) => ({
+          scenario: { ...referenceScenario, case_id: `preview-case-${index + 1}` },
+          condition: 'no_replacement',
+          checks: ['Timing and transfer buffers', 'Protected dinner unchanged'],
+        })),
+      });
+    }
     if (url.pathname.endsWith('/members'))
       return reply({
         members: [
@@ -120,7 +184,8 @@ await context.route('**/*', async (route) => {
       contentType: 'image/png',
     });
   let file = url.pathname.split('/').at(-1);
-  if (['/admin/lab', '/admin/lab/replanning'].includes(url.pathname)) file = 'center.html';
+  if (['/admin/lab', '/admin/lab/launch', '/admin/lab/replanning'].includes(url.pathname))
+    file = 'center.html';
   if (url.pathname === '/admin/lab/login') file = 'login.html';
   if (
     ['center.html', 'center.js', 'center.css', 'login.html', 'login.js', 'style.css'].includes(file)
@@ -136,7 +201,7 @@ await context.route('**/*', async (route) => {
   }
   return route.fulfill({ status: 404, body: '' });
 });
-async function ready(path = '/admin/lab') {
+async function ready(path = '/admin/lab/launch') {
   await page.goto(`https://lab.test${path}`);
   await page.waitForFunction(() =>
     document.querySelector('#page-status')?.textContent.startsWith('Ready.'),
@@ -154,6 +219,32 @@ async function postClick(selector) {
 }
 try {
   await ready();
+  await page.evaluate(() =>
+    sessionStorage.setItem('vayca.lab.planningDraft', 'Draft from Playground'),
+  );
+  await ready();
+  assert.equal(await page.locator('#plan-message').inputValue(), 'Draft from Playground');
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('vayca.lab.planningDraft')), null);
+  assert.equal(await page.locator('.lab-brand a').getAttribute('href'), '/admin/lab/launch');
+  assert.equal(
+    await page
+      .locator('#owner-workspace-nav a')
+      .filter({ hasText: 'Overview' })
+      .getAttribute('href'),
+    '/admin/lab#panel-overview',
+  );
+  assert.equal(
+    await page.locator('#owner-workspace-nav a').filter({ hasText: 'Runs' }).getAttribute('href'),
+    '/admin/lab#panel-evaluations',
+  );
+  assert.equal(
+    await page
+      .locator('#owner-workspace-nav a')
+      .filter({ hasText: 'Version comparison' })
+      .getAttribute('href'),
+    '/admin/lab#panel-evaluations?view=compare',
+  );
+  assert.equal(await page.locator('#tab-outcome').getAttribute('aria-selected'), 'true');
   assert.equal(await page.locator('#run-scope').inputValue(), 'mine');
   assert.equal(await page.locator('#execution-mode').inputValue(), 'live');
   assert.equal(await page.locator('#run-plan').isDisabled(), true);
@@ -168,12 +259,21 @@ try {
     /Run admission reserved \/ limit/,
   );
   await page.fill('#plan-message', 'Plan Kyoto');
-  await page.check('#confirm-live');
+  await page.selectOption('#execution-mode', 'offline');
+  assert.equal(await page.locator('#run-plan').isDisabled(), false);
   await postClick('#run-plan');
-  assert.equal(posts.at(-1).body.confirm_live, true);
-  assert.equal(posts.at(-1).body.model, 'test:model');
+  assert.equal(posts.at(-1).body.mode, 'offline');
+  assert.equal(posts.at(-1).body.confirm_live, false);
+  assert.equal(posts.at(-1).body.model, undefined);
   assert.equal(await page.locator('#confirm-live').isChecked(), false);
   await page.waitForFunction(() => !document.querySelector('#execution-mode').disabled);
+  assert.match(await page.locator('#artifact-panel').innerText(), /Generated itinerary/);
+  assert.match(await page.locator('#artifact-panel').innerText(), /Kyoto Station/);
+  assert.match(
+    await page.locator('#artifact-panel').innerText(),
+    /America\/Los_Angeles local time/,
+  );
+  await page.click('#tab-messages');
   assert.match(await page.locator('#artifact-panel').innerText(), /<img src=x/);
   assert.equal(await page.locator('#artifact-panel img').count(), 0);
   await page.click('#tab-tools');
@@ -192,7 +292,7 @@ try {
   const download = await downloadEvent;
   assert.equal(await readFile(await download.path(), 'utf8'), 'null');
   await page.locator('#tab-raw').press('Home');
-  assert.equal(await page.locator('#tab-messages').getAttribute('aria-selected'), 'true');
+  assert.equal(await page.locator('#tab-outcome').getAttribute('aria-selected'), 'true');
   await page
     .locator('#debugger')
     .screenshot({ path: join(screenshots, 'lab-center-debugger.png') });
@@ -200,6 +300,7 @@ try {
   // Same files/record/event shape as the durable delayed_arrival_001 fixed run.
   run.kind = 'replanning';
   run.artifacts = {
+    scenario: referenceScenario,
     files: {
       'run.json': {
         schema: 'vayca-lab-run.v1',
@@ -278,8 +379,27 @@ try {
       'proposal.json': {
         status: 'valid',
         proposal: {
+          schema: 'vayca-lab-proposal.v1',
           case_id: 'delayed_arrival_001',
-          resolution: 'leave_open',
+          conflict_status: 'conflict',
+          resolution: 'needs_information',
+          infeasible_item_ids: ['activity-timed-001'],
+          unavailable_item_ids: [],
+          proposed_items: [],
+          removed_from_schedule_ids: ['activity-timed-001'],
+          protected_commitments: [
+            {
+              item_id: 'dinner-001',
+              venue: 'Harbor Lantern',
+              start_at: '2030-06-18T19:30:00-07:00',
+              booking_status: 'confirmed',
+              action_status: 'unchanged',
+              evidence_refs: ['trip:lab-trip-001:visible-v1'],
+            },
+          ],
+          unverified_information: [
+            'A replacement itinerary was not produced by the existing replanner.',
+          ],
           assistant_message: 'Dinner remains unchanged.',
         },
       },
@@ -289,7 +409,28 @@ try {
   await page.waitForFunction(() =>
     document.querySelector('#run-metrics').textContent.includes('260 ms'),
   );
+  assert.match(await page.locator('#run-summary').innerText(), /Agent checks: failed/);
   assert.match(await page.locator('#run-metrics').innerText(), /Model calls: 0.*Tool calls: 7/);
+  await page.click('#tab-outcome');
+  assert.match(await page.locator('#artifact-panel').innerText(), /Before \/ starting fixture/);
+  assert.match(await page.locator('#artifact-panel').innerText(), /not an agent observation/);
+  assert.match(await page.locator('#artifact-panel').innerText(), /Booking status: confirmed/);
+  assert.match(await page.locator('#artifact-panel').innerText(), /Action status: unchanged/);
+  assert.doesNotMatch(
+    await page.locator('#artifact-panel').innerText(),
+    /Action status: confirmed/,
+  );
+  assert.match(await page.locator('#artifact-panel').innerText(), /conflict status.*conflict/s);
+  assert.match(await page.locator('#artifact-panel').innerText(), /resolution.*needs_information/s);
+  assert.match(
+    await page.locator('#artifact-panel').innerText(),
+    /removed from schedule ids.*activity-timed-001/s,
+  );
+  assert.match(
+    await page.locator('#artifact-panel').innerText(),
+    /No proposed itinerary items were recorded/,
+  );
+  assert.doesNotMatch(await page.locator('#artifact-panel').innerText(), /left this time open/);
   await page.click('#tab-messages');
   assert.match(await page.locator('#artifact-panel').innerText(), /Our train now gets in/);
   assert.match(await page.locator('#artifact-panel').innerText(), /Dinner remains unchanged/);
@@ -329,7 +470,15 @@ try {
           { case_id: 'case-c' },
         ],
       },
-      'generator.json': { config: { seed: 19, count: 3 } },
+      'generator.json': { config: { preset_id: 'no_replacement', seed: 91, count: 3 } },
+      'summary.json': {
+        schema: 'vayca-lab-batch-summary.v1',
+        seed: 91,
+        mode: 'offline',
+        counts: { cases: 3, harness_completed: 3, passed: 1, failed: 2, skipped: 0 },
+        status_counts: { completed: 3 },
+        family_ids: ['delayed_arrival_family_v1'],
+      },
       'runs/case-a/run.json': { status: 'completed', evaluation_passed: false },
       'runs/case-a/evaluation.json': {
         status: 'completed',
@@ -370,11 +519,28 @@ try {
           },
         ],
       },
-      'runs/case-b/proposal.json': { assistant_message: 'Case B proposal' },
+      'runs/case-b/proposal.json': {
+        status: 'valid',
+        proposal: {
+          schema: 'vayca-lab-proposal.v1',
+          case_id: 'case-b',
+          conflict_status: 'no_conflict',
+          resolution: 'preserve_original',
+          proposed_items: [],
+          removed_from_schedule_ids: [],
+          assistant_message: 'Case B proposal',
+        },
+      },
+      'fixtures/case-b.json': { ...referenceScenario, case_id: 'case-b' },
+      'fixtures/case-c.json': { ...referenceScenario, case_id: 'case-c' },
     },
   };
   await page.click('#refresh-runs');
   await page.waitForFunction(() => document.querySelector('#batch-case').options.length === 4);
+  await page.click('#tab-outcome');
+  assert.match(await page.locator('#artifact-panel').innerText(), /Recorded batch summary/);
+  assert.match(await page.locator('#artifact-panel').innerText(), /harness completed/);
+  assert.match(await page.locator('#artifact-panel').innerText(), /Recorded case results/);
   await page.selectOption('#batch-case', 'case-a');
   await page.click('#tab-checks');
   assert.match(await page.locator('#artifact-panel').innerText(), /Recorded failure.*timing/s);
@@ -383,6 +549,9 @@ try {
   await page.selectOption('#batch-case', 'case-b');
   assert.match(await page.locator('#artifact-panel').innerText(), /Recorded pass.*protection/s);
   assert.doesNotMatch(await page.locator('#artifact-panel').innerText(), /Arrival exceeds/);
+  await page.click('#tab-outcome');
+  assert.match(await page.locator('#artifact-panel').innerText(), /Before \/ starting fixture/);
+  assert.match(await page.locator('#artifact-panel').innerText(), /Case B proposal/);
   await page.click('#tab-proposal');
   assert.match(await page.locator('#artifact-panel').innerText(), /Case B proposal/);
   assert.doesNotMatch(await page.locator('#artifact-panel').innerText(), /Case A proposal/);
@@ -390,6 +559,10 @@ try {
   await page.click('#tab-checks');
   assert.match(await page.locator('#case-summary').innerText(), /unverified/);
   assert.match(await page.locator('#artifact-panel').innerText(), /No checks records available/);
+  await page.selectOption('#batch-case', { index: 2 });
+  await page.click('#tab-outcome');
+  assert.equal(await page.locator('#tab-outcome').getAttribute('aria-selected'), 'true');
+  assert.match(await page.locator('#artifact-panel').innerText(), /Before \/ starting fixture/);
   await page.selectOption('#batch-case', 'case-a');
   await page.click('#tab-checks');
   await page
@@ -404,7 +577,7 @@ try {
   await page.locator('a[href$="/artifacts/generator.json"]').click();
   const generatorDownload = await generatorDownloadEvent;
   assert.deepEqual(JSON.parse(await readFile(await generatorDownload.path(), 'utf8')), {
-    config: { seed: 19, count: 3 },
+    config: { preset_id: 'no_replacement', seed: 91, count: 3 },
   });
   run.artifacts = originalArtifacts;
   run.kind = 'planning';
@@ -419,18 +592,36 @@ try {
   await page.waitForFunction(() => !document.querySelector('#execution-mode').disabled);
   await page.click('#new-session');
   await page.check('[name="repair-source"][value="generated"]');
-  await page.fill('#case-count', '4');
-  await page.fill('#case-seed', '19');
+  await page.selectOption('#simulation-preset', 'no_replacement');
+  await page.fill('#case-count', '3');
+  await page.fill('#case-seed', '91');
+  await page.click('#preview-cases');
+  await page.waitForFunction(() =>
+    document
+      .querySelector('#simulation-preview')
+      .textContent.includes('Checks to run (not executed)'),
+  );
+  await page.locator('#simulation-preview details').first().click();
+  await page.locator('#simulation-preview details').last().click();
+  assert.match(await page.locator('#simulation-preview').innerText(), /Condition: no replacement/);
+  assert.match(
+    await page.locator('#simulation-preview').innerText(),
+    /Operator-provided availability \(not agent-observed\)/i,
+  );
+  assert.doesNotMatch(await page.locator('#simulation-preview').innerText(), /Recorded checks/);
+  assert.match(await page.locator('#simulation-preview').innerText(), /seed.*91/s);
   const batch = await postClick('#run-repair');
   assert.equal(batch.body.kind, 'batch');
-  assert.equal(batch.body.count, 4);
-  assert.equal(batch.body.seed, 19);
+  assert.equal(batch.body.count, 3);
+  assert.equal(batch.body.seed, 91);
+  assert.equal(batch.body.preset_id, 'no_replacement');
   assert.ok(batch.body.message.length);
   await page.waitForFunction(() => !document.querySelector('#execution-mode').disabled);
   await page.check('[name="repair-source"][value="fixed"]');
   const fixed = await postClick('#run-repair');
   assert.equal(fixed.body.kind, 'replanning');
   assert.equal(fixed.body.count, 1);
+  assert.equal(fixed.body.preset_id, undefined);
   await page.waitForFunction(() => !document.querySelector('#execution-mode').disabled);
   await page.check('#team-visibility');
   await page.waitForFunction(() =>
@@ -496,13 +687,17 @@ try {
   await ready('/admin/lab/replanning');
   assert.match(await page.locator('#repair-form').getAttribute('class'), /is-selected/);
   await page.screenshot({ path: join(screenshots, 'lab-center-desktop.png'), fullPage: true });
+  await page.setViewportSize({ width: 768, height: 900 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await page.screenshot({ path: join(screenshots, 'lab-center-tablet.png'), fullPage: true });
   await page.setViewportSize({ width: 390, height: 844 });
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
   await page.screenshot({ path: join(screenshots, 'lab-center-mobile.png'), fullPage: true });
   member.role = 'member';
   run.owner_id = 'someone-else';
   await ready();
-  assert.equal(await page.locator('#advanced-link').isVisible(), false);
+  assert.equal(await page.locator('#owner-workspace-nav').isVisible(), false);
+  assert.equal(await page.locator('#owner-link').isVisible(), false);
   assert.equal(await page.locator('#team-settings').isVisible(), false);
   await page.click('.lab-table-link');
   await page.waitForFunction(() => !document.querySelector('#debugger').hidden);

@@ -7,6 +7,7 @@ import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
+from typing import Any
 
 from .models import (
     AvailabilityFact,
@@ -20,7 +21,7 @@ from .models import (
 )
 
 FIXTURE_DIR = Path(__file__).with_name("fixtures")
-GENERATOR_VERSION = "delayed-arrival-generator-v1"
+GENERATOR_VERSION = "delayed-arrival-generator-v2"
 FAMILY_ID = "delayed_arrival_family_v1"
 ORIGINAL_ARRIVAL = datetime.fromisoformat("2030-06-18T15:20:00-07:00")
 ACTIVITY_START = datetime.fromisoformat("2030-06-18T16:30:00-07:00")
@@ -43,6 +44,102 @@ class Feasibility:
     changed_feasible: bool
     alternative_available: bool
     alternative_feasible: bool
+
+
+@dataclass(frozen=True, slots=True)
+class _SimulationPreset:
+    id: str
+    title: str
+    description: str
+    coverage: tuple[str, ...]
+    limits: dict[str, int]
+    config: dict[str, Any]
+
+
+_SIMULATION_PRESETS = (
+    _SimulationPreset(
+        id="baseline",
+        title="Baseline",
+        description="The existing delayed-arrival mix across all three outcome categories.",
+        coverage=("original_feasible", "repair_available", "no_replacement"),
+        limits={"max_count": 10},
+        config={
+            "arrival_delay_minutes": (20, 40, 60),
+            "transfer_minutes": (40,),
+            "required_buffer_minutes": (10,),
+            "alternative_available": None,
+        },
+    ),
+    _SimulationPreset(
+        id="tight_connections",
+        title="Tight connections",
+        description=(
+            "Tight transfer and buffer windows, including boundary-feasible and late arrivals."
+        ),
+        coverage=("original_feasible", "repair_available", "no_replacement"),
+        limits={"max_count": 10},
+        config={
+            "arrival_delay_minutes": (10, 20, 25, 40, 60),
+            "transfer_minutes": (35, 40, 50, 60),
+            "required_buffer_minutes": (10, 20, 30),
+            "alternative_available": None,
+        },
+    ),
+    _SimulationPreset(
+        id="no_replacement",
+        title="No replacement",
+        description="No available alternative, covering feasible and no-replacement outcomes.",
+        coverage=("original_feasible", "no_replacement"),
+        limits={"max_count": 10},
+        config={
+            "arrival_delay_minutes": (1, 5, 10, 15, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110),
+            "transfer_minutes": (40,),
+            "required_buffer_minutes": (10,),
+            "alternative_available": False,
+        },
+    ),
+    _SimulationPreset(
+        id="varied_transfers",
+        title="Varied transfers",
+        description="Multiple valid transfer and buffer facts for richer route comparisons.",
+        coverage=("original_feasible", "repair_available", "no_replacement"),
+        limits={"max_count": 10},
+        config={
+            "arrival_delay_minutes": (10, 20, 30, 40, 50, 60),
+            "transfer_minutes": (25, 35, 45, 55),
+            "required_buffer_minutes": (5, 10, 15),
+            "alternative_available": None,
+        },
+    ),
+)
+
+
+def list_simulation_presets() -> list[dict[str, object]]:
+    """Return operator-facing metadata without exposing generator internals."""
+
+    return [
+        {
+            "id": preset.id,
+            "title": preset.title,
+            "description": preset.description,
+            "coverage": list(preset.coverage),
+            "limits": dict(preset.limits),
+        }
+        for preset in _SIMULATION_PRESETS
+    ]
+
+
+def simulation_config(
+    preset_id: str,
+    seed: int = 1,
+    count: int = 3,
+) -> GeneratedCaseConfig:
+    """Resolve a named simulation preset into the existing generator config."""
+
+    preset = next((value for value in _SIMULATION_PRESETS if value.id == preset_id), None)
+    if preset is None:
+        raise ValueError(f"unknown simulation preset: {preset_id!r}")
+    return GeneratedCaseConfig(seed=seed, count=count, **preset.config)
 
 
 def _load(path: Path, model):
@@ -380,6 +477,7 @@ def _pick_case(
     *,
     want_conflict: bool,
     want_alternative: bool,
+    used_combinations: set[tuple[int, int, int, bool]] | None = None,
 ) -> tuple[int, int, int]:
     choices = [
         (delay, transfer, buffer)
@@ -414,6 +512,14 @@ def _pick_case(
         )
     ]
     rng.shuffle(choices)
+    if used_combinations is not None:
+        unused_choices = [
+            choice for choice in choices if (*choice, want_alternative) not in used_combinations
+        ]
+        used_choices = [
+            choice for choice in choices if (*choice, want_alternative) in used_combinations
+        ]
+        choices = [*unused_choices, *used_choices]
     for delay, transfer, buffer in choices:
         trip = _trip_for_generated(
             delay=delay,
@@ -470,12 +576,14 @@ def generate_cases(config: GeneratedCaseConfig | None = None) -> list[ScenarioBu
     else:
         categories = categories[: config.count]
     bundles: list[ScenarioBundle] = []
+    used_combinations: set[tuple[int, int, int, bool]] = set()
     for index, (want_conflict, want_alternative) in enumerate(categories, 1):
         delay, transfer, buffer = _pick_case(
             rng,
             config,
             want_conflict=want_conflict,
             want_alternative=want_alternative,
+            used_combinations=used_combinations,
         )
         scenario = _generated_scenario(config, index, delay, transfer, buffer, want_alternative)
         feasibility = validate_scenario(scenario)
@@ -491,6 +599,7 @@ def generate_cases(config: GeneratedCaseConfig | None = None) -> list[ScenarioBu
             infeasible_item_id="activity-timed-001",
         )
         validate_scenario(scenario, expectations)
+        used_combinations.add((delay, transfer, buffer, want_alternative))
         bundles.append(ScenarioBundle(scenario=scenario, expectations=expectations))
     return bundles
 
@@ -515,9 +624,11 @@ __all__ = [
     "ScenarioBundle",
     "derive_feasibility",
     "generate_cases",
+    "list_simulation_presets",
     "load_expectations",
     "load_reference_bundle",
     "load_scenario",
+    "simulation_config",
     "validate_scenario",
     "write_bundle",
 ]

@@ -460,6 +460,10 @@ class LabRuns:
                     )
                 else:
                     bundle = load_reference_bundle()
+                    row.artifacts = {
+                        **row.artifacts,
+                        "scenario": bundle.scenario.model_dump(mode="json"),
+                    }
                     result = await run_case(
                         bundle.scenario, expectations=bundle.expectations, **options
                     )

@@ -16,6 +16,20 @@ from vayca_agent.services.runtime import Runtime
 
 
 @pytest.mark.asyncio
+async def test_scenario_catalog_explains_actual_script_and_checks(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    lab = AgentLab(Runtime(ApplicationCoordinator(factory), graph=None))
+    catalog = await lab.list_suites()
+    for suite in catalog["suites"]:
+        source = {case.case_id: case for case in lab._eval_cases(suite["suite_id"])}
+        for case in suite["cases"]:
+            assert case["turns"] == list(source[case["case_id"]].turns)
+            assert case["expected"] == source[case["case_id"]].expected
+            assert case["family_id"]
+            assert case["source"] == "synthetic"
+
+
+@pytest.mark.asyncio
 async def test_mock_trip_intake_is_durable_scoped_and_model_free(engine):  # noqa: F811
     factory = create_session_factory(engine)
     runtime = Runtime(ApplicationCoordinator(factory), graph=None)

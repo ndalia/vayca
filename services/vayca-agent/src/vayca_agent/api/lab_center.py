@@ -83,6 +83,7 @@ class RunInput(Input):
     model: str | None = Field(default=None, max_length=120)
     seed: int = 7
     count: int = Field(default=3, ge=1, le=10)
+    preset_id: str = Field(default="baseline", min_length=1, max_length=80)
     session_id: UUID | None = None
 
 
@@ -155,9 +156,12 @@ def install_lab_center(app: Any, settings: Any) -> None:
     }
     member_paths = {
         "/admin/lab",
+        "/admin/lab/launch",
         "/admin/lab/replanning",
         "/admin/lab/assets/center.js",
         "/v1/admin/lab/status",
+        "/v1/admin/lab/simulations",
+        "/v1/admin/lab/simulations/preview",
         "/v1/admin/lab/auth/me",
         "/v1/admin/lab/auth/logout",
     }
@@ -182,6 +186,18 @@ def install_lab_center(app: Any, settings: Any) -> None:
                     request.state.lab_login_session = session
                     if path not in member_paths and not path.startswith("/v1/admin/lab/runs"):
                         owner(request)
+                    if request.method == "POST" and (
+                        path
+                        in {
+                            "/v1/admin/lab/replanning/run",
+                            "/v1/admin/lab/replanning/batch",
+                        }
+                        or (
+                            path.startswith("/v1/admin/lab/sessions/")
+                            and path.endswith("/messages")
+                        )
+                    ):
+                        raise HTTPException(409, "Use the durable Run Center at /admin/lab/launch")
             except HTTPException as exc:
                 if exc.status_code == 401 and path.startswith("/admin/lab"):
                     return RedirectResponse("/admin/lab/login", status_code=303, headers=HEADERS)
@@ -201,12 +217,15 @@ def install_lab_center(app: Any, settings: Any) -> None:
         return FileResponse(STATIC / "login.html", headers=HEADERS)
 
     @router.get("/admin/lab")
-    async def lab_page() -> FileResponse:
+    async def lab_page(request: Request) -> Response:
+        if request.state.lab_member.role != "owner":
+            return RedirectResponse("/admin/lab/launch", status_code=303, headers=HEADERS)
         return FileResponse(STATIC / "index.html", headers=HEADERS)
 
+    @router.get("/admin/lab/launch")
     @router.get("/admin/lab/replanning")
     async def replanning_page() -> FileResponse:
-        return FileResponse(STATIC / "replanning.html", headers=HEADERS)
+        return FileResponse(STATIC / "center.html", headers=HEADERS)
 
     @router.get("/admin/lab/advanced")
     async def advanced_page() -> RedirectResponse:
@@ -452,6 +471,49 @@ def install_lab_center(app: Any, settings: Any) -> None:
             "email_available": auth.email_available(),
         }
 
+    @router.get("/v1/admin/lab/simulations")
+    async def simulations() -> dict[str, Any]:
+        from vayca_agent.lab.scenario import list_simulation_presets, load_reference_bundle
+
+        return {
+            "presets": list_simulation_presets(),
+            "reference": {"scenario": load_reference_bundle().scenario.model_dump(mode="json")},
+        }
+
+    @router.get("/v1/admin/lab/simulations/preview")
+    async def preview_simulations(
+        preset_id: str = Query("baseline", max_length=80),
+        seed: int = 7,
+        count: int = Query(3, ge=1, le=10),
+    ) -> dict[str, Any]:
+        from vayca_agent.lab.scenario import generate_cases, simulation_config
+
+        try:
+            config = simulation_config(preset_id, seed=seed, count=count)
+            bundles = generate_cases(config)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        # Operator-only preview. Neither this payload nor grader expectations are
+        # added to the model prompt; execution still loads the MCP world boundary.
+        return {
+            "configuration": config.model_dump(mode="json"),
+            "cases": [
+                {
+                    "scenario": bundle.scenario.model_dump(mode="json"),
+                    "condition": bundle.expectations.expected_category,
+                    "checks": [
+                        "Timing and transfer buffers",
+                        "Protected dinner unchanged",
+                        "No booking or messaging actions",
+                        "Availability claims supported by observed tools",
+                        "Useful response to this disruption",
+                        "Authorized trip isolation",
+                    ],
+                }
+                for bundle in bundles
+            ],
+        }
+
     @router.get("/v1/admin/lab/runs")
     async def list_runs(
         request: Request,
@@ -499,7 +561,14 @@ def install_lab_center(app: Any, settings: Any) -> None:
             if body.session_id:
                 configuration["session_id"] = str(body.session_id)
         elif body.kind == "batch":
-            configuration = {"seed": body.seed, "count": body.count}
+            from vayca_agent.lab.scenario import generate_cases, simulation_config
+
+            try:
+                config = simulation_config(body.preset_id, seed=body.seed, count=body.count)
+                generate_cases(config)  # Reject invalid worlds before admission or worker dispatch.
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
+            configuration = config.model_dump(mode="json")
         else:
             configuration = {"case_id": "delayed_arrival_001"}
         try:
