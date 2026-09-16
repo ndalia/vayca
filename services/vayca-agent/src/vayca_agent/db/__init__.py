@@ -3,6 +3,7 @@
 # Register Lab-owned tables for migrations and disposable database verification.
 from . import lab_accounts as lab_accounts
 from . import lab_runs as lab_runs
+from . import lab_scenarios as lab_scenarios
 from .models import (
     AgentEvaluation,
     Approval,

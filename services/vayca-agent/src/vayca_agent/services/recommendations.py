@@ -954,6 +954,16 @@ async def recommend(
         if options
         else "No suitable options verified from current sources. Try a more specific request."
     )
+    if not options and ranking.filter_reasons.get("travel_time_unverified"):
+        notice = (
+            "I couldn't verify travel times within your limit. Share your starting point "
+            "and travel mode, or explicitly ask to widen the limit."
+        )
+    elif not options and ranking.filter_reasons.get("max_travel_minutes"):
+        notice = (
+            "The checked options exceed your travel-time limit. Try a closer area, "
+            "or explicitly ask to widen the limit."
+        )
     if budget_unverified:
         notice += (
             " Dollar-budget evidence was not translated to provider price levels; "

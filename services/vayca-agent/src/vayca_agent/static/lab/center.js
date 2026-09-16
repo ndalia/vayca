@@ -7,7 +7,17 @@
     status: null,
     simulations: null,
     simulationPreview: null,
+    previewCaseIndex: 0,
+    familyId: 'delayed_arrival_family_v1',
+    versions: [],
+    versionDetail: null,
+    versionBusy: false,
     run: null,
+    accessibleRuns: [],
+    comparison: null,
+    comparisonBusy: false,
+    recommendations: null,
+    adviceError: null,
     scope: 'mine',
     tab: 'outcome',
     session: null,
@@ -82,8 +92,28 @@
       state.status?.admission?.blocked !== true
     );
   }
+  function repairSource() {
+    return document.querySelector('[name="repair-source"]:checked')?.value || 'fixed';
+  }
+  function updateRunActionControls() {
+    const run = state.run;
+    const own = ownRun();
+    $('run-actions').hidden = !run;
+    $('regression-controls').hidden = !run || !own;
+    $('regression-title').disabled = !run || !own || state.busy;
+    $('save-regression').disabled =
+      !run ||
+      !own ||
+      state.busy ||
+      run.kind !== 'replanning' ||
+      ['queued', 'running'].includes(run.status);
+    renderBaselineOptions();
+  }
   function updateControls() {
     const live = $('execution-mode').value === 'live';
+    const source = repairSource();
+    const generated = source === 'generated';
+    const saved = source === 'version';
     const blocked =
       !state.status ||
       !state.csrf ||
@@ -91,7 +121,7 @@
       state.previewBusy ||
       (live && (!liveAllowed() || !$('confirm-live').checked));
     $('run-plan').disabled = blocked;
-    $('run-repair').disabled = blocked;
+    $('run-repair').disabled = blocked || (saved && !$('scenario-version').value);
     $('confirmation-label').hidden = !live;
     $('confirm-live').disabled = state.busy || !liveAllowed();
     $('run-model').disabled = state.busy || !live || !$('run-model').options.length;
@@ -99,20 +129,38 @@
     $('mode-note').textContent = live
       ? 'Live runs require confirmation for each submission.'
       : 'Offline uses fixture providers. It does not verify live provider behavior.';
-    const generated =
-      document.querySelector('[name="repair-source"]:checked').value === 'generated';
     $('generated-controls').hidden = !generated;
-    $('preset-controls').hidden = !generated;
-    $('preset-note').hidden = !generated;
+    $('version-controls').hidden = !saved;
+    $('simulation-family').disabled =
+      !generated || state.busy || state.previewBusy || !simulationFamilies().length;
     $('case-count').disabled = !generated || state.busy;
     $('case-seed').disabled = !generated || state.busy;
-    $('simulation-preset').disabled =
-      !generated || state.busy || state.previewBusy || !state.simulations?.presets?.length;
     $('preview-cases').disabled =
-      !generated || state.busy || state.previewBusy || !$('simulation-preset').value;
+      !generated || state.busy || state.previewBusy || !$('simulation-family').value;
+    $('scenario-version').disabled = state.busy || state.versionBusy || !state.versions.length;
+    $('inspect-version').disabled = state.busy || state.versionBusy || !$('scenario-version').value;
+    const version = state.versions.find((item) => String(item.id) === $('scenario-version').value);
+    $('run-repair').textContent =
+      source === 'version'
+        ? 'Run saved version'
+        : source === 'generated'
+          ? 'Run generated batch'
+          : 'Repair reference case';
     $('repair-note').textContent = generated
-      ? 'Runs a reproducible generated batch within the workspace case limit.'
-      : 'Runs the fixed repair case once.';
+      ? 'Generate a preview, save an exact case if you want to rerun it, or run the batch directly.'
+      : saved
+        ? version
+          ? `Runs immutable version “${version.title || version.id}”.`
+          : 'Select a saved scenario version before running.'
+        : 'Runs the fixed repair case once.';
+    const saveTitle = $('version-title');
+    const saveVersion = $('save-version');
+    if (saveTitle && saveVersion) {
+      saveTitle.disabled = state.busy || state.versionBusy || !state.simulationPreview;
+      saveVersion.disabled =
+        state.busy || state.versionBusy || !state.simulationPreview || !selectedPreviewCase();
+    }
+    updateRunActionControls();
   }
   function dollars(value) {
     return value === null || value === undefined || value === '' || !Number.isFinite(Number(value))
@@ -207,35 +255,33 @@
     state.status = await request('/status');
     renderStatus();
   }
-  function selectedPreset() {
-    return (state.simulations?.presets || []).find(
-      (preset) => String(preset.id) === $('simulation-preset').value,
+  function simulationFamilies() {
+    const families = Array.isArray(state.simulations?.families)
+      ? state.simulations.families.filter((family) => family?.id)
+      : [];
+    if (families.length) return families;
+    return Array.isArray(state.simulations?.presets)
+      ? state.simulations.presets
+          .filter((preset) => preset?.id)
+          .map((preset) => ({
+            id: preset.family_id || preset.id,
+            title: preset.title || preset.id,
+            description: preset.description,
+          }))
+      : [];
+  }
+  function selectedFamily() {
+    return simulationFamilies().find(
+      (family) => String(family.id) === $('simulation-family').value,
     );
   }
-  function renderPresetDetails() {
-    const preset = selectedPreset();
-    if (!preset) {
-      $('preset-note').textContent = state.simulations
-        ? 'No simulation preset is available for this workspace.'
-        : 'Simulation presets are unavailable. The fixed reference case remains available.';
-      return;
-    }
-    const coverage = Array.isArray(preset.coverage)
-      ? preset.coverage.join(', ')
-      : text(preset.coverage);
-    const limits =
-      preset.limits && typeof preset.limits === 'object'
-        ? Object.entries(preset.limits)
-            .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${text(value)}`)
-            .join(' · ')
-        : 'Limits not recorded';
-    $('preset-note').textContent = [
-      preset.description || 'Description not recorded.',
-      coverage === 'Unknown' ? null : `Coverage: ${coverage}`,
-      limits,
-    ]
-      .filter(Boolean)
-      .join(' ');
+  function renderFamilyDetails() {
+    const family = selectedFamily();
+    $('family-note').textContent = family
+      ? family.description || `${family.title || family.id} · description not recorded.`
+      : state.simulations
+        ? 'No scenario family is available for this workspace. The fixed reference case remains available.'
+        : 'Scenario families are unavailable. The fixed reference case remains available.';
   }
   function renderSimulationReference() {
     const scenario = state.simulations?.reference?.scenario;
@@ -252,23 +298,24 @@
     );
   }
   function renderSimulations() {
-    const select = $('simulation-preset');
+    const select = $('simulation-family');
     const previous = select.value;
-    const presets = Array.isArray(state.simulations?.presets)
-      ? state.simulations.presets.filter((preset) => preset?.id)
-      : [];
+    const families = simulationFamilies();
     select.replaceChildren(
-      ...presets.map((preset) => {
-        const option = node('option', preset.title || preset.id);
-        option.value = String(preset.id);
+      ...families.map((family) => {
+        const option = node('option', family.title || family.id);
+        option.value = String(family.id);
         return option;
       }),
     );
-    if (presets.length)
-      select.value = presets.some((preset) => String(preset.id) === previous)
+    if (families.length)
+      select.value = families.some((family) => String(family.id) === previous)
         ? previous
-        : String(presets[0].id);
-    renderPresetDetails();
+        : families.some((family) => String(family.id) === state.familyId)
+          ? state.familyId
+          : String(families[0].id);
+    state.familyId = select.value;
+    renderFamilyDetails();
     renderSimulationReference();
     updateControls();
   }
@@ -279,8 +326,8 @@
     } catch (error) {
       state.simulations = null;
       renderSimulations();
-      $('preset-note').textContent =
-        'Simulation presets unavailable: ' +
+      $('family-note').textContent =
+        'Scenario families unavailable: ' +
         error.message +
         ' The fixed reference case remains available.';
     }
@@ -299,8 +346,8 @@
   }
   async function previewSimulations() {
     if (state.previewBusy) return;
-    const preset = $('simulation-preset').value;
-    if (!preset) throw new Error('Select a simulation preset before previewing cases.');
+    const familyId = $('simulation-family').value;
+    if (!familyId) throw new Error('Select a scenario family before generating a preview.');
     const { count, seed } = caseInputs();
     state.previewBusy = true;
     updateControls();
@@ -310,19 +357,304 @@
     );
     try {
       state.simulationPreview = await request(
-        `/simulations/preview?preset_id=${encodeURIComponent(preset)}&seed=${seed}&count=${count}`,
+        `/simulations/preview?family_id=${encodeURIComponent(familyId)}&seed=${seed}&count=${count}`,
       );
+      state.familyId = familyId;
+      state.previewCaseIndex = 0;
       renderSimulationPreview();
     } finally {
       state.previewBusy = false;
       updateControls();
     }
   }
+  function selectedPreviewCase() {
+    const cases = Array.isArray(state.simulationPreview?.cases)
+      ? state.simulationPreview.cases
+      : [];
+    return cases[state.previewCaseIndex] || null;
+  }
+  function versionTitle(version) {
+    return `${version.title || 'Untitled version'} · ${version.id || 'ID unknown'}`;
+  }
+  function renderScenarioVersionDetail() {
+    const target = $('scenario-version-detail');
+    target.replaceChildren();
+    const version = state.versionDetail;
+    target.hidden = !version;
+    if (!version) return;
+    const scenario = version.scenario;
+    target.append(node('h3', version.title || 'Saved scenario version'));
+    const details = node('dl');
+    [
+      ['ID', version.id],
+      ['Fingerprint', version.fingerprint],
+      ['Family', scenario?.family_id],
+      ['Case', scenario?.case_id],
+      ['Source', scenario?.source],
+      ['Scenario revision', scenario?.scenario_version],
+    ].forEach(([label, value]) => details.append(node('dt', label), node('dd', value)));
+    target.append(details);
+    const facts = previewScenarioFacts(scenario);
+    if (facts) target.append(facts);
+    target.append(
+      node(
+        'p',
+        'This is immutable test input, not an approved expected answer. Source runs may have failed. Inspect the run artifacts and review the independent checks before interpreting results.',
+        'center-note',
+      ),
+    );
+  }
+  function renderScenarioVersions() {
+    const select = $('scenario-version');
+    const previous = select.value;
+    const versions = Array.isArray(state.versions) ? state.versions.filter((item) => item?.id) : [];
+    select.replaceChildren(
+      ...versions.map((version) => {
+        const option = node('option', versionTitle(version));
+        option.value = String(version.id);
+        return option;
+      }),
+    );
+    if (versions.length)
+      select.value = versions.some((version) => String(version.id) === previous)
+        ? previous
+        : String(versions[0].id);
+    if (!versions.length) {
+      select.append(node('option', 'No saved versions yet'));
+      select.value = '';
+      state.versionDetail = null;
+    }
+    $('version-note').textContent = versions.length
+      ? `${versions.length} saved scenario version${versions.length === 1 ? '' : 's'} available. Review before running.`
+      : 'No saved scenario version selected.';
+    renderScenarioVersionDetail();
+    updateControls();
+  }
+  async function loadScenarioVersions() {
+    try {
+      const data = await request('/scenario-versions');
+      state.versions = Array.isArray(data.versions) ? data.versions : [];
+      renderScenarioVersions();
+    } catch (error) {
+      state.versions = [];
+      state.versionDetail = null;
+      renderScenarioVersions();
+      $('version-note').textContent = `Saved versions unavailable: ${error.message}`;
+    }
+  }
+  async function inspectScenarioVersion(id = $('scenario-version').value) {
+    if (!id) throw new Error('Select a saved scenario version first.');
+    state.versionBusy = true;
+    updateControls();
+    try {
+      const data = await request(`/scenario-versions/${encodeURIComponent(id)}`);
+      state.versionDetail = data.version || null;
+      if (!state.versionDetail) throw new Error('The server did not return a scenario version.');
+      renderScenarioVersionDetail();
+      $('version-note').textContent = `Inspecting ${versionTitle(state.versionDetail)}.`;
+    } finally {
+      state.versionBusy = false;
+      updateControls();
+    }
+  }
+  async function saveScenarioVersion() {
+    const selected = selectedPreviewCase();
+    const title = $('version-title')?.value.trim();
+    if (!selected?.scenario) throw new Error('Select a preview case before saving a version.');
+    if (!title) throw new Error('Enter a title for the saved scenario version.');
+    state.versionBusy = true;
+    updateControls();
+    try {
+      const data = await request('/scenario-versions', { title, scenario: selected.scenario });
+      const version = data.version;
+      if (!version?.id) throw new Error('The server did not return a saved version ID.');
+      await loadScenarioVersions();
+      $('scenario-version').value = String(version.id);
+      document.querySelector('[name="repair-source"][value="version"]').checked = true;
+      state.versionDetail = version;
+      renderScenarioVersionDetail();
+      updateControls();
+      notice(`Saved ${versionTitle(version)}. Review it before running.`);
+    } finally {
+      state.versionBusy = false;
+      updateControls();
+    }
+  }
+  function renderBaselineOptions() {
+    const select = $('baseline-run');
+    if (!select) return;
+    const current = state.run?.id;
+    const candidates = (state.accessibleRuns || []).filter((run) => run?.id && run.id !== current);
+    const previous = select.value;
+    select.replaceChildren(node('option', 'Select an accessible baseline'));
+    select.options[0].value = '';
+    candidates.forEach((run) => {
+      const option = node(
+        'option',
+        `${run.kind || 'Run'} · ${run.id} · ${run.status || 'status unknown'}`,
+      );
+      option.value = String(run.id);
+      select.append(option);
+    });
+    select.value = candidates.some((run) => String(run.id) === previous)
+      ? previous
+      : candidates[0]?.id || '';
+    select.disabled = !candidates.length || state.comparisonBusy;
+    $('compare-run').disabled = select.disabled || !select.value;
+  }
+  function renderComparison() {
+    const target = $('run-comparison');
+    target.replaceChildren();
+    const comparison = state.comparison;
+    target.hidden = !comparison;
+    target.classList.toggle('is-not-comparable', comparison?.comparable !== true);
+    if (!comparison) return;
+    const comparable = comparison.comparable === true;
+    target.append(
+      node('h3', 'Baseline comparison'),
+      node('p', comparable ? 'Comparable runs' : 'Not comparable', 'center-comparison-status'),
+      node('p', `Reason: ${comparison.reason || 'Reason not recorded.'}`, 'center-note'),
+    );
+    const details = node('dl');
+    [
+      ['Baseline run', comparison.baseline_run_id],
+      ['Candidate run', comparison.candidate_run_id],
+    ].forEach(([label, value]) => details.append(node('dt', label), node('dd', value)));
+    target.append(details);
+    const findings = Array.isArray(comparison.findings) ? comparison.findings : [];
+    if (!findings.length) {
+      target.append(
+        node(
+          'p',
+          comparable
+            ? 'No comparison findings were recorded.'
+            : 'No comparison findings were recorded. This is not a pass and no outcome is inferred.',
+          'center-note',
+        ),
+      );
+      return;
+    }
+    findings.forEach((finding) =>
+      target.append(
+        record(
+          {
+            baseline: finding.baseline,
+            candidate: finding.candidate,
+            change: finding.change,
+          },
+          `Finding · ${finding.check_id || 'Check ID not recorded'}`,
+        ),
+      ),
+    );
+  }
+  async function compareRun() {
+    const baselineId = $('baseline-run').value;
+    if (!baselineId || !state.run?.id) throw new Error('Select an accessible baseline first.');
+    const candidateId = state.run.id;
+    state.comparisonBusy = true;
+    renderBaselineOptions();
+    try {
+      const data = await request(
+        `${runPath()}/compare?baseline_id=${encodeURIComponent(baselineId)}`,
+      );
+      if (state.run?.id !== candidateId) return;
+      state.comparison = data.comparison || null;
+      renderComparison();
+      notice(
+        state.comparison?.comparable === true
+          ? 'Comparison recorded.'
+          : 'Comparison is not comparable; no pass was inferred.',
+      );
+    } finally {
+      state.comparisonBusy = false;
+      renderBaselineOptions();
+    }
+  }
+  function renderRecommendations() {
+    const target = $('advice-panel');
+    target.replaceChildren();
+    const advice = state.recommendations;
+    target.hidden = !advice && !state.adviceError;
+    if (state.adviceError) {
+      target.append(
+        node('h3', 'Next evaluation suggestions'),
+        node('p', `Recommendations unavailable: ${state.adviceError}`, 'center-note'),
+      );
+      return;
+    }
+    if (!advice) return;
+    const ruleBased = advice.source === 'deterministic_rules';
+    target.append(
+      node('h3', 'Next evaluation suggestions'),
+      node(
+        'p',
+        ruleBased
+          ? 'Review required · rule-based advice, not real agent insight. A future agent can emit this same structured contract.'
+          : 'Review required · advice is not proof of an outcome.',
+        'center-note',
+      ),
+      node('p', `Source: ${advice.source || 'unknown'}`, 'center-advice-badge'),
+    );
+    const recommendations = Array.isArray(advice.recommendations) ? advice.recommendations : [];
+    if (!recommendations.length)
+      target.append(
+        node(
+          'p',
+          'No recommendations were recorded for this run. This is an empty advice result, not a passing evaluation.',
+          'center-note',
+        ),
+      );
+    recommendations.forEach((item) => {
+      const card = node('article', null, 'center-record');
+      card.append(
+        node(
+          'span',
+          item.review_required === true ? 'Review required' : 'Review status unknown',
+          'center-advice-badge',
+        ),
+        node('h4', item.title || 'Untitled recommendation'),
+        node('p', item.rationale || 'Rationale not recorded.'),
+        node('p', `Suggested action: ${item.suggested_action || 'Not recorded.'}`),
+        node(
+          'p',
+          `Evidence refs: ${Array.isArray(item.evidence_refs) && item.evidence_refs.length ? item.evidence_refs.join(', ') : 'No evidence refs recorded.'}`,
+          'center-note',
+        ),
+      );
+      if (item.target_family_id)
+        card.append(node('p', `Target family: ${item.target_family_id}`, 'center-note'));
+      target.append(card);
+    });
+    const limitations = Array.isArray(advice.limitations) ? advice.limitations : [];
+    target.append(
+      node('h4', 'Limitations'),
+      node(
+        'p',
+        limitations.length ? limitations.join(' · ') : 'Limitations not recorded.',
+        'center-note',
+      ),
+    );
+  }
+  async function loadRecommendations(id, selection) {
+    state.recommendations = null;
+    state.adviceError = null;
+    renderRecommendations();
+    try {
+      const data = await request(`${runPath({ id })}/recommendations`);
+      if (selection !== state.selection) return;
+      state.recommendations = data;
+    } catch (error) {
+      if (selection !== state.selection) return;
+      state.adviceError = error.message;
+    }
+    renderRecommendations();
+  }
   async function loadRuns() {
     const scope = state.scope;
     const data = await request(`/runs?scope=${scope}`);
     if (scope !== state.scope) return;
     const runs = Array.isArray(data.runs) ? data.runs : [];
+    state.accessibleRuns = runs;
     $('runs-title').textContent = scope === 'mine' ? 'Personal Runs' : 'Team Runs';
     $('runs-empty').hidden = runs.length > 0;
     $('runs-empty').textContent =
@@ -339,6 +671,10 @@
         const date = new Date(run.created_at);
         row.append(
           name,
+          node(
+            'td',
+            run.scenario_version_title || run.scenario_version_id || run.family_id || 'Unknown',
+          ),
           node('td', run.status || 'Unknown'),
           node('td', `${run.mode || 'Unknown'} / ${run.model || 'Not recorded'}`),
           node('td', run.visibility || 'Unknown'),
@@ -347,6 +683,16 @@
         return row;
       }),
     );
+    renderBaselineOptions();
+    try {
+      const accessible = await request('/runs?scope=all');
+      if (scope === state.scope && Array.isArray(accessible.runs)) {
+        state.accessibleRuns = accessible.runs;
+        renderBaselineOptions();
+      }
+    } catch {
+      // The visible scope already provides the best available baseline list.
+    }
   }
   async function safely(action) {
     try {
@@ -362,20 +708,32 @@
       throw new Error('Live execution requires available budget and explicit confirmation.');
     const message = $('plan-message').value.trim();
     if (kind === 'planning' && !message) throw new Error('Enter a trip request.');
+    const source = repairSource();
     const generated = kind === 'batch';
+    const saved = kind === 'replanning' && source === 'version';
     const { count, seed } = generated ? caseInputs() : { count: 1, seed: 7 };
-    const preset = generated ? $('simulation-preset').value : '';
-    if (generated && !preset)
-      throw new Error('Select a simulation preset before running generated cases.');
+    const familyId = generated ? $('simulation-family').value : '';
+    if (generated && !familyId)
+      throw new Error('Select a scenario family before running generated cases.');
+    const versionId = saved ? $('scenario-version').value : '';
+    if (saved && !versionId) throw new Error('Select a saved scenario version before running it.');
     const body = {
       kind,
       mode,
       confirm_live: mode === 'live',
-      message: kind === 'planning' ? message : 'Repair the reference trip',
+      message:
+        kind === 'planning'
+          ? message
+          : saved
+            ? 'Repair the saved scenario version'
+            : generated
+              ? 'Run the generated scenario family'
+              : 'Repair the reference trip',
       seed,
       count,
     };
-    if (generated) body.preset_id = preset;
+    if (generated) body.family_id = familyId;
+    if (saved) body.scenario_version_id = versionId;
     if (mode === 'live' && $('run-model').value) body.model = $('run-model').value;
     if (kind === 'planning' && state.session) body.session_id = state.session;
     state.busy = true;
@@ -416,7 +774,10 @@
     const { run } = await request(`/runs/${encodeURIComponent(id)}`);
     if (selection !== state.selection) return;
     if (!run?.id) throw new Error('Run data is unavailable.');
-    if (state.run?.id !== run.id) state.caseId = '';
+    if (state.run?.id !== run.id) {
+      state.caseId = '';
+      state.comparison = null;
+    }
     state.run = run;
     if (scroll) {
       const url = new URL(location.href);
@@ -444,6 +805,8 @@
     if (selection !== state.selection) return;
     renderCases();
     renderArtifacts();
+    await loadRecommendations(id, selection);
+    if (selection !== state.selection) return;
     if (['queued', 'running', 'pending'].includes(run.status)) {
       state.timer = setTimeout(
         () =>
@@ -462,11 +825,67 @@
   function runSummary(run, evaluationPassed) {
     return `Execution: ${run.status || 'Unknown'} · ${run.mode || 'Unknown mode'} · Model: ${run.model || 'Not recorded'} · ${run.visibility || 'Unknown visibility'} · Agent checks: ${evaluationLabel(evaluationPassed)}`;
   }
+  function scopeLabel(value) {
+    if (value === null || value === undefined || value === '') return 'unknown';
+    if (typeof value === 'boolean') return value ? 'evaluated' : 'not evaluated';
+    if (typeof value === 'object') {
+      const status = value.status ?? value.evaluated ?? value.scope;
+      if (status !== undefined) return scopeLabel(status);
+      const name = value.name ?? value.mode ?? value.provider;
+      if (name !== undefined) return String(name);
+      return 'recorded object';
+    }
+    return String(value);
+  }
+  function renderExecutionScope(run) {
+    const candidates = [
+      run?.evaluation_scope,
+      run?.execution_scope,
+      run?.artifacts?.evaluation_scope,
+      run?.artifacts?.execution_scope,
+    ];
+    const scope = candidates.find((value) => value && typeof value === 'object') || {};
+    const declared = candidates.find((value) => typeof value === 'string');
+    const plannerPath = ['planner_evaluation', 'planner_evaluation_with_model_selection'].includes(
+      declared,
+    );
+    const planner =
+      scope.planner ??
+      scope.planner_scope ??
+      scope.planner_execution ??
+      run?.planner_scope ??
+      (plannerPath ? 'production replanner; harness-controlled tools' : undefined);
+    const modelSelection =
+      scope.model_selection ??
+      scope.model_selection_scope ??
+      scope.model ??
+      run?.model_selection_scope ??
+      (plannerPath
+        ? declared === 'planner_evaluation_with_model_selection'
+          ? 'configured'
+          : 'not configured'
+        : undefined);
+    const scenario =
+      run?.scenario_version_title ||
+      run?.scenario_version_id ||
+      run?.family_id ||
+      run?.artifacts?.scenario?.family_id;
+    $('run-scope-summary').textContent = [
+      `Recorded execution scope · planner: ${scopeLabel(planner)} · model selection: ${scopeLabel(modelSelection)}`,
+      scenario ? `Scenario: ${scenario}` : null,
+      run?.artifacts?.execution_versions?.commit
+        ? `Worker revision: ${run.artifacts.execution_versions.commit}`
+        : null,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+  }
   function renderRun() {
     const run = state.run;
     $('debugger').hidden = false;
     $('debugger-title').textContent = `${run.kind || 'Run'} · ${run.id}`;
     $('run-summary').textContent = runSummary(run);
+    renderExecutionScope(run);
     const trigger = run.artifacts?.worker_trigger;
     const dispatchBlocked =
       run.status === 'queued' && ['failed', 'not_configured'].includes(trigger);
@@ -484,6 +903,11 @@
       run.kind !== 'planning' ||
       !run.session_id ||
       ['queued', 'running', 'pending'].includes(run.status);
+    renderComparison();
+    state.recommendations = null;
+    state.adviceError = null;
+    renderRecommendations();
+    updateRunActionControls();
     renderCases();
   }
   function renderCases() {
@@ -1010,6 +1434,18 @@
         ),
         body,
       );
+      const choice = node('label', null, 'center-preview-choice');
+      const input = document.createElement('input');
+      input.type = 'radio';
+      input.name = 'preview-case';
+      input.value = String(index);
+      input.checked = index === state.previewCaseIndex;
+      input.addEventListener('change', () => {
+        state.previewCaseIndex = index;
+        updateControls();
+      });
+      choice.append(input, node('span', 'Save this exact case'));
+      body.prepend(choice);
       Array.from(previewScenarioFacts(scenario)?.childNodes || []).forEach((child) =>
         body.append(child),
       );
@@ -1026,6 +1462,20 @@
       );
       target.append(details);
     });
+    const save = node('div', null, 'center-preview-save');
+    const titleLabel = document.createElement('label');
+    titleLabel.append(node('span', 'Version title'));
+    const titleInput = document.createElement('input');
+    titleInput.id = 'version-title';
+    titleInput.maxLength = 200;
+    titleInput.placeholder = 'e.g. Cascading disruption / case 1';
+    titleLabel.append(titleInput);
+    const saveButton = node('button', 'Save selected case', 'lab-button');
+    saveButton.id = 'save-version';
+    saveButton.type = 'button';
+    saveButton.addEventListener('click', () => safely(saveScenarioVersion));
+    save.append(titleLabel, saveButton);
+    target.append(save);
     if (state.simulationPreview.configuration) {
       const details = document.createElement('details');
       details.className = 'center-preview-configuration';
@@ -1050,6 +1500,10 @@
     const evaluationPassed =
       measurement?.evaluation_passed ?? run.agent_passed ?? run.evaluation_passed;
     $('run-summary').textContent = runSummary(run, evaluationPassed);
+    renderExecutionScope({
+      ...run,
+      ...(measurement && typeof measurement === 'object' ? measurement : {}),
+    });
     if (state.tab === 'outcome') {
       renderOutcome();
       return;
@@ -1059,6 +1513,8 @@
       const downloads = ['run.json', 'artifacts.json'];
       if (state.artifacts.some((artifact) => artifact.name === 'generator.json'))
         downloads.push('generator.json');
+      if (state.artifacts.some((artifact) => artifact.name === 'planner_output.json'))
+        downloads.push('planner_output.json');
       for (const name of downloads) {
         const link = node('a', `Download ${name}`, 'lab-button');
         link.href = base + runPath() + '/artifacts/' + name;
@@ -1299,6 +1755,19 @@
       }),
     );
   }
+  async function saveRegression() {
+    const title = $('regression-title').value.trim();
+    if (!state.run?.id) throw new Error('Open a run before saving a regression.');
+    if (!title) throw new Error('Enter a title before saving a regression.');
+    const data = await request(`${runPath()}/regression`, { title });
+    const version = data.version;
+    if (!version?.id) throw new Error('The server did not return a regression version.');
+    await loadScenarioVersions();
+    $('scenario-version').value = String(version.id);
+    state.versionDetail = version;
+    renderScenarioVersionDetail();
+    notice(`Saved regression ${versionTitle(version)}. Review it before running.`);
+  }
   $('plan-form').addEventListener('submit', (event) => {
     event.preventDefault();
     safely(() => submitRun('planning'));
@@ -1321,13 +1790,22 @@
   $('confirm-live').addEventListener('change', updateControls);
   for (const radio of document.querySelectorAll('[name="repair-source"]'))
     radio.addEventListener('change', updateControls);
-  $('simulation-preset').addEventListener('change', () => {
+  $('simulation-family').addEventListener('change', () => {
+    state.familyId = $('simulation-family').value;
     state.simulationPreview = null;
     $('simulation-preview').hidden = true;
-    renderPresetDetails();
+    renderFamilyDetails();
     updateControls();
   });
   $('preview-cases').addEventListener('click', () => safely(previewSimulations));
+  $('scenario-version').addEventListener('change', () => {
+    state.versionDetail = null;
+    renderScenarioVersionDetail();
+    updateControls();
+  });
+  $('inspect-version').addEventListener('click', () => safely(inspectScenarioVersion));
+  $('compare-run').addEventListener('click', () => safely(compareRun));
+  $('save-regression').addEventListener('click', () => safely(saveRegression));
   for (const link of document.querySelectorAll('[data-run-scope]'))
     link.addEventListener('click', () => {
       $('run-scope').value = link.dataset.runScope;
@@ -1486,6 +1964,7 @@
     state.csrf = auth.csrf_token;
     await refreshStatus();
     await refreshSimulations();
+    await loadScenarioVersions();
     await loadRuns();
     await loadMembers();
     const runId = new URL(location.href).searchParams.get('run');

@@ -174,11 +174,26 @@ def _filter_itinerary_window(
 ) -> FilterDecision:
     available = request.context.available_minutes
     duration = candidate.place.metadata.get("expected_duration_minutes")
-    if available is None or not isinstance(duration, (int, float)):
+    if available is not None and isinstance(duration, (int, float)):
+        if not duration <= available:
+            return FilterDecision(passed=False, reason="itinerary_window")
+    maximum = request.constraints.max_travel_minutes
+    if maximum is None:
         return FilterDecision(passed=True)
-    if duration <= available:
-        return FilterDecision(passed=True)
-    return FilterDecision(passed=False, reason="itinerary_window")
+    travel_minutes = candidate.place.metadata.get("travel_minutes")
+    if isinstance(travel_minutes, bool) or not isinstance(travel_minutes, (int, float)):
+        return FilterDecision(passed=False, reason="travel_time_unverified")
+    try:
+        travel_minutes = float(travel_minutes)
+    except (TypeError, ValueError, OverflowError):
+        return FilterDecision(passed=False, reason="travel_time_unverified")
+    if not math.isfinite(travel_minutes) or travel_minutes < 0:
+        return FilterDecision(passed=False, reason="travel_time_unverified")
+    if candidate.place.metadata.get("travel_time_verified") is not True:
+        return FilterDecision(passed=False, reason="travel_time_unverified")
+    if travel_minutes > maximum:
+        return FilterDecision(passed=False, reason="max_travel_minutes")
+    return FilterDecision(passed=True)
 
 
 def _semantic_match(request: RecommendationRequest, place: Place) -> FeatureValue:
@@ -695,6 +710,41 @@ async def _route_annotated_places(
     places, request: RecommendationRequest, routing_provider, *, max_provider_calls: int
 ):
     context = request.context
+    origin = context.route_origin or context.current_location
+    if request.constraints.max_travel_minutes is not None:
+        if not origin or max_provider_calls < 1:
+            return places, 0, 0
+        travel_mode = context.travel_mode or "walking"
+        provider_calls = 0
+        provider_failures = 0
+        route_results = {}
+        for place in places[: min(20, max_provider_calls)]:
+            provider_calls += 1
+            try:
+                route = await routing_provider.route(
+                    origin,
+                    place.address or place.name,
+                    travel_mode=travel_mode,
+                )
+            except Exception:
+                provider_failures += 1
+                continue
+            route_results[place.id] = route
+        annotated = []
+        for place in places:
+            route = route_results.get(place.id)
+            metadata = {
+                **place.metadata,
+                "travel_minutes": getattr(route, "duration_minutes", None),
+                "travel_time_source": getattr(route, "source", None)
+                or getattr(routing_provider, "name", "unknown"),
+                "travel_time_verified": (
+                    getattr(routing_provider, "verified", False) is True
+                    and getattr(route, "verified", False) is True
+                ),
+            }
+            annotated.append(place.model_copy(update={"metadata": metadata}))
+        return annotated, provider_calls, provider_failures
     if not context.route_origin or not context.route_destination:
         return places, 0, 0
     route_intents = {

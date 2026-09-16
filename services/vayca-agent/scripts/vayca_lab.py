@@ -29,6 +29,7 @@ def _int_values(value: str) -> tuple[int, ...]:
 
 def _config(args: argparse.Namespace) -> GeneratedCaseConfig:
     return GeneratedCaseConfig(
+        family_id=args.family,
         seed=args.seed,
         count=args.count,
         arrival_delay_minutes=args.arrival_delays,
@@ -39,6 +40,7 @@ def _config(args: argparse.Namespace) -> GeneratedCaseConfig:
 
 
 def _add_generation_args(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--family", default="delayed_arrival_family_v1")
     parser.add_argument("--seed", type=int, required=True)
     parser.add_argument("--count", type=int, default=3)
     parser.add_argument("--arrival-delays", type=_int_values, default=(20, 40, 60))

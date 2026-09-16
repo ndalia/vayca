@@ -135,50 +135,69 @@
               </div>
             </form>
             <form class="lab-card center-panel" id="repair-form">
-              <p class="lab-eyebrow">02 / replanning</p>
-              <h2>Repair trip</h2>
+              <p class="lab-eyebrow">02 / scenario lifecycle</p>
+              <h2>Evaluate a disruption</h2>
               <p class="center-note">
-                Inspect how VAYCA handles a disruption and preserves protected plans.
+                Choose a family, preview its exact cases, save one immutable version, then run and
+                inspect it.
               </p>
-              <fieldset class="center-options">
+              <fieldset class="center-options" id="repair-source-options">
                 <legend>Scenario source</legend>
                 <label
                   ><input type="radio" name="repair-source" value="fixed" checked /> Fixed reference
                   case</label
                 ><label
-                  ><input type="radio" name="repair-source" value="generated" /> Generated
-                  cases</label
+                  ><input type="radio" name="repair-source" value="generated" /> Generate from a
+                  family</label
+                ><label
+                  ><input type="radio" name="repair-source" value="version" /> Run a saved
+                  version</label
                 >
               </fieldset>
-              <div class="center-controls" id="generated-controls" hidden>
-                <label
-                  >Case count<input
-                    id="case-count"
-                    type="number"
-                    min="1"
-                    step="1"
-                    value="3"
-                    required /></label
-                ><label
-                  >Seed<input id="case-seed" type="number" step="1" value="7" required
-                /></label>
+              <div id="generated-controls" hidden>
+                <div class="center-controls">
+                  <label
+                    >Scenario family<select id="simulation-family" disabled>
+                      <option value="">Loading families…</option>
+                    </select></label
+                  ><label
+                    >Case count<input
+                      id="case-count"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value="3"
+                      required /></label
+                  ><label
+                    >Seed<input id="case-seed" type="number" step="1" value="7" required
+                  /></label>
+                </div>
+                <p class="center-note" id="family-note">Scenario families are loading…</p>
+                <div class="center-actions">
+                  <button class="lab-button" id="preview-cases" type="button" disabled>
+                    Generate preview
+                  </button>
+                </div>
               </div>
-              <div class="center-controls" id="preset-controls" hidden>
-                <label
-                  >Simulation preset<select id="simulation-preset" disabled>
-                    <option value="">Loading presets…</option>
-                  </select></label
-                ><button class="lab-button" id="preview-cases" type="button" disabled>
-                  Preview cases
-                </button>
+              <div id="version-controls" hidden>
+                <div class="center-controls">
+                  <label
+                    >Saved scenario version<select id="scenario-version" disabled>
+                      <option value="">Loading saved versions…</option>
+                    </select></label
+                  ><button class="lab-button" id="inspect-version" type="button" disabled>
+                    Inspect version
+                  </button>
+                </div>
+                <div id="scenario-version-detail" class="center-version-detail" hidden></div>
               </div>
-              <p class="center-note" id="preset-note">Preset coverage is loading…</p>
               <div id="simulation-reference" class="center-reference" hidden></div>
               <div id="simulation-preview" class="center-preview" hidden></div>
+              <p class="center-note" id="version-note">No saved scenario version selected.</p>
               <p class="center-note" id="repair-note">Runs the fixed repair case once.</p>
               <div class="center-actions">
                 <button class="lab-button lab-button-primary" id="run-repair" disabled>
-                  Repair trip
+                  Repair reference case
                 </button>
               </div>
             </form>
@@ -207,6 +226,7 @@
                 <thead>
                   <tr>
                     <th>Run</th>
+                    <th>Scenario</th>
                     <th>Execution</th>
                     <th>Mode / model</th>
                     <th>Visibility</th>
@@ -238,7 +258,42 @@
             </div>
             <p class="center-note" id="run-summary"></p>
             <p class="center-note" id="run-metrics"></p>
+            <p class="center-note" id="run-scope-summary"></p>
             <p class="center-error" id="run-error" hidden></p>
+            <div class="center-actions center-run-actions" id="run-actions" hidden>
+              <div class="center-controls center-regression-controls" id="regression-controls">
+                <label
+                  >Regression title<input
+                    id="regression-title"
+                    maxlength="200"
+                    placeholder="Preserve the observed behavior"
+                /></label>
+                <button class="lab-button" id="save-regression" type="button">
+                  Save regression
+                </button>
+              </div>
+              <div class="center-controls center-compare-controls">
+                <label
+                  >Compare baseline<select id="baseline-run" disabled>
+                    <option value="">Loading accessible runs…</option>
+                  </select></label
+                ><button class="lab-button" id="compare-run" type="button" disabled>
+                  Compare baseline
+                </button>
+              </div>
+            </div>
+            <section
+              class="center-comparison"
+              id="run-comparison"
+              aria-live="polite"
+              hidden
+            ></section>
+            <section
+              class="center-advice"
+              id="advice-panel"
+              aria-labelledby="advice-title"
+              hidden
+            ></section>
             <div class="center-controls" id="batch-navigation" hidden>
               <label>Batch case<select id="batch-case"></select></label>
               <p class="center-note" id="case-summary" aria-live="polite"></p>

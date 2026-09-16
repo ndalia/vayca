@@ -197,7 +197,7 @@ async def memory_reply(repo, envelope, conversation):
         conversation.metadata_json = {**conversation.metadata_json, "pending_memory": None}
         await save_memory(repo, envelope, key, value)
         return f"Saved {value}." + (
-            " This saves your preference; automated reminders are not enabled yet."
+            " Quiet hours apply to opted-in flight alerts; saving them does not enable reminders."
             if key == "quiet_hours"
             else ""
         )

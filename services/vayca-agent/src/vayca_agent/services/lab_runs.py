@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Mapping
 from contextlib import asynccontextmanager, nullcontext
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta
@@ -25,13 +25,15 @@ from sqlalchemy import (
 from sqlalchemy.orm import aliased
 
 from vayca_agent.db.lab_runs import LabRun
-from vayca_agent.lab.models import GeneratedCaseConfig
+from vayca_agent.db.lab_scenarios import LabScenarioVersion
+from vayca_agent.lab.models import GeneratedCaseConfig, Scenario
 from vayca_agent.lab.runner import run_batch, run_case
 from vayca_agent.lab.scenario import FixtureValidationError, load_reference_bundle
 from vayca_agent.lab.trace import json_safe
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.evaluation_budget import EvaluationBudgetExceeded, evaluation_budget_scope
 from vayca_agent.services.lab_evidence import release_versions
+from vayca_agent.services.lab_scenarios import scenario_fingerprint
 from vayca_agent.services.modeling import ModelRouter, ModelTier
 
 TERMINAL_STATUSES = frozenset(
@@ -52,6 +54,7 @@ def _view(row: LabRun, *, artifacts: bool = True) -> dict[str, Any]:
             "kind",
             "mode",
             "model",
+            "scenario_version_id",
             "status",
             "configuration",
             "session_id",
@@ -70,6 +73,17 @@ def _view(row: LabRun, *, artifacts: bool = True) -> dict[str, Any]:
         else None
     )
     result["model_calls"] = row.artifacts.get("model_calls")
+    result["scenario_version_title"] = row.artifacts.get("scenario_version_title")
+    scenario = row.artifacts.get("scenario", {})
+    result["family_id"] = (
+        row.artifacts.get("family_id")
+        or (scenario.get("family_id") if isinstance(scenario, Mapping) else None)
+        or (
+            row.configuration.get("family_id", "delayed_arrival_family_v1")
+            if row.kind in {"replanning", "batch"} and row.scenario_version_id is None
+            else None
+        )
+    )
     if artifacts:
         result["artifacts"] = row.artifacts
     return result
@@ -126,11 +140,15 @@ class LabRuns:
         configuration: dict[str, Any],
         model: str | None = None,
         visibility: str = "personal",
+        scenario_version_id: UUID | None = None,
+        member_role: str = "member",
     ) -> dict[str, Any]:
         if visibility not in {"personal", "team"} or mode not in {"offline", "live"}:
             raise ValueError("invalid visibility or mode")
         if kind not in {"planning", "replanning", "batch"}:
             raise ValueError("invalid run kind")
+        if scenario_version_id is not None and kind != "replanning":
+            raise ValueError("scenario versions are only valid for replanning runs")
         if mode == "live" and model not in self.allowed_models:
             raise ValueError("model is not server-allowlisted")
         config = json.loads(json.dumps(configuration, allow_nan=False))
@@ -148,13 +166,33 @@ class LabRuns:
             generated = GeneratedCaseConfig.model_validate(config)
             config = generated.model_dump(mode="json")
             count = generated.count
-        elif (
-            set(config) - {"case_id"}
-            or config.get("case_id", "delayed_arrival_001") != "delayed_arrival_001"
+        elif set(config) - {"case_id"} or (
+            scenario_version_id is None
+            and config.get("case_id", "delayed_arrival_001") != "delayed_arrival_001"
         ):
-            raise ValueError("only the reference replanning case is supported")
+            raise ValueError("only the reference or saved replanning case is supported")
         versions = await asyncio.to_thread(release_versions)
+        scenario_metadata: dict[str, Any] = {}
+        scenario_fingerprint_value: str | None = None
         async with self.session_factory() as session, session.begin():
+            if scenario_version_id is not None:
+                saved = await session.scalar(
+                    select(LabScenarioVersion).where(
+                        LabScenarioVersion.workspace_id == workspace_id,
+                        LabScenarioVersion.id == scenario_version_id,
+                    )
+                )
+                if saved is None or (
+                    member_role != "owner"
+                    and saved.owner_id != owner_id
+                    and saved.visibility != "team"
+                ):
+                    raise ValueError("scenario version is not accessible")
+                scenario_metadata = {
+                    "scenario_version_title": saved.title,
+                    "family_id": saved.scenario.get("family_id"),
+                }
+                scenario_fingerprint_value = saved.fingerprint
             if session_id is not None:
                 previous = await session.scalar(
                     select(LabRun.id)
@@ -181,11 +219,22 @@ class LabRuns:
                 kind=kind,
                 mode=mode,
                 model=model if mode == "live" else None,
+                scenario_version_id=scenario_version_id,
                 configuration=config,
                 session_id=session_id,
                 reservation_usd=amount,
                 admission_date=day,
-                artifacts={"cost": None, "cost_status": "unavailable", "versions": versions},
+                artifacts={
+                    "cost": None,
+                    "cost_status": "unavailable",
+                    "versions": versions,
+                    **scenario_metadata,
+                    **(
+                        {"scenario_fingerprint": scenario_fingerprint_value}
+                        if scenario_fingerprint_value is not None
+                        else {}
+                    ),
+                },
             )
             session.add(row)
             await session.flush()
@@ -347,6 +396,14 @@ class LabRuns:
             cancelled = False
             try:
                 async with asyncio.timeout(self._timeout(row)):
+                    row.artifacts = {
+                        **row.artifacts,
+                        "execution_versions": await asyncio.to_thread(release_versions),
+                    }
+                    artifacts = dict(row.artifacts)
+                    if not await self._save(row, artifacts):
+                        counts["interrupted"] = counts.get("interrupted", 0) + 1
+                        continue
                     if row.mode == "live" and row.model not in self.allowed_models:
                         status = "skipped"
                         artifacts["error_code"] = "MODEL_NOT_ALLOWED"
@@ -459,18 +516,152 @@ class LabRuns:
                         "completed",
                     )
                 else:
-                    bundle = load_reference_bundle()
+                    if row.scenario_version_id is not None:
+                        scenario = await self._load_scenario_version(row)
+                        expectations = None
+                    else:
+                        bundle = load_reference_bundle()
+                        scenario = bundle.scenario
+                        expectations = bundle.expectations
                     row.artifacts = {
                         **row.artifacts,
-                        "scenario": bundle.scenario.model_dump(mode="json"),
+                        "scenario": scenario.model_dump(mode="json"),
+                        "scenario_fingerprint": scenario_fingerprint(scenario),
                     }
-                    result = await run_case(
-                        bundle.scenario, expectations=bundle.expectations, **options
-                    )
+                    result = await run_case(scenario, expectations=expectations, **options)
                     status = result.record.status
             finally:
                 row.artifacts = {**row.artifacts, "files": _read_artifacts(output)}
             return status, row.artifacts
+
+    async def _load_scenario_version(self, row: LabRun) -> Scenario:
+        async with self.session_factory() as session:
+            saved = await session.scalar(
+                select(LabScenarioVersion).where(
+                    LabScenarioVersion.workspace_id == row.workspace_id,
+                    LabScenarioVersion.id == row.scenario_version_id,
+                )
+            )
+        if saved is None:
+            raise FixtureValidationError("saved scenario version is unavailable")
+        try:
+            scenario = Scenario.model_validate(saved.scenario)
+            actual_fingerprint = scenario_fingerprint(scenario)
+        except ValueError as exc:
+            raise FixtureValidationError("saved scenario version is invalid") from exc
+        if actual_fingerprint != saved.fingerprint:
+            raise FixtureValidationError("saved scenario version fingerprint mismatch")
+        return scenario
+
+
+def _run_scenario(run: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    artifacts = run.get("artifacts")
+    scenario = artifacts.get("scenario") if isinstance(artifacts, Mapping) else None
+    return scenario if isinstance(scenario, Mapping) else None
+
+
+def _run_findings(run: Mapping[str, Any]) -> dict[str, str | None] | None:
+    artifacts = run.get("artifacts")
+    files = artifacts.get("files") if isinstance(artifacts, Mapping) else None
+    evaluation = files.get("evaluation.json") if isinstance(files, Mapping) else None
+    if not isinstance(evaluation, Mapping) or evaluation.get("status") != "completed":
+        return None
+    findings = evaluation.get("findings")
+    if not isinstance(findings, list):
+        return None
+    result: dict[str, str | None] = {}
+    for finding in findings:
+        if (
+            not isinstance(finding, Mapping)
+            or not isinstance(finding.get("check_id"), str)
+            or finding["check_id"] in result
+        ):
+            return None
+        result[finding["check_id"]] = (
+            str(finding["status"]) if finding.get("status") is not None else None
+        )
+    return result
+
+
+def _finding_change(baseline: str | None, candidate: str | None) -> str:
+    if baseline == candidate:
+        return "unchanged"
+    if baseline is None:
+        return "added"
+    if candidate is None:
+        return "removed"
+    if baseline == "failed" and candidate == "passed":
+        return "improved"
+    if baseline == "passed" and candidate == "failed":
+        return "regressed"
+    return "evidence_changed"
+
+
+def compare_run_views(baseline: Mapping[str, Any], candidate: Mapping[str, Any]) -> dict[str, Any]:
+    """Compare one-case replanning evidence only when its immutable input matches."""
+
+    baseline_id = str(baseline.get("id", ""))
+    candidate_id = str(candidate.get("id", ""))
+    comparison: dict[str, Any] = {
+        "comparable": False,
+        "reason": None,
+        "baseline_run_id": baseline_id,
+        "candidate_run_id": candidate_id,
+        "findings": [],
+        "scores_available": False,
+    }
+    if baseline.get("kind") != "replanning" or candidate.get("kind") != "replanning":
+        comparison["reason"] = "only_replanning_runs_are_comparable"
+        return comparison
+    if baseline.get("status") != "completed" or candidate.get("status") != "completed":
+        comparison["reason"] = "runs_must_be_completed"
+        return comparison
+    baseline_scenario = _run_scenario(baseline)
+    candidate_scenario = _run_scenario(candidate)
+    if baseline_scenario is None or candidate_scenario is None:
+        comparison["reason"] = "scenario_snapshot_unavailable"
+        return comparison
+    try:
+        baseline_fingerprint = scenario_fingerprint(baseline_scenario)
+        candidate_fingerprint = scenario_fingerprint(candidate_scenario)
+    except ValueError:
+        comparison["reason"] = "scenario_snapshot_invalid"
+        return comparison
+    comparison["baseline_fingerprint"] = baseline_fingerprint
+    comparison["candidate_fingerprint"] = candidate_fingerprint
+    if baseline_fingerprint != candidate_fingerprint:
+        comparison["reason"] = "scenario_fingerprint_mismatch"
+        return comparison
+    baseline_findings = _run_findings(baseline)
+    candidate_findings = _run_findings(candidate)
+    from vayca_agent.lab.evaluation import CHECKS
+
+    if (
+        baseline_findings is None
+        or candidate_findings is None
+        or not set(CHECKS).issubset(baseline_findings)
+        or not set(CHECKS).issubset(candidate_findings)
+        or any(value not in {"passed", "failed"} for value in baseline_findings.values())
+        or any(value not in {"passed", "failed"} for value in candidate_findings.values())
+    ):
+        comparison["reason"] = "evaluation_unavailable"
+        return comparison
+    comparison["comparable"] = True
+    comparison["reason"] = "exact_scenario_match"
+    comparison["scores_available"] = True
+    comparison["scenario_fingerprint"] = baseline_fingerprint
+    comparison["findings"] = [
+        {
+            "check_id": check_id,
+            "baseline": baseline_findings.get(check_id),
+            "candidate": candidate_findings.get(check_id),
+            "change": _finding_change(
+                baseline_findings.get(check_id), candidate_findings.get(check_id)
+            ),
+        }
+        for check_id in sorted(set(baseline_findings) | set(candidate_findings))
+    ]
+    return comparison
 
 
 def _read_artifacts(directory: Path) -> dict[str, Any]:

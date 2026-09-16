@@ -260,11 +260,115 @@
   font-size: 12px;
 }
 .center-reference,
-.center-preview {
+.center-preview,
+.center-version-detail,
+.center-comparison,
+.center-advice {
   margin: 12px 0;
   padding: 12px;
   background: var(--lab-raised);
   border: 1px solid var(--lab-border);
+}
+.center-version-detail {
+  overflow-wrap: anywhere;
+}
+.center-version-detail h3,
+.center-comparison h3,
+.center-advice h3 {
+  margin: 0 0 10px;
+  color: var(--lab-text);
+  font-size: 14px;
+}
+.center-version-detail dl,
+.center-comparison dl {
+  display: grid;
+  grid-template-columns: minmax(90px, 0.35fr) minmax(0, 1fr);
+  gap: 8px 14px;
+  margin: 0;
+  font-size: 12px;
+}
+.center-version-detail dt,
+.center-comparison dt {
+  color: var(--lab-muted);
+}
+.center-version-detail dd,
+.center-comparison dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.center-preview-choice {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  margin-top: 12px;
+  color: var(--lab-text);
+  font-size: 12px;
+}
+.center-preview-choice input {
+  margin-top: 2px;
+}
+.center-preview-save {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 12px;
+  margin-top: 16px;
+  padding-top: 14px;
+  border-top: 1px solid var(--lab-border);
+}
+.center-preview-save label {
+  min-width: 0;
+}
+.center-run-actions {
+  align-items: end;
+  justify-content: space-between;
+  padding: 12px 0;
+  border-top: 1px solid var(--lab-border);
+  border-bottom: 1px solid var(--lab-border);
+}
+.center-regression-controls,
+.center-compare-controls {
+  flex: 1 1 280px;
+  margin: 0;
+}
+.center-comparison[hidden],
+.center-advice[hidden] {
+  display: none;
+}
+.center-comparison.is-not-comparable {
+  border-color: var(--lab-warn, var(--lab-border));
+}
+.center-comparison .center-comparison-status {
+  margin: 0 0 10px;
+  color: var(--lab-accent);
+  font-weight: 600;
+}
+.center-comparison.is-not-comparable .center-comparison-status {
+  color: var(--lab-muted);
+}
+.center-comparison .center-record,
+.center-advice .center-record {
+  margin-top: 10px;
+  margin-bottom: 0;
+}
+.center-advice > p {
+  margin: 6px 0;
+}
+.center-advice .center-record h4 {
+  margin: 0 0 8px;
+  color: var(--lab-text);
+  font-size: 13px;
+}
+.center-advice .center-record p {
+  margin: 6px 0;
+}
+.center-advice .center-advice-badge {
+  display: inline-block;
+  margin-bottom: 8px;
+  color: var(--lab-faint);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
 }
 .center-preview h3 {
   margin: 0 0 12px;
@@ -408,6 +512,16 @@
   .run-center .lab-nav {
     display: flex;
     flex-wrap: wrap;
+    align-items: flex-start;
+  }
+  .run-center .center-owner-nav,
+  .run-center .center-nav-group {
+    display: flex;
+    flex-wrap: wrap;
+    width: 100%;
+  }
+  .run-center .center-nav-label {
+    width: 100%;
   }
   .run-center .lab-nav-item {
     width: auto;
@@ -439,6 +553,16 @@
   }
   .center-record dd {
     margin-bottom: 8px;
+  }
+  .center-preview-save {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .center-run-actions {
+    align-items: stretch;
+  }
+  .center-version-detail dl,
+  .center-comparison dl {
+    grid-template-columns: 1fr;
   }
   .center-section,
   .center-panel,

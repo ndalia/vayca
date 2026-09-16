@@ -283,9 +283,10 @@ async def test_named_itinerary_overrides_active_trip(engine):
 
         context = json.loads(kwargs["input"][1]["content"])
         calls.append(context)
-        assert context["trip_interests"] == (
-            "Art" if len(calls) == 3 else "Museums and food, under $40, no hiking"
-        )
+        if "within 20 minutes" not in context["query"]:
+            assert context["trip_interests"] == (
+                "Art" if len(calls) == 3 else "Museums and food, under $40, no hiking"
+            )
         option = Option(
             title="Museum",
             kind="dining" if "eat" in context["query"].casefold() else "activity",
@@ -342,6 +343,14 @@ async def test_named_itinerary_overrides_active_trip(engine):
         envelope.model_copy(update={"text": "Where should we eat in Seattle?"})
     )
     assert calls[-1]["query"] == "Where should we eat in Seattle?"
+    unverified_route = await runtime._trip_query_reply(
+        envelope.model_copy(update={"text": "Recommend a museum within 20 minutes in Seattle"})
+    )
+    assert "couldn't verify travel times" in unverified_route
+    assert "starting point" in unverified_route
+    assert "No plans were changed" in unverified_route
+    assert "1. Museum" not in unverified_route
+    assert "which idea to add" not in unverified_route
 
 
 @pytest.mark.asyncio
@@ -1342,7 +1351,9 @@ async def test_personal_memory_and_booking_evidence_are_scoped(engine):
     )
     assert "Saved SFO" in await ask(own, "Change my home airport to SFO")
     assert "timezone" in await ask(own, "Set my quiet hours to 99:00-07:00 Mars/Olympus")
-    assert "not enabled" in await ask(own, "Set my quiet hours to 22:00-07:00 America/Los_Angeles")
+    assert "does not enable" in await ask(
+        own, "Set my quiet hours to 22:00-07:00 America/Los_Angeles"
+    )
     runtime = Runtime(ApplicationCoordinator(factory), None)  # memory survives restart
     remembered = await ask(own, "What do you remember about me?")
     assert "window" in remembered and "aisle" not in remembered and "SFO" in remembered
@@ -1721,13 +1732,82 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
 
 
 @pytest.mark.asyncio
-async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -> None:
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "standalone",
+        "owned",
+        "quiet",
+        "invalid_quiet",
+        "cooldown",
+        "send_valid",
+        "send_opt_out",
+        "send_paused",
+        "send_owner",
+        "send_recipient",
+        "send_item",
+        "send_stale",
+        "send_future",
+        "send_superseded",
+        "send_replay",
+        "send_legacy",
+        "send_invalid",
+        "send_refreshed",
+        "send_deleted",
+        "send_relinked",
+        "send_user",
+        "send_tenant",
+        "send_retry",
+        "send_lock_wait",
+        "send_window_closed",
+        "send_window_missing",
+        "send_window_outbound",
+        "send_window_future",
+        "send_window_peer",
+        "send_window_sender",
+        "send_window_internal",
+        "send_window_retry",
+        "send_template_unverified",
+        "other_owner",
+        "other_trip",
+        "missing_item",
+        "malformed_item",
+        "different_flight",
+        "not_flight",
+        "paused",
+    ],
+)
+async def test_opted_in_flight_alert_is_outbox_idempotent(
+    engine: AsyncEngine, scope, monkeypatch
+) -> None:
     factory = create_session_factory(engine)
-    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    now = datetime.now(UTC)
     async with factory() as session:
         repo = Repository(session)
         tenant = await repo.create_tenant("flight-alerts", "Flight alerts")
         user = await repo.create_user(tenant.id, display_name="Traveler")
+        other = await repo.create_user(tenant.id, display_name="Other traveler")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="Monitored trip",
+            starts_on=date(2026, 9, 2),
+            ends_on=date(2026, 9, 3),
+        )
+        other_trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="Other trip",
+            starts_on=date(2026, 9, 2),
+            ends_on=date(2026, 9, 3),
+        )
+        item = await repo.create_trip_item(
+            tenant.id,
+            trip_id=trip.id,
+            kind=TripItemKind.FLIGHT,
+            title="UA218",
+            external_id="UA 218",
+        )
         identity = await repo.create_channel_identity(
             tenant.id,
             provider="whatsapp",
@@ -1735,7 +1815,7 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
             external_identity="+15555550123",
             user_id=user.id,
         )
-        await repo.create_conversation(
+        conversation = await repo.create_conversation(
             tenant.id,
             owner_user_id=user.id,
             channel_identity_id=identity.id,
@@ -1744,12 +1824,52 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
             external_thread_id="+15555550123",
             metadata={"reminder_delivery_enabled": True},
         )
+        inbound = await repo.append_message(
+            tenant.id,
+            conversation_id=conversation.id,
+            text="Monitor my flight",
+            sender=identity.external_identity,
+            sender_user_id=user.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            occurred_at=now - timedelta(hours=1),
+        )
         subscription = await repo.create_monitoring_subscription(
             tenant.id,
             provider="aerodatabox",
             subject="UA218#2026-09-02",
             user_id=user.id,
+            trip_id=None if scope == "standalone" else trip.id,
+            metadata={"trip_item_id": str(item.id)},
         )
+        if scope == "other_owner":
+            trip.owner_user_id = other.id
+        elif scope == "other_trip":
+            item.trip_id = other_trip.id
+        elif scope == "missing_item":
+            await session.delete(item)
+        elif scope == "malformed_item":
+            subscription.metadata_json = {"trip_item_id": "invalid"}
+        elif scope == "different_flight":
+            item.external_id = "UA999"
+        elif scope == "not_flight":
+            item.kind = TripItemKind.HOTEL
+        elif scope == "paused":
+            subscription.status = "paused"
+        if scope in {"quiet", "invalid_quiet"}:
+            clock = datetime.now(UTC)
+            start = (clock - timedelta(hours=1)).strftime("%H:%M")
+            end = (clock + timedelta(hours=1)).strftime("%H:%M")
+            await repo.set_preference(
+                tenant.id,
+                user_id=user.id,
+                preference_key="quiet_hours",
+                value={
+                    "text": f"{start}–{end} UTC" if scope == "quiet" else "invalid",
+                    "confirmed": True,
+                },
+                source="user_explicit",
+            )
         await repo.record_monitoring_observation(
             tenant.id,
             subscription_id=subscription.id,
@@ -1779,10 +1899,21 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
         status=current.status,
         observed_at=now,
         previous_payload={"status": "scheduled", "delay_minutes": 0},
+        state_sequence=1,
     )
+    async with factory() as session, session.begin():
+        canonical = await session.get(MonitoringSubscription, subscription.id)
+        canonical.last_state_sequence = 1
+        canonical.last_state_fingerprint = "after"
+        canonical.last_state_payload = current.model_dump(mode="json")
     notifier = FlightAlertNotifier(factory)
-    assert await notifier.notify(change) is True
-    assert await notifier.notify(change) is False
+    allowed = scope in {"standalone", "owned", "quiet", "cooldown"} or scope.startswith("send_")
+    if scope == "invalid_quiet":
+        with pytest.raises(ValueError):
+            await notifier.notify(change)
+    else:
+        assert await notifier.notify(change) is allowed
+        assert await notifier.notify(change) is False
 
     async with factory() as session:
         deliveries = list(await session.scalars(select(OutboundDelivery)))
@@ -1792,10 +1923,198 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
                 select(AuditLog).where(AuditLog.event_type == "agent.flight_alert_queued")
             )
         )
-    assert len(deliveries) == 1
-    assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
+    assert len(deliveries) == int(allowed)
+    if allowed:
+        assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
     assert len(observations) == 1
-    assert len(audits) == 1
+    assert len(audits) == int(allowed)
+    if scope.startswith("send_"):
+        from vayca_agent.services.outbox import dispatch
+
+        if scope == "send_lock_wait":
+            from vayca_agent.services import flight_alerts
+
+            original = flight_alerts._alert_recipient
+
+            class AfterLockWait(datetime):
+                @classmethod
+                def now(cls, tz=None):
+                    return now + timedelta(minutes=16)
+
+            async def delayed_recipient(repo, subscription):
+                identity = await original(repo, subscription)
+                monkeypatch.setattr(flight_alerts, "datetime", AfterLockWait)
+                return identity
+
+            monkeypatch.setattr(flight_alerts, "_alert_recipient", delayed_recipient)
+        if scope in {"send_retry", "send_window_retry"}:
+            from types import SimpleNamespace
+
+            import httpx
+
+            async def connect_failure(message):
+                raise httpx.ConnectError("synthetic connection failure")
+
+            assert (
+                await dispatch(
+                    factory,
+                    ChannelRegistry({"whatsapp": SimpleNamespace(send=connect_failure)}),
+                    tenant.id,
+                    deliveries[0].id,
+                )
+                == "retry"
+            )
+        async with factory() as session, session.begin():
+            canonical = await session.get(MonitoringSubscription, subscription.id)
+            queued = await session.get(OutboundDelivery, deliveries[0].id)
+            if scope in {"send_opt_out", "send_retry"}:
+                conversation = await session.scalar(select(Conversation))
+                conversation.metadata_json = {"reminder_delivery_enabled": False}
+                queued.available_at = datetime.now(UTC)
+            elif scope == "send_paused":
+                canonical.status = "paused"
+            elif scope == "send_owner":
+                linked_trip = await session.get(type(trip), trip.id)
+                linked_trip.owner_user_id = other.id
+            elif scope == "send_recipient":
+                channel_identity = await session.get(type(identity), identity.id)
+                channel_identity.external_identity = "+15555550999"
+            elif scope == "send_item":
+                linked_item = await session.get(type(item), item.id)
+                linked_item.external_id = "UA999"
+            elif scope in {"send_stale", "send_future"}:
+                evidence_at = now + timedelta(minutes=-16 if scope == "send_stale" else 6)
+                canonical.last_state_payload = {
+                    **canonical.last_state_payload,
+                    "last_updated": evidence_at.isoformat(),
+                    "fetched_at": datetime.now(UTC).isoformat(),
+                }
+            elif scope in {"send_superseded", "send_replay"}:
+                canonical.last_state_sequence = 3
+                if scope == "send_superseded":
+                    canonical.last_state_fingerprint = "new-state"
+            elif scope == "send_legacy":
+                queued.message = {
+                    **queued.message,
+                    "metadata": {
+                        k: v
+                        for k, v in queued.message["metadata"].items()
+                        if k != "flight_alert_version"
+                    },
+                }
+            elif scope == "send_invalid":
+                canonical.last_state_payload = {}
+            elif scope == "send_refreshed":
+                canonical.last_state_payload = {
+                    **canonical.last_state_payload,
+                    "observed_at": (now - timedelta(hours=1)).isoformat(),
+                    "last_updated": datetime.now(UTC).isoformat(),
+                }
+            elif scope == "send_deleted":
+                await session.delete(canonical)
+            elif scope == "send_relinked":
+                canonical.trip_id = other_trip.id
+            elif scope == "send_user":
+                canonical.user_id = other.id
+            elif scope == "send_tenant":
+                queued.message = {**queued.message, "tenant_id": str(uuid4())}
+            elif scope.startswith("send_window_"):
+                message = await session.get(type(inbound), inbound.id)
+                if scope == "send_window_missing":
+                    await session.delete(message)
+                elif scope in {"send_window_closed", "send_window_retry"}:
+                    message.occurred_at = now - timedelta(hours=24)
+                    queued.available_at = datetime.now(UTC)
+                elif scope == "send_window_outbound":
+                    message.direction = "outbound"
+                elif scope == "send_window_future":
+                    message.occurred_at = now + timedelta(minutes=1)
+                elif scope == "send_window_peer":
+                    message.sender_user_id = other.id
+                elif scope == "send_window_sender":
+                    message.sender = "+15555550999"
+                elif scope == "send_window_internal":
+                    message.provider = "internal"
+            elif scope == "send_template_unverified":
+                queued.message = {
+                    **queued.message,
+                    "metadata": {
+                        **queued.message["metadata"],
+                        "whatsapp_template": {"name": "not_verified"},
+                    },
+                }
+        console = ConsoleChannelAdapter()
+        channels = ChannelRegistry({"whatsapp": console})
+        valid = scope in {"send_valid", "send_refreshed"}
+        expected = "accepted" if valid else "failed"
+        assert await dispatch(factory, channels, tenant.id, deliveries[0].id) == expected
+        assert await dispatch(factory, channels, tenant.id, deliveries[0].id) == expected
+        assert len(console.messages) == int(valid)
+        async with factory() as session:
+            queued = await session.get(OutboundDelivery, deliveries[0].id)
+            assert queued.attempts == int(valid or scope in {"send_retry", "send_window_retry"})
+            if not valid:
+                assert queued.last_error_code.startswith("FLIGHT_ALERT_")
+                if scope.startswith("send_window_"):
+                    assert queued.last_error_code == "FLIGHT_ALERT_WHATSAPP_TEMPLATE_REQUIRED"
+                if scope == "send_template_unverified":
+                    assert queued.last_error_code == "FLIGHT_ALERT_WHATSAPP_TEMPLATE_UNVERIFIED"
+    if scope == "invalid_quiet":
+        async with factory() as session, session.begin():
+            current_subscription = await session.get(MonitoringSubscription, subscription.id)
+            assert "last_delay_alert_available_at" not in current_subscription.metadata_json
+            await Repository(session).set_preference(
+                tenant.id,
+                user_id=user.id,
+                preference_key="quiet_hours",
+                value={"text": "00:00–00:00 UTC", "confirmed": True},
+                source="user_explicit",
+            )
+        assert await notifier.notify(change)
+    if scope in {"quiet", "cooldown"}:
+        from dataclasses import replace
+
+        from vayca_agent.services.outbox import dispatch, drain_once
+
+        console = ConsoleChannelAdapter()
+        channels = ChannelRegistry({"whatsapp": console})
+        if scope == "quiet":
+            assert deliveries[0].available_at > datetime.now(UTC) + timedelta(minutes=50)
+            assert await drain_once(factory, channels, tenant.id) == {}
+            assert console.messages == []
+            assert deliveries[0].expires_at <= datetime.now(UTC) + timedelta(hours=23)
+            async with factory() as session, session.begin():
+                expired = await session.get(OutboundDelivery, deliveries[0].id)
+                expired.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            assert await dispatch(factory, channels, tenant.id, deliveries[0].id) == "expired"
+            assert console.messages == []
+        else:
+            assert await drain_once(factory, channels, tenant.id) == {"accepted": 1}
+            next_change = replace(change, fingerprint="second", state_sequence=2)
+            assert await notifier.notify(next_change)
+            assert not await notifier.notify(next_change)
+            async with factory() as session:
+                queued = list(
+                    await session.scalars(
+                        select(OutboundDelivery).order_by(OutboundDelivery.available_at)
+                    )
+                )
+            assert len(queued) == 2
+            assert queued[1].available_at == deliveries[0].available_at + timedelta(minutes=5)
+            cancelled = replace(
+                change,
+                fingerprint="cancel",
+                state_sequence=3,
+                observation=current.model_copy(update={"cancelled": True, "status": "cancelled"}),
+            )
+            async with factory() as session, session.begin():
+                canonical = await session.get(MonitoringSubscription, subscription.id)
+                canonical.last_state_sequence = 3
+                canonical.last_state_fingerprint = "cancel"
+                canonical.last_state_payload = cancelled.observation.model_dump(mode="json")
+            assert await notifier.notify(cancelled)
+            assert await drain_once(factory, channels, tenant.id) == {"accepted": 1}
+            assert len(console.messages) == 2
 
 
 @pytest.mark.asyncio
@@ -1806,7 +2125,7 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
     from vayca_agent.workers.monitor import MonitorWorker
 
     factory = create_session_factory(engine)
-    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    now = datetime.now(UTC)
     async with factory() as session:
         repo = Repository(session)
         tenant = await repo.create_tenant("synthetic-flight-monitor", "Synthetic flight monitor")
@@ -1818,7 +2137,7 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
             external_identity="+15555550124",
             user_id=user.id,
         )
-        await repo.create_conversation(
+        conversation = await repo.create_conversation(
             tenant.id,
             owner_user_id=user.id,
             channel_identity_id=identity.id,
@@ -1826,6 +2145,16 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
             channel=Channel.WHATSAPP,
             external_thread_id="synthetic-flight-monitor",
             metadata={"reminder_delivery_enabled": True},
+        )
+        await repo.append_message(
+            tenant.id,
+            conversation_id=conversation.id,
+            text="Monitor my flight",
+            sender=identity.external_identity,
+            sender_user_id=user.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            occurred_at=now,
         )
         subscription = await repo.create_monitoring_subscription(
             tenant.id,
@@ -1905,7 +2234,7 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
         )
         current.monitor_claim_token = uuid4()
         current.monitor_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
-    provider.observations["UA218"] = flight("B12", now + timedelta(minutes=6))
+    provider.observations["UA218"] = flight("B12", now + timedelta(seconds=299))
     concurrent = await asyncio.gather(
         MonitorWorker(factory, registry, on_change=notifier.notify).poll_once(
             tenant.id, at=now + timedelta(seconds=6)
@@ -1919,9 +2248,10 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
 
     console = ConsoleChannelAdapter()
     assert await drain_once(factory, ChannelRegistry({"whatsapp": console}), tenant.id) == {
-        "accepted": 3
+        "accepted": 1,
+        "failed": 2,
     }
-    assert len(console.messages) == 3
+    assert len(console.messages) == 1
 
     async with factory() as session:
         observations = list(
@@ -2132,7 +2462,7 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
     from vayca_agent.workers.monitor import MonitorWorker
 
     factory = create_session_factory(engine)
-    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    now = datetime.now(UTC)
 
     async with factory() as session:
         repo = Repository(session)
@@ -2145,7 +2475,7 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
             external_identity="+15555550124",
             user_id=user_a.id,
         )
-        await repo.create_conversation(
+        conversation_a = await repo.create_conversation(
             tenant_a.id,
             owner_user_id=user_a.id,
             channel_identity_id=identity_a.id,
@@ -2153,6 +2483,16 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
             channel=Channel.WHATSAPP,
             external_thread_id="flight-matrix-a",
             metadata={"reminder_delivery_enabled": True},
+        )
+        await repo.append_message(
+            tenant_a.id,
+            conversation_id=conversation_a.id,
+            text="Monitor my flight",
+            sender=identity_a.external_identity,
+            sender_user_id=user_a.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            occurred_at=now,
         )
         subscription_a = await repo.create_monitoring_subscription(
             tenant_a.id,
@@ -2242,7 +2582,8 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
     console_a = ConsoleChannelAdapter()
     console_b = ConsoleChannelAdapter()
     assert await drain_once(factory, ChannelRegistry({"whatsapp": console_a}), tenant_a.id) == {
-        "accepted": 3
+        "accepted": 1,
+        "failed": 2,
     }
     assert await drain_once(factory, ChannelRegistry({"whatsapp": console_b}), tenant_b.id) == {}
 
@@ -2280,12 +2621,83 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
     assert len(observations_a) == 4 and len(observations_b) == 4
     assert len(deliveries) == 3
     assert {delivery.tenant_id for delivery in deliveries} == {tenant_a.id}
-    assert len(console_a.messages) == 3 and console_b.messages == []
-    assert "delayed" in console_a.messages[0].text
-    assert "cancelled" in console_a.messages[1].text
-    assert "diverted" in console_a.messages[2].text
+    assert len(console_a.messages) == 1 and console_b.messages == []
+    assert "diverted" in console_a.messages[0].text
     assert current_a.last_state_payload["status"] == "diverted"
     assert current_b.last_state_payload["status"] == "diverted"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("push", [False, True])
+async def test_monitor_rejects_stale_evidence_and_recovers(engine, push):
+    from vayca_agent.providers.fake import FakeFlightProvider
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    now = datetime(2026, 9, 2, 12, tzinfo=UTC)
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("freshness", "Freshness")
+        subscription = await repo.create_monitoring_subscription(
+            tenant.id, provider="fake", subject="UA218", interval_seconds=1
+        )
+        await session.commit()
+    baseline = FlightObservation(
+        flight_number="UA218",
+        observed_at=now,
+        status="scheduled",
+        departure_gate="A4",
+        source="fake",
+    )
+    provider = FakeFlightProvider()
+    registry = ProviderRegistry()
+    registry.register("flight", "fake", provider)
+    callbacks = []
+
+    async def on_change(change, repo):
+        callbacks.append(change)
+
+    worker = MonitorWorker(factory, registry, on_change=on_change)
+
+    async def observe(value, at):
+        if push:
+            return await worker.handle_provider_event(tenant.id, subscription.id, value, at=at)
+        provider.observations["UA218"] = value
+        return (await worker.poll_once(tenant.id, at=at))[0]
+
+    assert not (await observe(baseline, now)).changed
+    for index, (updates, expected) in enumerate(
+        [
+            ({"observed_at": now - timedelta(minutes=1)}, "provider_out_of_order"),
+            ({"last_updated": now - timedelta(minutes=16), "fetched_at": now}, "provider_stale"),
+            ({"observed_at": now + timedelta(minutes=6)}, "provider_future_timestamp"),
+        ],
+        start=1,
+    ):
+        rejected = await observe(
+            baseline.model_copy(update={"departure_gate": "OLD", **updates}),
+            now + timedelta(seconds=index),
+        )
+        assert rejected.status == expected
+        assert not rejected.changed and rejected.observation is None
+    assert callbacks == []
+    async with factory() as session:
+        current = await session.get(MonitoringSubscription, subscription.id)
+        assert current.last_state_payload["departure_gate"] == "A4"
+        assert current.last_state_sequence == 1
+        rows = list(await session.scalars(select(MonitoringObservation)))
+        assert len(rows) == 4
+        assert sum(row.fingerprint is not None for row in rows) == 1
+    fresh = baseline.model_copy(
+        update={
+            "observed_at": now + timedelta(seconds=4),
+            "departure_gate": "B12",
+        }
+    )
+    assert (await observe(fresh, now + timedelta(seconds=4))).changed
+    assert not (await observe(fresh, now + timedelta(seconds=5))).changed
+    assert len(callbacks) == 1
 
 
 @pytest.mark.asyncio

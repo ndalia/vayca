@@ -119,7 +119,7 @@ async def run(database_url: str) -> dict[str, object]:
             )
             current.monitor_claim_token = uuid4()
             current.monitor_lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
-        provider.observations["UA218"] = _flight("B12", DEMO_NOW + timedelta(minutes=6))
+        provider.observations["UA218"] = _flight("B12", DEMO_NOW + timedelta(seconds=299))
         concurrent = await asyncio.gather(
             MonitorWorker(factory, providers, on_change=notifier.notify).poll_once(
                 tenant.id, at=DEMO_NOW + timedelta(seconds=6)

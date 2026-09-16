@@ -2140,7 +2140,11 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     "\n".join(lines)
                     + "\n\n"
                     + result["notice"]
-                    + "\nTell me which idea to add, or ask for your plan anytime."
+                    + (
+                        "\nTell me which idea to add, or ask for your plan anytime."
+                        if result["options"]
+                        else "\nNo plans were changed."
+                    )
                 )
             return await queue_reply(
                 coordinator,
