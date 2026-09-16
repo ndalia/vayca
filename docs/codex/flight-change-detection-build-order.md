@@ -194,8 +194,7 @@ the outbox commit so concurrent edits serialize with the decision.
 Standalone subscriptions preserve the existing tenant/user/consent policy. This
 pilot only alerts the subscribing owner; named passengers and shared-trip members
 do not gain notification eligibility automatically. This is a queue-time check;
-revalidating already queued messages before external dispatch remains a live-send
-gate.
+already queued messages are revalidated by stage 6d before a sending claim.
 
 Gate: owned and standalone subscriptions queue exactly once; each invalid scope
 queues no message or alert audit. Covered by the parametrized
@@ -214,18 +213,45 @@ cooldown but still respect quiet hours. Store availability on the existing durab
 outbox row, keeping its original expiry (enqueue time plus 23 hours). Duplicate
 transitions must not change the schedule. Alerts deferred beyond expiry are expired
 by the outbox, never sent late.
-This schedules individual transition messages; consolidation and send-time
-freshness/relevance checks remain prerequisites for external delivery.
+This schedules individual transition messages; stage 6d suppresses messages whose
+transition has since been superseded rather than sending a backlog of old states.
 
 Gate: timezone/DST tests pass; real Postgres proves deferred messages are not
 drained early, duplicate queue attempts preserve availability, and cancellation
 bypasses the delay cooldown. No new queue service or database migration is needed.
 
-#### 6d. Remaining pilot dependencies
+#### 6d. Send-time freshness and relevance
 
-Add send-time freshness/relevance checks and
-channel template/window eligibility. Verify each policy through the same durable
-outbox path before enabling the provider pilot below.
+Before every initial/retry sending claim, lock the subscription before the outbox
+row (the monitor's lock order), then recheck active status, tenant/user, linked trip
+ownership and flight item, current opt-in, and the recipient identity. Queue
+metadata binds the subject, trip/item, fingerprint and state sequence. Both sequence
+and fingerprint must still match, so an old A -> B -> A message cannot become valid
+again just because the fingerprint recurs. Legacy intents without versioned evidence
+fail closed.
+
+Validate the latest canonical observation with the monitor's existing 15-minute
+age and five-minute future-skew limits. Retrieval time does not refresh evidence;
+a fresh observation of the same state can validate a delayed intent. Missing,
+malformed, stale, future-dated, or superseded evidence produces a terminal `failed`
+outbox row with a `FLIGHT_ALERT_*` reason, without an adapter call or new attempt.
+Rejected intents are not automatically revived after a later refresh.
+
+The sending claim is the authorization point. Changes committed before it are
+revalidated; changes after a claim cannot recall an in-flight provider request.
+No database transaction is held over network I/O. Normal non-flight replies retain
+their existing behavior.
+
+Gate: real Postgres/Console tests cover valid and refreshed evidence, revoked
+consent (including retry), pause/deletion, owner/user/recipient/trip/item changes,
+tenant mismatch, stale/future/invalid evidence, legacy intents, and A -> B -> A
+suppression. Replay retains every transition record but sends only the current one.
+
+#### 6e. Remaining pilot dependencies
+
+Add channel template/window eligibility. Verify it through the same durable outbox
+path before enabling the provider pilot below. No live provider or external send is
+enabled by stages 6a–6d.
 
 After the local harness passes, run one controlled provider-backed pilot
 fixture. Keep the external provider read-only and keep delivery in a reviewable

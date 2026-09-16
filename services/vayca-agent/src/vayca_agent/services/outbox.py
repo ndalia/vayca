@@ -165,8 +165,11 @@ async def queue_reply(
 
 async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str:
     """Lease before sending; a lost/expired sending lease is uncertain, never retried."""
+    from .flight_alerts import flight_delivery_error, lock_delivery_subscription
+
     claim = uuid4()
     async with UnitOfWork(factory) as uow:
+        subscription = await lock_delivery_subscription(uow.repo, tenant_id, delivery_id)
         row = await uow.session.scalar(
             select(OutboundDelivery)
             .where(OutboundDelivery.tenant_id == tenant_id, OutboundDelivery.id == delivery_id)
@@ -185,6 +188,14 @@ async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str
             row.status, row.last_error_code = "expired", "REPLY_EXPIRED"
             return row.status
         if row.available_at > now:
+            return row.status
+        rejection = await flight_delivery_error(uow.repo, row, subscription)
+        if rejection:
+            row.status, row.last_error_code = "failed", rejection
+            return row.status
+        now = datetime.now(UTC)
+        if row.expires_at <= now:
+            row.status, row.last_error_code = "expired", "REPLY_EXPIRED"
             return row.status
         row.status = "sending"
         row.attempts += 1
