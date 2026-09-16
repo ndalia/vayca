@@ -16,14 +16,25 @@ def allowed(method: str, target: str) -> bool:
             "/itinerary/assets/editor.js",
             "/itinerary/assets/style.css",
             "/itinerary/api",
+            "/itinerary/sw.js",
+            "/itinerary/api/invitation",
+            "/itinerary/api/shares",
         }
     if method == "POST":
         return path in {
             "/itinerary/api/items",
+            "/itinerary/api/share",
+            "/itinerary/api/preserve",
             "/itinerary/api/reorder",
             "/itinerary/api/recommendations",
             "/itinerary/api/substitute",
         }
+    if method == "DELETE":
+        return bool(
+            re.fullmatch(
+                r"/itinerary/api/shares/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path
+            )
+        )
     return method == "PUT" and bool(
         re.fullmatch(
             r"/itinerary/api/items/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path
@@ -86,7 +97,7 @@ class PhoneTestProxy(BaseHTTPRequestHandler):
         finally:
             upstream.close()
 
-    do_GET = do_POST = do_PUT = _forward
+    do_GET = do_POST = do_PUT = do_DELETE = _forward
 
     def log_message(self, format, *args):
         pass

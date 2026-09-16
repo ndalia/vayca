@@ -16,7 +16,8 @@ reconstruction are not part of this slice; start with an existing reconstructed 
 The small mobile-friendly editor is served by the agent itself at `/itinerary`; this is not a
 new `apps/web` product. It supports day filtering, adding plans, editing date/time/timezone,
 location, duration, notes and status, and overlap warnings. Unscheduled items stay visibly separate.
-Plans are stored in the existing `trip_items` table and audited; no migration is required.
+Plans are stored in the existing `trip_items` table and audited. Preserved links require the
+sharing migration noted below.
 On a dated day, **Reorder** supports a drag handle and Move earlier/later controls for flexible
 VAYCA-managed stops. Imported flights and booked plans stay fixed. Saving the order is immediate;
 **Recalculate timing** is an explicit follow-up that compacts flexible stops from their saved
@@ -29,17 +30,32 @@ requested. Expanded rows survive refresh. No images, external fonts or UI depend
 Visual and interaction checks used a synthetic five-item itinerary at a measured 390px CSS width,
 including flight expansion, meal editing, research disclosure and no horizontal overflow.
 
-The legacy owner link remains a two-hour compatibility path. Friend sharing uses a recipient-bound
-invitation that expires after 30 days; accepting it creates durable `TripAccess` until the owner
-revokes it. Sharing defaults to view-only and only an explicit edit choice grants plan editing.
-Verified channel identities are required for named contacts, and sharing never creates a friendship.
-Friends can ask “show me trips shared with me” or “show me the trip Neha shared” in their own
-conversation; the result is the owner's live canonical itinerary rather than a copied snapshot.
-After claim, VAYCA can issue a revocable browser session. Raw session tokens live in the URL
-fragment until the editor removes them and keeps them in tab session storage; the server stores
-only their hashes. APIs accept these scoped capabilities, not client-supplied tenant/user IDs.
-Responses are no-store, have no referrer and reject framing. Google Maps iframes are the only
-third-party content allowed; their referrers contain only the website origin.
+New owner links are preserved, revocable browser sessions with no automatic expiration. Asking
+for another itinerary link does not invalidate a saved one. **Share & preserve** exposes a private
+link to copy, upgrades a still-valid legacy two-hour link, and lets the owner reset private links
+for this trip. Resetting invalidates previous owner sessions and legacy grants; it does not revoke
+separate shares. Old links that already expired still need a fresh link from VAYCA.
+
+Sharing offers **Anyone with the link** (view only), **One person**, and **Whole group** (up to 100
+recipients). Person/group invitations offer view or edit access. A person invitation goes to the
+first VAYCA recipient who claims it; forward it only to the intended person. Each recipient copies
+the invitation's `accept trip …` command into their own VAYCA conversation, where their verified
+identity claims access and receives a private, preserved browser link. The group uses one invitation
+for multiple identified recipients. Sharing does not create friendships or send messages by itself.
+
+**Keep until I revoke** is the default. Optional 30-day and 90-day lifetimes limit the invitation or
+public link; claimed recipient access persists until revoked. Owners can inspect and revoke shares
+in the same dialog, which also revokes access and sessions granted by that invitation. To change
+a recipient from view to edit (or back), revoke their old share before issuing the new invitation. A public
+view link never grants edits or reads private draft recommendations. Edit sessions check their
+issued mode as well as current recipient permissions, so an old view session cannot gain edits.
+
+Friends can ask “show me trips shared with me” in their own conversation. Access reads the owner's
+live canonical itinerary, rather than a copied snapshot. Tokens live in URL fragments until the
+editor removes them and keeps them in tab session storage; the server stores only hashes. Trip IDs
+alone grant no access. Responses are no-store, have no referrer and reject framing. Google Maps
+iframes are the only third-party content allowed; their referrers contain only the website origin.
+Apply migration `0028_preserved_itinerary_links` before deploying this capability.
 
 Links include a non-secret `?trip=<id>` to give each trip a distinct browser URL. The fragment
 remains the credential; the trip ID alone grants no access. Tab storage is keyed by trip, and
@@ -50,13 +66,6 @@ Saving a plan does not rotate the editor grant or claimed access: the same valid
 updated trip.
 The editor refreshes when it regains focus or becomes visible after WhatsApp, unless an edit
 dialog is open. Refresh remains available manually; an expired or revoked link still needs renewal.
-
-The owner editor also offers **Share** for an explicitly forwarded, view-only browser link. It
-expires after 30 days by default (the server caps links at 90 days), is held in the URL fragment,
-and cannot create another link or call itinerary write endpoints. This is intentionally a bearer
-link: anyone who receives it can view the saved itinerary until it expires or is revoked. It is
-not the same as proving that the WhatsApp account holder opened the page; named-person or edit
-access still uses the recipient-bound invitation and claim flow above.
 
 Updates require a matching revision; conflicting edits return 409. Browser creates and edits carry
 an idempotency UUID so retrying an uncertain save does not duplicate it. Imported-flight edits,
@@ -252,3 +261,22 @@ Google documents the Embed API as unlimited at no charge:
 https://developers.google.com/maps/documentation/embed/usage-and-billing.
 Embed parameters and minimum sizes:
 https://developers.google.com/maps/documentation/embed/embedding-map.
+
+## One itinerary across several cities
+
+The questionnaire asks whether to keep days local, include nearby day trips, or combine cities.
+Explicit ordered routes such as Paris–London (typed as `Paris-London`, `Paris and London`, or
+`Paris → London`) stay within one trip and one draft. Vietnam–Thailand prompts city-level route
+choices before retrieval; route starters are suggestions to select, not availability claims.
+Users can type their own ordered list of two to six cities.
+
+The confirmation shows dates split evenly across the ordered cities. Each city gets a share of
+the existing provider-call and result budgets, separate geographic checks, and its local timezone.
+Each day displays its city. Meals and activities stay within that leg; saved plans remain
+authoritative. A conflicting saved plan in another city leaves that day open for adjustment.
+Unknown city timezones leave suggestions unscheduled. Each city needs at least one trip day.
+
+Intercity transfers are explicitly open and unverified. This slice does not book transport or
+invent transfer durations; review the route dates and add travel plans before approving timing.
+The normal change, substitute, reject and day-approval flow remains available for the combined
+draft. Live provider quality and actual transport availability are not established by mock tests.

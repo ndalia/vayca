@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from vayca_agent.services.modeling import ModelRequest, ModelRouter, ModelTask, ModelTier
 
-from .sightseeing import parse_answer, planning_questions
+from .sightseeing import parse_answer, parse_destination_legs, planning_questions
 
 PlanningKey = Literal[
     "famous_share",
@@ -30,6 +30,7 @@ PlanningKey = Literal[
     "neighborhood_strategy",
     "shopping_interests",
     "day_trip_preference",
+    "destination_legs",
 ]
 
 
@@ -174,6 +175,12 @@ def _deterministic(text: str, destination: str, existing: dict[str, object]) -> 
         re.I,
     ):
         answers["walking_style"] = "clustered"
+    if "destination_legs" not in existing and "destination_legs" not in answers:
+        legs = parse_destination_legs(text, destination)
+        if legs is not None:
+            answers["destination_legs"] = legs
+            if "day_trip_preference" not in existing and "day_trip_preference" not in answers:
+                answers["day_trip_preference"] = "stay_local"
     return answers
 
 

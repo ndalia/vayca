@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -12,9 +13,9 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from vayca_agent.api.dependencies import get_container
-from vayca_agent.db.models import Conversation
+from vayca_agent.db.models import Conversation, ShareGrant, TripAccessSession
 from vayca_agent.db.repositories import TenantScopeError
-from vayca_agent.recommendation.geography import in_destination_or_day_trip
+from vayca_agent.recommendation.geography import in_destination_or_day_trip, split_destination_names
 from vayca_agent.recommendation.models import SightseeingPreferences
 from vayca_agent.services.itinerary_drafts import (
     DraftDayApproval,
@@ -54,9 +55,16 @@ ASSETS = Path(__file__).parents[1] / "static" / "itinerary"
 
 
 class ShareLinkRequest(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
 
-    expires_in_seconds: int = Field(default=30 * 24 * 60 * 60, ge=1, le=90 * 24 * 60 * 60)
+    expires_in_seconds: int | None = Field(default=None, ge=1, le=90 * 24 * 60 * 60)
+    audience: Literal["link", "person", "group"] = "link"
+    access_mode: Literal["view", "edit"] = "view"
+
+
+class PreserveLinkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rotate: bool = False
 
 
 class DuplicateCleanupRequest(BaseModel):
@@ -82,13 +90,19 @@ HEADERS = {
 
 def _draft_options(suggestions, destination):
     preferences = suggestions.get("itinerary", {}).get("preferences", {})
+    destinations = (
+        preferences.get("destination_legs") or split_destination_names(destination) or [destination]
+    )
     return [
         option
         for option in suggestions["options"]
-        if in_destination_or_day_trip(
-            option,
-            destination,
-            allow_day_trips=preferences.get("day_trip_preference") == "include_day_trips",
+        if any(
+            in_destination_or_day_trip(
+                option,
+                leg,
+                allow_day_trips=preferences.get("day_trip_preference") == "include_day_trips",
+            )
+            for leg in destinations
         )
     ]
 
@@ -232,6 +246,11 @@ async def get_agenda(auth=Depends(access)):
         decision = await itinerary_scope(uow.repository, token)
         scope = decision["scope"]
         result = await agenda(uow.repository, *scope)
+        result["trip"]["access_mode"] = decision["mode"]
+        result["trip"]["can_share"] = decision["mode"] == "owner"
+        if decision["mode"] == "view":
+            for item in result["items"]:
+                item["editable"] = False
         result["duplicate_review"] = (
             duplicate_review(
                 await uow.repository.list_trip_items(scope[0], scope[2]),
@@ -293,38 +312,176 @@ async def create_browser_share(
         )
     from vayca_agent.services.social import create_share
 
+    body = body or ShareLinkRequest()
+    if body.audience == "link" and body.access_mode == "edit":
+        raise HTTPException(422, "Choose a person or group for edit access.", headers=HEADERS)
     try:
         async with coordinator._unit_of_work() as uow:
-            await itinerary_scope(uow.repository, token, required="view")
-            trip = await uow.repository.get_trip(scope[0], scope[2])
-            if trip is None or trip.owner_user_id != scope[1]:
-                raise TenantScopeError("only the trip owner can share this itinerary")
+            scope = await _owner_scope(uow.repository, token)
             result = await create_share(
                 uow.repository,
                 scope[0],
                 scope[1],
                 scope[2],
-                permissions={"view": True, "save": False, "copy": False, "edit": False},
-                expires_in=timedelta(
-                    seconds=body.expires_in_seconds
-                    if body
-                    else ShareLinkRequest().expires_in_seconds
-                ),
-                max_claims=1,
+                permissions={
+                    "view": True,
+                    "save": False,
+                    "copy": False,
+                    "edit": body.access_mode == "edit",
+                },
+                expires_in=timedelta(seconds=body.expires_in_seconds)
+                if body.expires_in_seconds is not None
+                else None,
+                max_claims=100 if body.audience == "group" else 1,
                 channel="link",
                 include_dates=True,
             )
+            grant = await uow.repository.session.get(ShareGrant, result["grant_id"])
+            grant.preview_json = {**grant.preview_json, "audience": body.audience}
     except TenantScopeError as exc:
         raise HTTPException(403, str(exc), headers=HEADERS) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc), headers=HEADERS) from exc
     share_token = result.pop("token", None)
-    result.pop("grant_id", None)
     if share_token:
+        prefix = "share" if body.audience == "link" else "invite"
         result["share_url"] = (
-            str(request.base_url).rstrip("/") + f"/itinerary?trip={scope[2]}#share:{share_token}"
+            str(request.base_url).rstrip("/") + f"/itinerary?trip={scope[2]}#{prefix}:{share_token}"
         )
     return JSONResponse(jsonable_encoder(result), headers=HEADERS)
+
+
+async def _owner_scope(repo, token):
+    if token.startswith("share:"):
+        raise TenantScopeError("Only the trip owner can manage links.")
+    decision = await itinerary_scope(repo, token, required="edit")
+    if decision["mode"] != "owner":
+        raise TenantScopeError("Only the trip owner can manage links.")
+    return decision["scope"]
+
+
+@router.get("/api/invitation")
+async def invitation_preview(request: Request, active=Depends(get_container)):
+    from vayca_agent.services.social import preview_share
+
+    token = request.headers.get("authorization", "")
+    if not token.startswith("Bearer invite:") or len(token) > 120:
+        raise HTTPException(401, "Invitation unavailable.", headers=HEADERS)
+    coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
+    try:
+        async with coordinator._unit_of_work() as uow:
+            result = await preview_share(uow.repository, token.removeprefix("Bearer invite:"))
+    except TenantScopeError as exc:
+        raise HTTPException(401, "Invitation unavailable.", headers=HEADERS) from exc
+    return JSONResponse(jsonable_encoder(result), headers=HEADERS)
+
+
+@router.get("/api/shares")
+async def browser_shares(auth=Depends(access)):
+    coordinator, _, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            scope = await _owner_scope(uow.repository, token)
+            grants = (
+                await uow.repository.session.scalars(
+                    select(ShareGrant)
+                    .where(
+                        ShareGrant.tenant_id == scope[0],
+                        ShareGrant.trip_id == scope[2],
+                        ShareGrant.creator_user_id == scope[1],
+                    )
+                    .order_by(ShareGrant.created_at.desc())
+                )
+            ).all()
+            result = [
+                {
+                    "grant_id": grant.id,
+                    "access_mode": "edit" if grant.permission_set.get("edit") else "view",
+                    "audience": grant.preview_json.get(
+                        "audience", "person" if grant.intended_person_id else "link"
+                    ),
+                    "expires_at": grant.expires_at,
+                    "revoked_at": grant.revoked_at,
+                    "created_at": grant.created_at,
+                    "claims_count": grant.claims_count,
+                    "max_claims": grant.max_claims,
+                }
+                for grant in grants
+            ]
+    except TenantScopeError as exc:
+        raise HTTPException(403, str(exc), headers=HEADERS) from exc
+    return JSONResponse(jsonable_encoder({"shares": result}), headers=HEADERS)
+
+
+@router.delete("/api/shares/{grant_id}")
+async def revoke_browser_share(grant_id: UUID, auth=Depends(access)):
+    from vayca_agent.services.social import revoke_share_by_id
+
+    coordinator, _, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            scope = await _owner_scope(uow.repository, token)
+            result = await revoke_share_by_id(uow.repository, *scope, grant_id)
+    except TenantScopeError as exc:
+        raise HTTPException(403, str(exc), headers=HEADERS) from exc
+    return JSONResponse(result, headers=HEADERS)
+
+
+@router.post("/api/preserve")
+async def preserve_browser_link(request: Request, body: PreserveLinkRequest, auth=Depends(access)):
+    from vayca_agent.services.social import create_access_session, resolve_access_session
+
+    coordinator, _, token = auth
+    try:
+        async with coordinator._unit_of_work() as uow:
+            repo = uow.repository
+            scope = await _owner_scope(repo, token)
+            if body.rotate:
+                sessions = await repo.session.scalars(
+                    select(TripAccessSession)
+                    .where(
+                        TripAccessSession.tenant_id == scope[0],
+                        TripAccessSession.user_id == scope[1],
+                        TripAccessSession.trip_id == scope[2],
+                        TripAccessSession.revoked_at.is_(None),
+                    )
+                    .with_for_update()
+                )
+                for session in sessions:
+                    session.revoked_at = datetime.now(UTC)
+                conversations = await repo.session.scalars(
+                    select(Conversation)
+                    .where(
+                        Conversation.tenant_id == scope[0],
+                        Conversation.owner_user_id == scope[1],
+                        Conversation.metadata_json["itinerary_grant"]["trip_id"].as_string()
+                        == str(scope[2]),
+                    )
+                    .with_for_update()
+                )
+                for conversation in conversations:
+                    metadata = dict(conversation.metadata_json or {})
+                    if metadata.get("itinerary_grant", {}).get("trip_id") == str(scope[2]):
+                        metadata.pop("itinerary_grant")
+                        conversation.metadata_json = metadata
+            else:
+                try:
+                    current = await resolve_access_session(repo, token, required="edit")
+                    session = await repo.session.get(TripAccessSession, current["session_id"])
+                    session.expires_at = None
+                except TenantScopeError:
+                    token = ""
+            if body.rotate or not token:
+                session_result = await create_access_session(
+                    repo, *scope, mode="edit", expires_in=None
+                )
+                token = session_result["token"]
+    except TenantScopeError as exc:
+        raise HTTPException(403, str(exc), headers=HEADERS) from exc
+    return JSONResponse(
+        {"url": str(request.base_url).rstrip("/") + f"/itinerary?trip={scope[2]}#{token}"},
+        headers=HEADERS,
+    )
 
 
 @router.post("/api/duplicates/cleanup")

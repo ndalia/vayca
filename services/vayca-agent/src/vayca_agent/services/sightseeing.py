@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo
 from vayca_agent.recommendation.geography import (
     in_destination_or_day_trip,
     normalized,
+    split_destination_names,
 )
 from vayca_agent.recommendation.models import SightseeingPreferences
 
@@ -110,10 +111,12 @@ QUESTIONS = (
         "key": "day_trip_preference",
         "text": (
             "Should I keep the plan within the destination, or include nearby day trips "
-            "that may take up to about two hours each way? I will only add them if you choose."
+            "that may take up to about two hours each way? I will only add them if you choose. "
+            "If you are combining cities or countries, choose that and name the stops in order "
+            "(for example, Paris and London)."
         ),
-        "options": ["Keep it here", "Include day trips"],
-        "values": ["stay_local", "include_day_trips"],
+        "options": ["Keep it here", "Include day trips", "Combine cities"],
+        "values": ["stay_local", "include_day_trips", "choose_destinations"],
     },
 )
 
@@ -173,6 +176,138 @@ PARIS_SIGHTS = [
     "Arc de Triomphe",
 ]
 
+_ROUTE_SUGGESTIONS = {
+    "paris": (
+        ("Paris", "London"),
+        ("Paris", "Brussels"),
+        ("Paris", "Amsterdam"),
+    ),
+    "vietnam": (
+        ("Hanoi", "Da Nang", "Ho Chi Minh City"),
+        ("Hanoi", "Ha Long Bay", "Hoi An"),
+    ),
+    "thailand": (
+        ("Bangkok", "Chiang Mai", "Phuket"),
+        ("Bangkok", "Krabi", "Chiang Mai"),
+    ),
+}
+
+
+def destination_route_suggestions(destination):
+    """Return small, recognizable route starters for the questionnaire."""
+
+    if set(map(normalized, split_destination_names(destination))) == {"vietnam", "thailand"}:
+        return (
+            ("Hanoi", "Bangkok"),
+            ("Hanoi", "Ho Chi Minh City", "Bangkok"),
+            ("Da Nang", "Bangkok", "Chiang Mai"),
+        )
+    return _ROUTE_SUGGESTIONS.get(normalized(destination), ())
+
+
+def destination_legs_question(destination):
+    suggestions = destination_route_suggestions(destination)
+    countries = any(
+        normalized(leg) in {"vietnam", "thailand"}
+        for leg in (split_destination_names(destination) or [destination])
+    )
+    suggestions = suggestions[: 3 if countries else 2]
+    hint = (
+        " Route ideas: "
+        + "; ".join(f"{index + 1}. " + " → ".join(route) for index, route in enumerate(suggestions))
+        + "."
+        if suggestions
+        else " Name the cities or countries in order; I will search each leg separately."
+    )
+    return {
+        "key": "destination_legs",
+        "text": (
+            "Which cities should this one itinerary cover? Name them in order, "
+            "or ask me to suggest a route."
+        ),
+        "options": ([] if countries else ["Stay here"])
+        + [f"Route {index + 1}" for index in range(len(suggestions))],
+        "values": ([] if countries else [[]]) + [list(route) for route in suggestions],
+        "free_text": True,
+        "choice_hint": hint,
+        "base_destination": destination,
+        "suggestions": [list(route) for route in suggestions],
+    }
+
+
+def parse_destination_legs(text, destination="", question=None):
+    """Parse an explicit ordered city/country list, keeping ambiguity out of taste fields."""
+
+    original = str(text or "").strip()
+    lowered = original.casefold()
+    if lowered in {"stay here", "keep it here", "stay local", "same destination"}:
+        return []
+    question = question or {}
+    suggestions = question.get("suggestions") or destination_route_suggestions(destination)
+    if re.search(
+        r"\b(?:suggest|give|show|offer)\b.{0,30}\b(?:route|cities?|options?)\b",
+        original,
+        re.I,
+    ):
+        return None
+    cue = bool(question) or bool(
+        re.search(
+            r"\b(?:combine|combining|multi[- ]?city|cities|countries|route|between|then|"
+            r"visit|travel|go)\b",
+            original,
+            re.I,
+        )
+    )
+    known = {normalized(destination)}
+    for route in suggestions:
+        known.update(normalized(part) for part in route)
+    bare_route = split_destination_names(original)
+    if len(bare_route) > 1 and (
+        all(normalized(part) in known for part in bare_route)
+        or ("-" in original and re.fullmatch(r"[\w .-]+", original))
+    ):
+        return bare_route
+    if not cue and sum(bool(name and name in normalized(original)) for name in known) < 2:
+        return None
+    value = re.sub(
+        r"^.*?\b(?:combine|combining|multi[- ]?city|route through|between)\b\s*",
+        "",
+        original,
+        flags=re.I,
+    )
+    value = re.sub(
+        r"^(?:i|we)\s+(?:want|would like|plan|am planning|could do|can do|am doing|"
+        r"am going to|will(?: visit)?)\s+",
+        "",
+        value,
+        flags=re.I,
+    )
+    value = re.sub(r"^(?:(?:to\s+)?(?:visit|go to|travel to)\s+)", "", value, flags=re.I)
+    value = re.sub(r"\b(?:cities|countries|trip|itinerary|route)\b\s*:?", "", value, flags=re.I)
+    parts = [
+        part.strip(" .,!?:;\t")
+        for part in re.split(
+            r"\s*(?:→|->|\+|,|;|\s+and\s+|\s+then\s+|\s+-\s+)\s*",
+            value,
+            flags=re.I,
+        )
+    ]
+    if len(parts) == 1:
+        bare_route = split_destination_names(parts[0])
+        if len(bare_route) > 1:
+            parts = bare_route
+    cleaned = []
+    for part in parts:
+        part = re.sub(r"^(?:to|in|for|from|the)\s+", "", part, flags=re.I)
+        part = re.sub(r"\s+(?:please|route|trip|itinerary)$", "", part, flags=re.I).strip()
+        if part and len(part) <= 100:
+            cleaned.append(part)
+    cleaned = list(dict.fromkeys(cleaned))
+    interests_question = next(item for item in QUESTIONS if item["key"] == "interests")
+    if any(parse_answer(interests_question, part) is not None for part in cleaned):
+        return None
+    return cleaned if 2 <= len(cleaned) <= 6 else None
+
 
 def _is_vegetarian_food(value):
     text = str(value or "").casefold()
@@ -202,6 +337,8 @@ def planning_questions(destination="", answers=None):
             questions[insert_at:insert_at] = [dict(question) for question in follow_ups]
             insert_at += len(follow_ups)
             questions[insert_at:insert_at] = [dict(MEAL_LOCATION_QUESTION)]
+        if answers.get("day_trip_preference") == "choose_destinations":
+            questions.append(destination_legs_question(destination))
     style_index = next(
         index for index, question in enumerate(questions) if question["key"] == "walking_style"
     )
@@ -225,6 +362,10 @@ def planning_questions(destination="", answers=None):
 
 
 def question_for(answers, destination=""):
+    if any(
+        normalized(leg) in {"vietnam", "thailand"} for leg in answers.get("destination_legs", [])
+    ):
+        return destination_legs_question(" and ".join(answers["destination_legs"]))
     return next(
         (q for q in planning_questions(destination, answers) if q["key"] not in answers),
         None,
@@ -269,9 +410,17 @@ def parse_answer(question, text, choice=None):
     if question["key"] == "day_trip_preference":
         if text in {"no", "here", "keep it here", "stay local", "stay in the city"}:
             return "stay_local"
+        if re.search(r"\b(?:combine|combining|multi[- ]?city|cities|countries|route)\b", text):
+            return "choose_destinations"
         if re.search(r"\b(?:day trips?|outside|nearby towns?|elsewhere)\b", text):
             return "include_day_trips"
         return None
+    if question["key"] == "destination_legs":
+        return parse_destination_legs(
+            original,
+            question.get("base_destination", ""),
+            question,
+        )
     if question["key"] == "meal_location_preference":
         if re.search(r"near|close|activity|activities", text):
             return "near_activities"
@@ -430,6 +579,50 @@ def trip_days(view):
     if not 1 <= count <= 30:
         raise ValueError("Please plan a trip of 1–30 days at a time.")
     return [(start + timedelta(days=i)).isoformat() for i in range(count)]
+
+
+def _destination_legs(view, preferences):
+    destination = view["trip"].get("destination") or ""
+    explicit = [str(leg).strip() for leg in preferences.destination_legs if str(leg).strip()]
+    if len(explicit) > 1:
+        return explicit
+    inferred = split_destination_names(destination)
+    return inferred if len(inferred) > 1 else ([destination] if destination else [])
+
+
+def _option_leg_index(option, legs, *, allow_day_trips=False):
+    if not legs:
+        return None
+    explicit = normalized(option.get("destination_leg") or "")
+    if explicit:
+        for index, leg in enumerate(legs):
+            if explicit == normalized(leg):
+                return (
+                    index
+                    if in_destination_or_day_trip(option, leg, allow_day_trips=allow_day_trips)
+                    else None
+                )
+    for index, leg in enumerate(legs):
+        if in_destination_or_day_trip(option, leg, allow_day_trips=False):
+            return index
+    return None
+
+
+def _leg_day_indices(days, leg_count):
+    if leg_count > len(days):
+        raise ValueError(
+            "Choose fewer cities or add dates: each destination needs at least one day."
+        )
+    if leg_count <= 1:
+        return [0 for _ in days]
+    return [min(leg_count - 1, index * leg_count // len(days)) for index in range(len(days))]
+
+
+def _destination_timezone(destination, fallback=None):
+    from .trip_intake import destination_timezone
+
+    timezone = destination_timezone(destination)
+    return timezone if timezone != "UTC" else fallback
 
 
 def _distance(a, b):
@@ -743,7 +936,19 @@ def _cluster_transfers(schedule):
     ]
 
 
-def fit_meal(options, meals, schedule, day, fixed, timezone, preferences, slot):
+def fit_meal(
+    options,
+    meals,
+    schedule,
+    day,
+    fixed,
+    timezone,
+    preferences,
+    slot,
+    *,
+    destination_leg_index=None,
+    option_leg_indices=None,
+):
     from vayca_agent.recommendation.intent import parse_recommendation_query
 
     _, dietary = parse_recommendation_query(preferences.food_preferences)
@@ -758,6 +963,9 @@ def fit_meal(options, meals, schedule, day, fixed, timezone, preferences, slot):
     choices = []
     for index in meals:
         option = options[index]
+        if destination_leg_index is not None and option_leg_indices is not None:
+            if option_leg_indices.get(index) != destination_leg_index:
+                continue
         if not set(dietary.dietary_required).issubset(option.get("dietary_features", [])):
             continue
         distances = [_distance(option, options[stop["option_index"]]) for stop in schedule]
@@ -816,16 +1024,47 @@ def build_day_draft(
 ):
     """Cluster unique verified places, then schedule each cluster around fixed plans."""
     days = trip_days(view)
+    legs = _destination_legs(view, preferences)
+    multi_destination = len(legs) > 1
+    day_leg_indices = _leg_day_indices(days, len(legs)) if legs else [None for _ in days]
+    trip_timezone = view["trip"].get("timezone")
+    day_timezones = [
+        _destination_timezone(
+            legs[leg_index],
+            fallback=trip_timezone if not multi_destination else None,
+        )
+        if leg_index is not None
+        else trip_timezone
+        for leg_index in day_leg_indices
+    ]
     existing = [i for i in view["items"] if i["status"] != "cancelled"]
     capacities = []
-    for day in days:
+    blocked_days = set()
+    for day, leg_index, day_timezone in zip(days, day_leg_indices, day_timezones, strict=True):
         fixed, busy, warnings = _busy_windows(
             existing,
             day,
-            view["trip"].get("timezone"),
+            day_timezone or trip_timezone,
             preferences.include_meals,
             preferences.meal_slots if preferences.include_meals else None,
         )
+        if multi_destination and any(
+            item.get("kind") not in {"hotel", "transit"}
+            and (fixed_leg := _option_leg_index(item, legs)) is not None
+            and fixed_leg != leg_index
+            for item in fixed
+        ):
+            blocked_days.add(day)
+            warnings.append(
+                "An existing plan is in another route city. Adjust the route or dates "
+                "before adding suggestions to this day."
+            )
+        if multi_destination and day_timezone is None:
+            blocked_days.add(day)
+            warnings.append(
+                f"Local timezone for {legs[leg_index]} is unverified; "
+                "stops stay open until it is confirmed."
+            )
         occupied = sum(
             i.get("kind")
             not in (
@@ -836,12 +1075,19 @@ def build_day_draft(
             for i in fixed
         )
         capacities.append(
-            (day, fixed, max(0, preferences.stops_per_day - occupied), busy, warnings)
+            (
+                day,
+                fixed,
+                0 if day in blocked_days else max(0, preferences.stops_per_day - occupied),
+                busy,
+                warnings,
+            )
         )
     target = sum(capacity for _, _, capacity, _, _ in capacities)
     meal_target = 0
     known_titles = {i["title"].casefold().strip() for i in existing}
     candidates, meals, seen = [], [], set()
+    option_leg_indices = {}
     for index, option in enumerate(options):
         identity = option.get("place_id") or option["source_url"]
         if identity in seen or option["title"].casefold().strip() in known_titles:
@@ -849,7 +1095,16 @@ def build_day_draft(
         if option.get("latitude") is None or option.get("longitude") is None:
             continue
         destination = view["trip"].get("destination")
-        if destination and not in_destination_or_day_trip(
+        if multi_destination:
+            leg_index = _option_leg_index(
+                option,
+                legs,
+                allow_day_trips=preferences.day_trip_preference == "include_day_trips",
+            )
+            if leg_index is None:
+                continue
+            option_leg_indices[index] = leg_index
+        elif destination and not in_destination_or_day_trip(
             option,
             destination,
             allow_day_trips=preferences.day_trip_preference == "include_day_trips",
@@ -866,20 +1121,78 @@ def build_day_draft(
         for i in candidates
         if any(normalized(name) in normalized(options[i]["title"]) for name in preferences.must_see)
     }
-    chosen = shopping[: min(len(shopping), len(days))]
-    chosen += [i for i in candidates if i in required and i not in chosen]
-    chosen += [
-        i for i in famous[:famous_target] + local[: target - famous_target] if i not in chosen
-    ]
-    chosen = chosen[: max(target, len(required))]
-    chosen += [i for i in candidates if i not in chosen][: max(0, target - len(chosen))]
+    if multi_destination:
+        leg_targets = [
+            sum(capacities[index][2] for index, value in enumerate(day_leg_indices) if value == leg)
+            for leg in range(len(legs))
+        ]
+        chosen = []
+        for leg_index, leg_target in enumerate(leg_targets):
+            leg_candidates = [
+                index for index in candidates if option_leg_indices[index] == leg_index
+            ]
+            leg_famous = [
+                index
+                for index in leg_candidates
+                if options[index].get("discovery_lane") == "famous"
+            ]
+            leg_local = [index for index in leg_candidates if index not in leg_famous]
+            leg_shopping = [
+                index
+                for index in leg_candidates
+                if options[index].get("search_interest") == "shopping"
+            ]
+            leg_required = [index for index in leg_candidates if index in required]
+            leg_chosen = leg_shopping[: min(len(leg_shopping), leg_target)]
+            leg_chosen += [index for index in leg_required if index not in leg_chosen]
+            leg_famous_target = round(leg_target * preferences.famous_share)
+            leg_chosen += [
+                index
+                for index in leg_famous[:leg_famous_target]
+                + leg_local[: leg_target - leg_famous_target]
+                if index not in leg_chosen
+            ]
+            leg_chosen = leg_chosen[: max(leg_target, len(leg_required))]
+            leg_chosen += [index for index in leg_candidates if index not in leg_chosen][
+                : max(0, leg_target - len(leg_chosen))
+            ]
+            chosen.extend(leg_chosen)
+        if len(chosen) < target:
+            chosen += [index for index in candidates if index not in chosen][: target - len(chosen)]
+    else:
+        chosen = shopping[: min(len(shopping), len(days))]
+        chosen += [i for i in candidates if i in required and i not in chosen]
+        chosen += [
+            i for i in famous[:famous_target] + local[: target - famous_target] if i not in chosen
+        ]
+        chosen = chosen[: max(target, len(required))]
+        chosen += [i for i in candidates if i not in chosen][: max(0, target - len(chosen))]
     reserves = [i for i in candidates if i not in chosen]
-    cluster_pools = _cluster_candidates(
-        options, chosen, required, capacities, preferences, passive_signals
-    )
+    cluster_pools = [[] for _ in capacities]
+    if multi_destination:
+        for leg_index in range(len(legs)):
+            leg_days = [index for index, value in enumerate(day_leg_indices) if value == leg_index]
+            if not leg_days:
+                continue
+            leg_pools = _cluster_candidates(
+                options,
+                [index for index in chosen if option_leg_indices[index] == leg_index],
+                {index for index in required if option_leg_indices[index] == leg_index},
+                [capacities[index] for index in leg_days],
+                preferences,
+                passive_signals,
+            )
+            for day_offset, day_index in enumerate(leg_days):
+                cluster_pools[day_index] = leg_pools[day_offset]
+    else:
+        cluster_pools = _cluster_candidates(
+            options, chosen, required, capacities, preferences, passive_signals
+        )
     draft = []
     remaining_reserves = list(reserves)
     for day_index, (day, fixed, capacity, busy, warnings) in enumerate(capacities):
+        day_leg_index = day_leg_indices[day_index]
+        day_timezone = day_timezones[day_index]
         stops, schedule = [], []
         cursor = 540
         cluster_pool = list(cluster_pools[day_index])
@@ -894,6 +1207,8 @@ def build_day_draft(
                     for index in pool:
                         option = options[index]
                         if index in stops:
+                            continue
+                        if multi_destination and option_leg_indices.get(index) != day_leg_index:
                             continue
                         option_is_day_trip = option.get("day_trip") is True
                         has_day_trip = any(options[j].get("day_trip") is True for j in stops)
@@ -973,12 +1288,14 @@ def build_day_draft(
                     "travel_verified": False if transfer_unknown else route_verified,
                     "travel_mode": mode,
                     "hours_status": hours,
+                    "timezone": day_timezone,
                 }
             )
         open_activities = capacity - len(stops)
         requested_meals = (
             list(preferences.meal_slots)
             if preferences.include_meals
+            and day not in blocked_days
             and not any(i.get("kind") == "dining" for i in fixed)
             and not any(options[index].get("day_trip") is True for index in stops)
             else []
@@ -993,11 +1310,14 @@ def build_day_draft(
                 schedule,
                 day,
                 fixed,
-                view["trip"].get("timezone"),
+                day_timezone,
                 preferences,
                 meal_slot,
+                destination_leg_index=day_leg_index if multi_destination else None,
+                option_leg_indices=option_leg_indices if multi_destination else None,
             )
             if meal:
+                meal["timezone"] = day_timezone
                 schedule.append(meal)
                 meals.remove(meal["option_index"])
                 schedule.sort(key=lambda stop: stop["starts_local"])
@@ -1052,9 +1372,32 @@ def build_day_draft(
             else "nearby_stops"
         )
         cluster_anchor = options[anchor_index]["title"] if anchor_index is not None else None
+        open_transfer = None
+        if multi_destination and day_index > 0 and day_leg_index != day_leg_indices[day_index - 1]:
+            previous_leg = legs[day_leg_indices[day_index - 1]]
+            current_leg = legs[day_leg_index]
+            open_transfer = {
+                "from_destination": previous_leg,
+                "to_destination": current_leg,
+                "from_date": days[day_index - 1],
+                "to_date": day,
+                "status": "open",
+                "travel_minutes": None,
+                "travel_source": "unverified",
+                "verified": False,
+                "note": "Intercity travel is open; add and verify the transfer before approval.",
+            }
+            warnings.append(
+                f"Transfer from {previous_leg} to {current_leg} is open; "
+                "intercity travel is not planned or verified."
+            )
         draft.append(
             {
                 "date": day,
+                "timezone": day_timezone,
+                "destination": legs[day_leg_index] if day_leg_index is not None else None,
+                "destination_leg": legs[day_leg_index] if day_leg_index is not None else None,
+                "destination_leg_index": day_leg_index,
                 "option_indices": stops,
                 "existing_item_ids": [i["id"] for i in fixed],
                 "anchor_count": sum(options[i].get("kind") != "dining" for i in stops),
@@ -1069,12 +1412,32 @@ def build_day_draft(
                 "cluster_anchor": cluster_anchor,
                 "cluster_reason": cluster_reason,
                 "cluster_radius_km": round(cluster_distance, 2),
+                "open_transfer": open_transfer,
                 "warnings": warnings,
             }
         )
     selected = [i for day in draft for i in day["option_indices"]]
+    base_notice = (
+        "Provisional day plan with local timezones shown on each stop. "
+        "Activities are separate from "
+        "sourced meal stops; an unavailable meal remains an open window rather than an invented "
+        "venue. "
+        "Stops are clustered before timing; travel times are verified only when a bounded route "
+        "check is available, otherwise they are estimates. "
+        "Regular opening hours are checked when "
+        "available. Confirm holiday hours, tickets and travel before booking. "
+        "Existing plans are preserved."
+    )
+    if multi_destination:
+        base_notice += (
+            " Each day is assigned to one route leg in order. Intercity transfers are shown as "
+            "open and have no estimated or verified travel time."
+        )
     return {
         "days": draft,
+        "destination_legs": list(legs) if multi_destination else [],
+        "route_mode": "multi_destination" if multi_destination else "single_destination",
+        "intercity_transfers": [day["open_transfer"] for day in draft if day.get("open_transfer")],
         "preferences": preferences.model_dump(),
         "interest_summary": ", ".join(
             {
@@ -1101,12 +1464,5 @@ def build_day_draft(
         "target_count": target + meal_target,
         "planned_count": len(selected),
         "famous_count": sum(options[i].get("discovery_lane") == "famous" for i in selected),
-        "notice": "Provisional day plan in the trip's timezone. Activities are separate from "
-        "sourced meal stops; an unavailable meal remains an open window rather than an invented "
-        "venue. "
-        "Stops are clustered before timing; travel times are verified only when a bounded route "
-        "check is available, otherwise they are estimates. "
-        "Regular opening hours are checked when "
-        "available. Confirm holiday hours, tickets and travel before booking. "
-        "Existing plans are preserved.",
+        "notice": base_notice,
     }

@@ -63,6 +63,8 @@ class Option(BaseModel):
     longitude: float | None = Field(default=None, ge=-180, le=180)
     outdoor: bool | None = None
     day_trip: bool = False
+    destination_leg: str | None = Field(default=None, max_length=100)
+    destination_leg_index: int | None = Field(default=None, ge=0, le=5)
 
 
 class Options(BaseModel):
@@ -339,6 +341,8 @@ def _google_options(result):
                 "search_interest": place.metadata.get("search_interest"),
                 "destination_scope": place.metadata.get("destination_scope"),
                 "day_trip": place.metadata.get("day_trip", False),
+                "destination_leg": place.metadata.get("destination_leg"),
+                "destination_leg_index": place.metadata.get("destination_leg_index"),
             }
         )
     return options
@@ -598,6 +602,8 @@ async def recommend(
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
         view = await agenda(repo, *scope)
+        if sightseeing and len(sightseeing.destination_legs) > len(trip_days(view)):
+            raise ValueError("Choose fewer cities or add dates: each city needs at least one day.")
         user = await repo.get_user(tenant_id, user_id)
         await repo.session.refresh(user, with_for_update=True)
         trip = await repo.get_trip(tenant_id, trip_id)
@@ -644,6 +650,8 @@ async def recommend(
                 preference_parts.append("restaurants with good vegetarian options")
             if sightseeing.shopping_interests:
                 preference_parts.append(f"shopping: {sightseeing.shopping_interests}")
+            if sightseeing.destination_legs:
+                preference_parts.append("route legs: " + " → ".join(sightseeing.destination_legs))
             preference_parts.extend(
                 [
                     f"comfortable walking up to {sightseeing.max_walk_minutes} minutes",
@@ -770,6 +778,7 @@ async def recommend(
                     "query": query,
                     "trip_interests": effective_interests,
                     "destination": view["trip"]["destination"],
+                    "destination_legs": list(sightseeing.destination_legs) if sightseeing else [],
                     "dates": [view["trip"]["starts_on"], view["trip"]["ends_on"]],
                     "trip_style": trip_dna.context(),
                     "route_context": context.model_dump(mode="json"),

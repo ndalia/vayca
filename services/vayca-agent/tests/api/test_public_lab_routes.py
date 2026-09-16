@@ -24,6 +24,10 @@ IDENTIFIER = "11111111-1111-4111-8111-111111111111"
         ("POST", f"/v1/admin/lab/candidates/{IDENTIFIER}/approve"),
         ("POST", "/itinerary/api/undo"),
         ("POST", "/itinerary/api/share"),
+        ("POST", "/itinerary/api/preserve"),
+        ("GET", "/itinerary/api/shares"),
+        ("GET", "/itinerary/api/invitation"),
+        ("DELETE", f"/itinerary/api/shares/{IDENTIFIER}"),
         ("POST", f"/itinerary/api/drafts/{IDENTIFIER}/days/2026-10-10/approve"),
     ],
 )

@@ -435,7 +435,9 @@ class Runtime:
             return reply
 
         # Existing-trip selection and memory edits are resolved by intake before planning.
-        planning_first = decision.route in {
+        planning_first = bool(
+            re.match(r"^\s*accept\s+trip\b", envelope.text, re.I)
+        ) or decision.route in {
             "new_trip",
             "trip_creation_answer",
             "planning",

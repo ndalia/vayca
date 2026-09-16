@@ -2061,7 +2061,7 @@ class ShareGrant(UUIDMixin, TenantMixin, Base):
     preview_json: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
     intended_person_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     recipient_binding: Mapped[str | None] = mapped_column(String(128), nullable=True)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     max_claims: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     claims_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -2193,7 +2193,7 @@ class TripAccessSession(UUIDMixin, TenantMixin, Base):
     access_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
     access_mode: Mapped[str] = mapped_column(String(16), default="view", nullable=False)
     token_hash: Mapped[str] = mapped_column(String(64), nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 

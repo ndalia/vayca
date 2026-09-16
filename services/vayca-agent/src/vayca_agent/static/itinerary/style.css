@@ -1,3 +1,7 @@
+[hidden] {
+  display: none !important;
+}
+
 :root {
   color-scheme: light;
   --canvas: #f7f7f0;
@@ -491,6 +495,12 @@ h3 {
 .calendar-heading .day-heading {
   margin: 0;
   font-size: 24px;
+}
+
+.day-destination {
+  color: var(--muted);
+  font-size: 0.72em;
+  letter-spacing: 0;
 }
 
 .calendar-heading .summary-meta {
@@ -1079,10 +1089,224 @@ h3 {
   gap: 16px;
 }
 
-#share-message {
+.invitation-panel {
+  max-width: 760px;
+  margin: 0 0 34px;
+  padding: 26px;
+  border: 1px solid var(--line);
+  border-radius: 20px;
+  background: var(--surface);
+}
+
+.invitation-panel h2,
+.invitation-panel h3 {
+  margin: 0;
+}
+
+.invitation-panel h2 {
+  font-size: 34px;
+}
+
+.invitation-panel h3 {
+  margin-top: 4px;
+  font-size: 29px;
+}
+
+.invitation-label {
+  margin: 24px 0 0;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.invitation-panel #invitation-details {
+  margin: 8px 0 0;
+  color: var(--muted);
+}
+
+.invitation-meta {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 1px;
+  margin: 22px 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--line);
+}
+
+.invitation-meta > div {
+  padding: 13px;
+  background: var(--surface-soft);
+}
+
+.invitation-meta dt {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.invitation-meta dd {
+  margin: 3px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.invitation-instruction {
+  margin: 0;
+  padding: 15px;
+  border-left: 3px solid var(--olive);
+  background: var(--surface-soft);
+  font-size: 14px;
+}
+
+.invitation-instruction code {
+  color: var(--olive-deep);
+  font:
+    700 0.95em ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+  overflow-wrap: anywhere;
+}
+
+.invitation-instruction button {
+  display: block;
+  min-height: 36px;
+  margin-top: 10px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  font-size: 12px;
+}
+
+.share-choice-group {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+}
+
+.share-choice-group legend {
+  padding: 0 5px;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 750;
+}
+
+.share-choice {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px;
+  border-radius: 10px;
+  color: var(--ink);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.share-choice:has(input:checked) {
+  border-color: var(--line-strong);
+  background: var(--surface-soft);
+}
+
+.share-choice input {
+  width: auto;
+  margin: 3px 0 0;
+}
+
+.share-choice span {
+  display: grid;
+  gap: 2px;
+}
+
+.share-choice strong {
+  font-size: 13px;
+}
+
+.share-choice small {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 450;
+}
+
+.share-choice-inline {
+  width: 100%;
+}
+
+#share-access-help {
+  margin: 5px 0 0;
+}
+
+.share-lifetime {
+  max-width: 280px;
+}
+
+.share-result,
+.preserve-controls,
+.share-list {
+  display: grid;
+  gap: 12px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+}
+
+.share-result h3,
+.preserve-controls h3,
+.share-list h3 {
+  margin: 0;
+  font-size: 22px;
+}
+
+.preserve-controls > div:first-child,
+.share-list-heading {
+  display: grid;
+  gap: 4px;
+}
+
+.preserve-controls .hint,
+.share-list-heading .hint {
+  margin: 0;
+}
+
+#share-message,
+#preserve-message,
+#share-list-message {
   min-height: 0;
   margin: 0;
   color: var(--muted);
+  font-size: 12px;
+}
+
+.share-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 4px 12px;
+  align-items: center;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+
+.share-row h4 {
+  margin: 0;
+  font-size: 14px;
+}
+
+.share-row p {
+  grid-column: 1;
+  margin: 0;
+}
+
+.share-row button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+  min-height: 36px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
   font-size: 12px;
 }
 
@@ -1513,6 +1737,14 @@ dialog form {
 }
 
 @media (max-width: 520px) {
+  .invitation-panel {
+    padding: 20px;
+  }
+
+  .invitation-meta {
+    grid-template-columns: 1fr;
+  }
+
   .section-tabs {
     gap: 17px;
   }

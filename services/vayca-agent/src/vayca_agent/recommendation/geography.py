@@ -11,6 +11,24 @@ _DURATION_SUFFIX = re.compile(
     re.I,
 )
 
+_DESTINATION_SEPARATOR = re.compile(
+    r"\s*(?:→|->|\+|\s+and\s+|\s+then\s+|\s+-\s+)\s*",
+    re.I,
+)
+
+_BARE_HYPHEN_ROUTE_PARTS = {
+    "amsterdam",
+    "brussels",
+    "da nang",
+    "hanoi",
+    "ho chi minh city",
+    "london",
+    "paris",
+    "phuket",
+    "thailand",
+    "vietnam",
+}
+
 
 def destination_name(value):
     """Remove conversational trip duration text before geocoding a destination."""
@@ -18,6 +36,23 @@ def destination_name(value):
     text = re.sub(r"\s+", " ", str(value or "")).strip(" ,")
     text = re.sub(r"\s+as\s+(?:the\s+)?destination\b.*$", "", text, flags=re.I)
     return _DURATION_SUFFIX.sub("", text).strip(" ,")
+
+
+def split_destination_names(value):
+    """Split an explicitly ordered multi-destination label without splitting city/country text."""
+
+    text = destination_name(value)
+    if not text:
+        return []
+    parts = [destination_name(part) for part in _DESTINATION_SEPARATOR.split(text)]
+    if len(parts) == 1 and "-" in text:
+        bare_parts = [destination_name(part) for part in re.split(r"\s*-\s*", text)]
+        if len(bare_parts) > 1 and all(
+            normalized(part) in _BARE_HYPHEN_ROUTE_PARTS for part in bare_parts
+        ):
+            parts = bare_parts
+    parts = list(dict.fromkeys(part for part in parts if part))
+    return parts if len(parts) > 1 else []
 
 
 def normalized(value):

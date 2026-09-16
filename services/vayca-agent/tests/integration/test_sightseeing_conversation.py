@@ -397,6 +397,14 @@ async def test_editor_substitution_persists_and_rejects_stale_or_unfitting_choic
     assert reloaded["options"] == rejected["options"]
     async with UnitOfWork(factory) as uow:
         await issue_grant(uow.repo, source, trip.id)
+    assert json.loads((await get_agenda(auth)).body)["recommendations"] == reloaded
+    async with UnitOfWork(factory) as uow:
+        from vayca_agent.db.models import TripAccessSession
+        from vayca_agent.services.social import resolve_access_session
+
+        access = await resolve_access_session(uow.repo, auth[2])
+        session = await uow.session.get(TripAccessSession, access["session_id"])
+        session.revoked_at = datetime.now(UTC)
     with pytest.raises(HTTPException) as failure:
         await substitute(
             DraftSubstitution(

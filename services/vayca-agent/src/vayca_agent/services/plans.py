@@ -1,4 +1,4 @@
-"""Owned trip plans and short-lived editor grants on existing canonical records."""
+"""Owned trip plans and revocable editor grants on existing canonical records."""
 
 import hashlib
 import json
@@ -1106,6 +1106,8 @@ async def hide_duplicate_items(
 
 
 async def issue_grant(repo, envelope, trip_id):
+    from .social import create_access_session
+
     await owned_trip(repo, envelope.tenant_id, envelope.user_id, trip_id)
     conversation = await repo.find_conversation_by_thread(
         envelope.tenant_id,
@@ -1114,24 +1116,15 @@ async def issue_grant(repo, envelope, trip_id):
         channel=envelope.channel,
         external_thread_id=envelope.external_thread_id,
     )
-    if conversation is None or conversation.owner_user_id != envelope.user_id:
+    if conversation is None:
         raise TenantScopeError("conversation not available")
-    # Keep changes made by the caller in this transaction before refreshing the grant row.
-    await repo.session.flush()
-    await repo.session.refresh(conversation, with_for_update=True)
-    secret = secrets.token_urlsafe(32)
-    conversation.metadata_json = {
-        **conversation.metadata_json,
-        "itinerary_grant": {
-            "hash": hashlib.sha256(secret.encode()).hexdigest(),
-            "trip_id": str(trip_id),
-            "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
-        },
-    }
-    return f"{conversation.id}.{secret}"
+    result = await create_access_session(
+        repo, envelope.tenant_id, envelope.user_id, trip_id, mode="edit", expires_in=None
+    )
+    return f"{conversation.id}.{result['token']}"
 
 
-async def grant_scope(repo, token):
+async def _legacy_grant_scope(repo, token):
     try:
         conversation_id, secret = token.split(".")
         if len(secret) != 43:
@@ -1159,7 +1152,7 @@ async def itinerary_scope(repo, token, *, required="view"):
     """Resolve old owner grants and new revocable sessions at one boundary."""
 
     try:
-        scope = await grant_scope(repo, token)
+        scope = await _legacy_grant_scope(repo, token)
         if required == "edit":
             return {"scope": scope, "mode": "owner", "access_id": None, "kind": "grant"}
         return {"scope": scope, "mode": "owner", "access_id": None, "kind": "grant"}
@@ -1171,3 +1164,11 @@ async def itinerary_scope(repo, token, *, required="view"):
         except TenantScopeError:
             raise grant_error
         return {**session, "kind": "session"}
+
+
+async def grant_scope(repo, token):
+    """Owner-only scope for callers that also accept durable owner sessions."""
+    decision = await itinerary_scope(repo, token)
+    if decision["mode"] != "owner":
+        raise TenantScopeError("owner access required")
+    return decision["scope"]

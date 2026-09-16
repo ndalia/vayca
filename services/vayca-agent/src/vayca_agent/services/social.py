@@ -404,7 +404,7 @@ async def create_share(
     trip_id: UUID,
     *,
     permissions: dict[str, bool] | None = None,
-    expires_in: timedelta = timedelta(days=30),
+    expires_in: timedelta | None = timedelta(days=30),
     max_claims: int = 1,
     intended_person_id: UUID | None = None,
     recipient_binding: str | None = None,
@@ -415,7 +415,7 @@ async def create_share(
     trip = await repo.get_trip(tenant_id, trip_id)
     if trip is None or trip.owner_user_id != owner_user_id:
         raise TenantScopeError("trip is not available")
-    if expires_in <= timedelta(0) or expires_in > timedelta(days=90):
+    if expires_in is not None and (expires_in <= timedelta(0) or expires_in > timedelta(days=90)):
         raise ValueError("share expiration must be between one second and 90 days")
     if not 1 <= max_claims <= 100:
         raise ValueError("max_claims must be between 1 and 100")
@@ -472,7 +472,7 @@ async def create_share(
         preview_json=preview,
         intended_person_id=intended_person_id,
         recipient_binding=_binding_hash(recipient_binding) if recipient_binding else None,
-        expires_at=_now() + expires_in,
+        expires_at=_now() + expires_in if expires_in is not None else None,
         max_claims=max_claims,
     )
     repo.session.add(grant)
@@ -497,7 +497,10 @@ async def create_share(
         "trip",
         trip_id,
         actor_user_id=owner_user_id,
-        payload={"permission_set": permission_set, "expires_at": grant.expires_at.isoformat()},
+        payload={
+            "permission_set": permission_set,
+            "expires_at": grant.expires_at.isoformat() if grant.expires_at else None,
+        },
         idempotency_key=f"share:{grant.id}:created",
     )
     return {
@@ -528,7 +531,11 @@ async def _resolve_share(
     if grant is None:
         raise ShareUnavailable("invitation unavailable")
     now = _now()
-    if grant.revoked_at is not None or grant.status != "active" or grant.expires_at <= now:
+    if (
+        grant.revoked_at is not None
+        or grant.status != "active"
+        or (grant.expires_at is not None and grant.expires_at <= now)
+    ):
         raise ShareUnavailable("invitation unavailable")
     if grant.claims_count >= grant.max_claims and not allow_exhausted:
         raise ShareUnavailable("invitation unavailable")
@@ -538,7 +545,13 @@ async def _resolve_share(
 async def preview_share(repo, token: str):
     grant = await _resolve_share(repo, token)
     # GET only reads the bounded preview; it never consumes a claim or grants access.
-    return {"status": "available", "preview": dict(grant.preview_json)}
+    return {
+        "status": "available",
+        "preview": dict(grant.preview_json),
+        "access_mode": "edit" if grant.permission_set.get("edit") else "view",
+        "max_claims": grant.max_claims,
+        "expires_at": grant.expires_at,
+    }
 
 
 async def resolve_public_view_share(repo, token: str):
@@ -548,7 +561,8 @@ async def resolve_public_view_share(repo, token: str):
     # separate recipient-claim flow.
     grant = await _resolve_share(repo, token, allow_exhausted=True)
     if (
-        grant.intended_person_id is not None
+        grant.preview_json.get("audience", "link") != "link"
+        or grant.intended_person_id is not None
         or grant.recipient_binding is not None
         or not grant.permission_set.get("view")
         or any(
@@ -647,6 +661,11 @@ async def _claim_grant(
         )
     ).scalar_one_or_none()
     if access is not None and access.revoked_at is None:
+        if bool(access.permission_set.get("edit")) != bool(grant.permission_set.get("edit")):
+            raise ShareConflict(
+                "You already have access with different permissions. "
+                "Ask the owner to revoke the previous share before changing your access."
+            )
         if join:
             await _join_trip_member(repo, tenant_id, grant.trip_id, user_id, grant.creator_user_id)
         return {
@@ -761,7 +780,7 @@ async def claim_invitation(repo, tenant_id: UUID, user_id: UUID, invitation_id: 
         grant is None
         or grant.revoked_at is not None
         or grant.status != "active"
-        or grant.expires_at <= _now()
+        or (grant.expires_at is not None and grant.expires_at <= _now())
     ):
         raise ShareUnavailable("invitation unavailable")
     return await _claim_grant(
@@ -790,7 +809,11 @@ async def recipient_shares(repo, tenant_id: UUID, user_id: UUID):
         )
     ).scalars():
         grant = await repo.session.get(ShareGrant, invitation.share_grant_id)
-        if grant is None or grant.revoked_at is not None or grant.expires_at <= _now():
+        if (
+            grant is None
+            or grant.revoked_at is not None
+            or (grant.expires_at is not None and grant.expires_at <= _now())
+        ):
             continue
         trip = await repo.get_trip(tenant_id, grant.trip_id)
         owner = await repo.get_user(tenant_id, grant.creator_user_id)
@@ -813,6 +836,24 @@ async def revoke_share(repo, tenant_id: UUID, owner_user_id: UUID, token: str):
     grant = await _resolve_share(repo, token, tenant_id=tenant_id, lock=True, allow_exhausted=True)
     if grant.creator_user_id != owner_user_id:
         raise TenantScopeError("share is not managed by this user")
+    return await revoke_share_by_id(repo, tenant_id, owner_user_id, grant.trip_id, grant.id)
+
+
+async def revoke_share_by_id(repo, tenant_id, owner_user_id, trip_id, grant_id):
+    grant = await repo.session.scalar(
+        select(ShareGrant)
+        .where(
+            ShareGrant.tenant_id == tenant_id,
+            ShareGrant.trip_id == trip_id,
+            ShareGrant.id == grant_id,
+            ShareGrant.creator_user_id == owner_user_id,
+        )
+        .with_for_update()
+    )
+    if grant is None:
+        raise TenantScopeError("share is not managed by this user")
+    if grant.revoked_at is not None:
+        return {"revoked": True}
     grant.revoked_at = _now()
     grant.status = "revoked"
     for invitation in (
@@ -990,11 +1031,11 @@ async def create_access_session(
     trip_id: UUID,
     *,
     mode: str = "view",
-    expires_in: timedelta = timedelta(days=30),
+    expires_in: timedelta | None = timedelta(days=30),
 ):
     if mode not in {"view", "edit"}:
         raise ValueError("session mode must be view or edit")
-    if expires_in <= timedelta(0) or expires_in > timedelta(days=90):
+    if expires_in is not None and (expires_in <= timedelta(0) or expires_in > timedelta(days=90)):
         raise ValueError("session expiration must be between one second and 90 days")
     decision = await trip_access(repo, tenant_id, user_id, trip_id, required=mode)
     token = secrets.token_urlsafe(32)
@@ -1006,7 +1047,7 @@ async def create_access_session(
         access_id=decision["access_id"],
         access_mode=mode,
         token_hash=_token_hash(token),
-        expires_at=_now() + expires_in,
+        expires_at=_now() + expires_in if expires_in is not None else None,
     )
     repo.session.add(session)
     await repo.session.flush()
@@ -1019,6 +1060,8 @@ async def create_access_session(
 
 
 async def resolve_access_session(repo, token: str, *, required="view"):
+    if "." in token:
+        token = token.rsplit(".", 1)[1]
     if not token or len(token) > 100:
         raise TenantScopeError("session unavailable")
     session = (
@@ -1029,7 +1072,7 @@ async def resolve_access_session(repo, token: str, *, required="view"):
             )
         )
     ).scalar_one_or_none()
-    if session is None or session.expires_at <= _now():
+    if session is None or (session.expires_at is not None and session.expires_at <= _now()):
         raise TenantScopeError("session unavailable")
     if required == "edit" and session.access_mode != "edit":
         raise TenantScopeError("session is view-only")
@@ -1041,7 +1084,9 @@ async def resolve_access_session(repo, token: str, *, required="view"):
     session.last_used_at = _now()
     return {
         "scope": (session.tenant_id, session.user_id, session.trip_id),
-        "mode": session.access_mode,
+        "mode": "owner"
+        if decision["mode"] == "owner" and session.access_mode == "edit"
+        else session.access_mode,
         "access_id": decision["access_id"],
         "session_id": session.id,
     }

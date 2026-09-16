@@ -3,18 +3,42 @@ const $ = (id) => document.getElementById(id);
 const expectedTrip = new URLSearchParams(location.search).get('trip');
 const initialHash = location.hash.slice(1);
 const initialShareToken = initialHash.startsWith('share:') ? initialHash.slice(6) : '';
-const initialOwnerToken = initialHash && !initialShareToken ? initialHash : '';
+const hasExplicitShare = initialHash.startsWith('share:');
+const hasExplicitInvite = initialHash.startsWith('invite:');
+const initialInviteTokenFromHash = hasExplicitInvite ? initialHash.slice(7) : '';
 const sharedStorageKey = 'vayca.itinerary:shared' + (expectedTrip ? ':' + expectedTrip : '');
+const ownerStorageKey = 'vayca.itinerary' + (expectedTrip ? ':' + expectedTrip : '');
+const invitationStorageKey = 'vayca.itinerary:invite' + (expectedTrip ? ':' + expectedTrip : '');
+if (initialHash) {
+  if (hasExplicitShare) {
+    sessionStorage.removeItem(ownerStorageKey);
+    sessionStorage.removeItem(invitationStorageKey);
+  } else if (hasExplicitInvite) {
+    sessionStorage.removeItem(ownerStorageKey);
+    sessionStorage.removeItem(sharedStorageKey);
+  } else {
+    sessionStorage.removeItem(sharedStorageKey);
+    sessionStorage.removeItem(invitationStorageKey);
+  }
+}
+const initialInviteToken = hasExplicitInvite
+  ? initialInviteTokenFromHash
+  : !initialHash
+    ? sessionStorage.getItem(invitationStorageKey) || ''
+    : '';
+const initialOwnerToken = initialHash && !hasExplicitShare && !hasExplicitInvite ? initialHash : '';
 const sharedAccess = Boolean(
-  initialShareToken || (!initialHash && sessionStorage.getItem(sharedStorageKey)),
+  !initialInviteToken &&
+    (initialShareToken || (!initialHash && sessionStorage.getItem(sharedStorageKey))),
 );
-const storageKey = sharedAccess
-  ? sharedStorageKey
-  : 'vayca.itinerary' + (expectedTrip ? ':' + expectedTrip : '');
-let token = initialShareToken || initialOwnerToken || sessionStorage.getItem(storageKey) || '';
+const storageKey = sharedAccess ? sharedStorageKey : ownerStorageKey;
+let token = initialInviteToken
+  ? ''
+  : initialShareToken || initialOwnerToken || sessionStorage.getItem(storageKey) || '';
 if (location.hash) {
   history.replaceState(null, '', location.pathname + location.search);
-  sessionStorage.setItem(storageKey, token);
+  if (initialInviteToken) sessionStorage.setItem(invitationStorageKey, initialInviteToken);
+  else if (token) sessionStorage.setItem(storageKey, token);
 }
 const offlineDbName = 'vayca.itinerary.v1';
 const offlineSchemaVersion = 2;
@@ -343,42 +367,308 @@ async function api(path = '', options = {}) {
   return data;
 }
 let shareBusy = false;
-async function openShareDialog() {
-  const dialog = $('share-dialog');
-  const input = $('share-url');
-  const message = $('share-message');
-  if (!dialog || !input || !message || shareBusy) return;
-  shareBusy = true;
-  input.value = '';
-  message.textContent = 'Creating a view-only link…';
-  if (dialog.showModal && !dialog.open) dialog.showModal();
+function shareAudience() {
+  if ($('share-audience-person')?.checked) return 'person';
+  if ($('share-audience-group')?.checked) return 'group';
+  return 'link';
+}
+function shareAccessMode() {
+  return $('share-access-edit')?.checked ? 'edit' : 'view';
+}
+function syncShareOptions() {
+  const audience = shareAudience();
+  const edit = $('share-access-edit');
+  const view = $('share-access-view');
+  if (edit) edit.disabled = audience === 'link';
+  if (audience === 'link' && view) view.checked = true;
+  const help = $('share-access-help');
+  if (help)
+    help.textContent =
+      audience === 'link'
+        ? 'Anyone with a link is view-only. Choose a person or group to allow editing.'
+        : 'This invitation is claimed by verified VAYCA recipients and can be revoked by you.';
+}
+function shareAudienceLabel(audience) {
+  return (
+    { link: 'Anyone with link', person: 'One person', group: 'Whole group' }[audience] || 'Share'
+  );
+}
+function shareAccessLabel(mode) {
+  return mode === 'edit' ? 'Edit access' : 'View access';
+}
+function shareExpiryLabel(share) {
+  if (share?.revoked_at) return 'Revoked';
+  if (!share?.expires_at) return 'Forever · until revoked';
+  const date = new Date(share.expires_at);
+  return Number.isNaN(date.valueOf())
+    ? 'Expires later'
+    : 'Expires ' + date.toLocaleDateString(undefined, { dateStyle: 'medium' });
+}
+function privateLinkUrl() {
+  if (!token || sharedAccess || !expectedTrip) return '';
+  const base = new URL(location.pathname + location.search, location.origin || 'http://localhost');
+  base.searchParams.set('trip', expectedTrip);
+  base.hash = token;
+  return base.toString();
+}
+function setPrivateLinkFromUrl(url) {
+  const parsed = new URL(url, location.origin || 'http://localhost');
+  const replacement = parsed.hash.slice(1);
+  if (!replacement || replacement.startsWith('share:') || replacement.startsWith('invite:'))
+    throw new Error('The server returned an invalid private link.');
+  token = replacement;
+  sessionStorage.setItem(storageKey, token);
+  history.replaceState(null, '', parsed.pathname + parsed.search);
+  return parsed.toString();
+}
+async function copyInput(inputId, messageId, successText) {
+  const input = $(inputId);
+  const message = $(messageId);
+  if (!input?.value || !message) return;
   try {
-    const result = await api('/share', { method: 'POST', body: '{}' });
-    input.value = result.share_url || '';
-    message.textContent = result.expires_at
-      ? 'Ready. This link expires on ' +
-        dayText(result.expires_at, { month: 'short', day: 'numeric', year: 'numeric' }) +
-        '.'
-      : 'Ready to copy.';
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText)
+      throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(input.value);
+    message.textContent = successText;
+  } catch (_error) {
+    input.focus();
+    input.select();
+    message.textContent = 'Select the link above and copy it.';
+  }
+}
+function renderShareList(result) {
+  const container = $('share-list-items');
+  if (!container) return;
+  const shares = Array.isArray(result?.shares) ? result.shares : [];
+  container.replaceChildren();
+  if (!shares.length) {
+    container.append(element('p', 'No active shares yet.', 'empty'));
+    return;
+  }
+  shares.forEach((share) => {
+    const row = element('article', null, 'share-row');
+    const heading = element(
+      'h4',
+      shareAudienceLabel(share.audience) + ' · ' + shareAccessLabel(share.access_mode),
+    );
+    const details = [shareExpiryLabel(share)];
+    if (share.created_at) {
+      const created = new Date(share.created_at);
+      if (!Number.isNaN(created.valueOf()))
+        details.push('Created ' + created.toLocaleDateString(undefined, { dateStyle: 'medium' }));
+    }
+    if (share.audience !== 'link' && share.max_claims != null)
+      details.push((share.claims_count || 0) + ' of ' + share.max_claims + ' claimed');
+    row.append(heading, element('p', details.join(' · '), 'hint'));
+    const revoke = element('button', share.revoked_at ? 'Revoked' : 'Revoke', 'quiet');
+    revoke.type = 'button';
+    revoke.disabled = Boolean(share.revoked_at);
+    if (!share.revoked_at)
+      revoke.addEventListener('click', () => revokeShare(share.grant_id, revoke));
+    row.append(revoke);
+    container.append(row);
+  });
+}
+async function loadShares() {
+  const message = $('share-list-message');
+  if (message) message.textContent = 'Loading shares…';
+  try {
+    const result = await api('/shares');
+    renderShareList(result);
+    if (message) message.textContent = '';
   } catch (error) {
-    message.textContent = error.message;
+    if (message) message.textContent = error.message;
+  }
+}
+async function revokeShare(grantId, button) {
+  if (!grantId || shareBusy) return;
+  shareBusy = true;
+  if (button) button.disabled = true;
+  const message = $('share-list-message');
+  if (message) message.textContent = 'Revoking this share…';
+  try {
+    await api('/shares/' + encodeURIComponent(grantId), { method: 'DELETE' });
+    await loadShares();
+  } catch (error) {
+    if (message) message.textContent = error.message;
+    if (button) button.disabled = false;
   } finally {
     shareBusy = false;
   }
 }
-$('share-trip')?.addEventListener('click', openShareDialog);
-$('copy-share-link')?.addEventListener('click', async () => {
-  const input = $('share-url');
+async function createShare() {
+  if (shareBusy) return;
+  shareBusy = true;
+  const button = $('create-share-link');
   const message = $('share-message');
-  if (!input?.value || !message) return;
+  if (button) button.disabled = true;
+  if (message) message.textContent = 'Creating your share…';
+  const audience = shareAudience();
+  const accessMode = audience === 'link' ? 'view' : shareAccessMode();
+  const lifetime = $('share-lifetime')?.value || '';
   try {
-    if (!navigator.clipboard?.writeText) throw new Error('clipboard unavailable');
-    await navigator.clipboard.writeText(input.value);
-    message.textContent = 'Copied. Anyone with the link can view this itinerary until it expires.';
+    const result = await api('/share', {
+      method: 'POST',
+      body: JSON.stringify({
+        audience,
+        access_mode: accessMode,
+        expires_in_seconds: lifetime ? Number(lifetime) : null,
+      }),
+    });
+    if (!result.share_url) throw new Error('The server did not return a share link.');
+    $('share-url').value = result.share_url || '';
+    $('share-result').hidden = false;
+    if (message)
+      message.textContent =
+        shareAccessLabel(accessMode) +
+        ' ready · ' +
+        shareExpiryLabel(result) +
+        '. Access can be revoked from this dialog.';
+    await loadShares();
+  } catch (error) {
+    $('share-result').hidden = false;
+    if (message) message.textContent = error.message;
+  } finally {
+    shareBusy = false;
+    if (button) button.disabled = false;
+  }
+}
+async function preservePrivateLink(rotate = false) {
+  if (shareBusy) return;
+  shareBusy = true;
+  const button = rotate ? $('reset-private-links') : $('preserve-private-link');
+  const message = $('preserve-message');
+  if (button) button.disabled = true;
+  if (message)
+    message.textContent = rotate ? 'Resetting private links…' : 'Preserving your private link…';
+  try {
+    const result = await api('/preserve', {
+      method: 'POST',
+      body: JSON.stringify({ rotate }),
+    });
+    const link = setPrivateLinkFromUrl(result.url || '');
+    $('private-url').value = link;
+    if (message)
+      message.textContent = rotate
+        ? 'Private links reset. Previous owner links were revoked.'
+        : 'Private link preserved until you reset it.';
+    await load();
+    await loadShares();
+  } catch (error) {
+    if (message) message.textContent = error.message;
+  } finally {
+    shareBusy = false;
+    if (button) button.disabled = false;
+  }
+}
+async function openShareDialog() {
+  const dialog = $('share-dialog');
+  if (!dialog || sharedAccess) return;
+  $('share-url').value = '';
+  $('share-result').hidden = true;
+  $('share-message').textContent = '';
+  $('private-url').value = privateLinkUrl();
+  $('preserve-message').textContent = '';
+  syncShareOptions();
+  if (dialog.showModal && !dialog.open) dialog.showModal();
+  await loadShares();
+}
+$('share-trip')?.addEventListener('click', openShareDialog);
+['share-audience-link', 'share-audience-person', 'share-audience-group'].forEach((id) =>
+  $(id)?.addEventListener('change', syncShareOptions),
+);
+$('create-share-link')?.addEventListener('click', createShare);
+$('copy-share-link')?.addEventListener('click', () =>
+  copyInput('share-url', 'share-message', 'Copied. Access can be revoked from this dialog.'),
+);
+$('preserve-private-link')?.addEventListener('click', () => preservePrivateLink(false));
+$('reset-private-links')?.addEventListener('click', () => preservePrivateLink(true));
+$('copy-private-link')?.addEventListener('click', () =>
+  copyInput('private-url', 'preserve-message', 'Private link copied.'),
+);
+function invitationDateText(value) {
+  if (!value) return '';
+  const text = String(value);
+  const day = text.slice(0, 10);
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(day) ? new Date(day + 'T12:00:00Z') : new Date(text);
+  return Number.isNaN(date.valueOf())
+    ? ''
+    : new Intl.DateTimeFormat('en-US', {
+        month: 'short',
+        day: 'numeric',
+        year: 'numeric',
+        timeZone: 'UTC',
+      }).format(date);
+}
+async function loadInvitation() {
+  const panel = $('invitation-panel');
+  const message = $('invitation-message');
+  if (!panel || !initialInviteToken) return;
+  $('trip-hero').hidden = true;
+  $('workspace').hidden = true;
+  $('share-trip').hidden = true;
+  $('masthead-private').textContent = 'Trip invitation';
+  panel.hidden = false;
+  if (message) message.textContent = 'Checking this invitation…';
+  try {
+    const response = await fetch('/itinerary/api/invitation', {
+      cache: 'no-store',
+      headers: {
+        Authorization: 'Bearer invite:' + initialInviteToken,
+        'Content-Type': 'application/json',
+      },
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error(data.detail || 'This invitation is unavailable.');
+    const preview = data.preview && typeof data.preview === 'object' ? data.preview : data;
+    const trip = preview.trip && typeof preview.trip === 'object' ? preview.trip : preview;
+    const name =
+      preview.trip_name || trip.name || trip.destination || preview.title || 'Shared itinerary';
+    const starts = trip.starts_on || preview.starts_on;
+    const ends = trip.ends_on || preview.ends_on;
+    const dates = [invitationDateText(starts), invitationDateText(ends)]
+      .filter(Boolean)
+      .filter((date, index, values) => index === 0 || date !== values[0])
+      .join(' – ');
+    const days = Array.isArray(preview.days)
+      ? preview.days.length + ' day' + (preview.days.length === 1 ? '' : 's')
+      : Number.isFinite(preview.days)
+        ? preview.days + ' day' + (preview.days === 1 ? '' : 's')
+        : '';
+    const inviter = preview.inviter_name ? 'Shared by ' + preview.inviter_name : '';
+    $('invitation-trip').textContent = name;
+    $('invitation-details').textContent =
+      [trip.destination && trip.destination !== name ? trip.destination : '', dates, days, inviter]
+        .filter(Boolean)
+        .join(' · ') || 'A VAYCA itinerary is ready for your review.';
+    const accessMode = data.access_mode || preview.access_mode || 'view';
+    $('invitation-access').textContent = accessMode === 'edit' ? 'Edit plans' : 'View plans';
+    const maxClaims = data.max_claims ?? preview.max_claims;
+    $('invitation-claims').textContent =
+      maxClaims == null
+        ? 'Verified VAYCA recipients'
+        : 'Up to ' + maxClaims + ' verified recipient' + (maxClaims === 1 ? '' : 's');
+    $('invitation-expires').textContent =
+      invitationDateText(data.expires_at || preview.expires_at) || 'Until revoked';
+    $('invitation-command').textContent = 'accept trip ' + initialInviteToken;
+    $('invitation-preview').hidden = false;
+    if (message) message.textContent = 'Here is a private preview of the shared trip.';
+  } catch (error) {
+    $('invitation-preview').hidden = true;
+    if (message) message.textContent = error.message;
+  }
+}
+$('copy-invitation-command')?.addEventListener('click', async () => {
+  const command = $('invitation-command')?.textContent || '';
+  const message = $('invitation-message');
+  if (!command || !message) return;
+  try {
+    if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText)
+      throw new Error('clipboard unavailable');
+    await navigator.clipboard.writeText(command);
+    message.textContent = 'Copied. Send that instruction in your own VAYCA conversation.';
   } catch (_error) {
-    input.focus();
-    input.select();
-    message.textContent = 'Select the link above and copy it to share.';
+    message.textContent = 'Copy this instruction into your VAYCA conversation: ' + command;
   }
 });
 let duplicateBusy = false;
@@ -516,7 +806,8 @@ function renderCachedView(cached) {
     ', ' +
     view.trip.starts_on.slice(0, 4);
   $('subtitle').textContent = 'Offline copy · changes sync when you reconnect.';
-  $('add').hidden = !view.items.some((item) => item.editable) && view.trip.access_mode === 'view';
+  $('add').hidden =
+    sharedAccess || (!view.items.some((item) => item.editable) && view.trip.access_mode === 'view');
   $('day').replaceChildren(new Option('All days', 'all'));
   tripDates(view.trip.starts_on, view.trip.ends_on)
     .concat(view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean))
@@ -668,8 +959,10 @@ function renderShareControl() {
   if (!button) return;
   const canShare = Boolean(view?.trip?.can_share) && !sharedAccess;
   button.hidden = !canShare;
+  if (canShare) button.textContent = 'Share & preserve';
   const label = $('masthead-private');
-  if (label) label.textContent = sharedAccess ? 'View-only share' : 'Private itinerary';
+  if (label)
+    label.textContent = sharedAccess ? 'Shared itinerary · view only' : 'Private itinerary';
 }
 
 function renderSecondaryViews() {
@@ -720,7 +1013,7 @@ async function load() {
         ]
           .filter(Boolean)
           .join(' · ');
-    $('add').hidden = view.trip.access_mode === 'view';
+    $('add').hidden = sharedAccess || view.trip.access_mode === 'view';
     syncText('Synced just now · live itinerary');
     const current = previousView ? $('day').value : '';
     $('day').replaceChildren(new Option('All days', 'all'));
@@ -757,7 +1050,7 @@ function renderReplan() {
   const toggle = $('change-plan-toggle');
   const panel = $('change-plan-panel');
   const mobileDock = $('mobile-dock');
-  const editable = Boolean(view && view.trip.access_mode !== 'view');
+  const editable = Boolean(view && !sharedAccess && view.trip.access_mode !== 'view');
   const proposal = view?.replan_proposal;
   toggle.hidden = !editable;
   if (mobileDock) mobileDock.hidden = !editable;
@@ -1070,7 +1363,11 @@ function syncReorderControls() {
   const selected = $('day').value;
   const items = selected !== 'all' && selected !== 'unscheduled' ? dayItems(selected) : [];
   const allowed =
-    view && view.trip.access_mode !== 'view' && items.length > 1 && items.some(canReorder);
+    view &&
+    !sharedAccess &&
+    view.trip.access_mode !== 'view' &&
+    items.length > 1 &&
+    items.some(canReorder);
   $('reorder').hidden = !allowed;
   $('reorder').disabled = savingReorder;
   $('reorder').textContent = reorderMode ? 'Done' : 'Reorder';
@@ -1536,7 +1833,7 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
     travel_minutes: scheduled?.travel_minutes ?? null,
     travel_mode: scheduled?.travel_mode || null,
     travel_source: scheduled?.travel_source || null,
-    timezone,
+    timezone: scheduled?.timezone || timezone,
     note: (
       (option.description ? option.description + '\n' : '') +
       (suggestedDate ? 'Suggested day: ' + suggestedDate + '\n' : '') +
@@ -1550,6 +1847,7 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
 function dayHeader(day, summary, cluster) {
   if (day === 'unscheduled') return element('h2', 'Ideas without a date', 'day-heading');
   const header = element('header', null, 'calendar-heading');
+  const destination = cluster?.destination;
   if (view.trip.starts_on) {
     const number = Math.round((Date.parse(day) - Date.parse(view.trip.starts_on)) / 86400000) + 1;
     header.append(element('span', 'DAY ' + String(number).padStart(2, '0'), 'day-number'));
@@ -1562,7 +1860,10 @@ function dayHeader(day, summary, cluster) {
   );
   const metadata = element('p', null, 'summary-meta');
   metadata.append(date, ' · ' + summary);
-  header.append(element('h2', dayText(day, { weekday: 'long' }), 'day-heading'), metadata);
+  const heading = element('h2', null, 'day-heading');
+  heading.append(element('span', dayText(day, { weekday: 'long' })));
+  if (destination) heading.append(element('span', ' · ' + destination, 'day-destination'));
+  header.append(heading, metadata);
   if (cluster?.cluster_label) {
     const reason =
       {
@@ -1694,8 +1995,8 @@ function embedUrl(stops, destination, key, mode = 'walking') {
   } else params.set('q', locations.length === 1 ? locations[0] : destination);
   return 'https://www.google.com/maps/embed/v1/' + (route ? 'directions' : 'place') + '?' + params;
 }
-function dayMap(stops, transport = 'walking') {
-  const locations = mapLocations(stops, view.trip.destination);
+function dayMap(stops, transport = 'walking', destination = view.trip.destination) {
+  const locations = mapLocations(stops, destination);
   if (!locations.length) return null;
   const mode = ['transit', 'metro', 'bus'].includes(transport)
     ? 'transit'
@@ -1703,7 +2004,7 @@ function dayMap(stops, transport = 'walking') {
       ? 'driving'
       : 'walking';
   const figure = element('figure', null, 'day-map');
-  const url = embedUrl(stops, view.trip.destination, view.maps_embed_key, mode);
+  const url = embedUrl(stops, destination, view.maps_embed_key, mode);
   const transitOverview = mode === 'transit' && locations.length > 2 && locations.length <= 22;
   if (url) {
     const frame = element('div', null, 'map-frame');
@@ -2137,6 +2438,7 @@ function renderRecommendations(result) {
             (a.starts_local || '').localeCompare(b.starts_local || ''),
           ),
           draft.transport_mode,
+          day.destination || view.trip.destination,
         );
         if (map) group.append(map);
         group.append(...savedRows);
@@ -2212,5 +2514,6 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator)
 placeReplanComposer();
 syncViewportHeight();
 setSection('plan');
-if (token) load();
+if (initialInviteToken) loadInvitation();
+else if (token) load();
 else $('message').textContent = 'Send “open itinerary” in WhatsApp for a private link.';

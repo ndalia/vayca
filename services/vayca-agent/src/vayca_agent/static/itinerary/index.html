@@ -16,12 +16,14 @@
       <span class="masthead-context">Your trip</span>
       <div class="masthead-actions">
         <span id="masthead-private" class="masthead-private">Private itinerary</span>
-        <button id="share-trip" class="quiet masthead-share" type="button" hidden>Share</button>
+        <button id="share-trip" class="quiet masthead-share" type="button" hidden>
+          Share &amp; preserve
+        </button>
       </div>
     </header>
 
     <main class="page-shell">
-      <section class="trip-hero" aria-labelledby="trip-name">
+      <section id="trip-hero" class="trip-hero" aria-labelledby="trip-name">
         <div class="trip-hero-copy">
           <p class="breadcrumb">Your trip <span aria-hidden="true">·</span> itinerary</p>
           <p class="eyebrow" id="dates">PRIVATE ITINERARY</p>
@@ -35,6 +37,47 @@
       </section>
 
       <p id="message" role="status" aria-live="polite"></p>
+
+      <section
+        id="invitation-panel"
+        class="invitation-panel"
+        hidden
+        aria-labelledby="invitation-title"
+      >
+        <p class="eyebrow">TRIP INVITATION</p>
+        <h2 id="invitation-title">Someone shared a trip with you.</h2>
+        <p id="invitation-message" role="status" aria-live="polite">Checking this invitation…</p>
+        <div id="invitation-preview" hidden>
+          <p class="invitation-label">Trip preview</p>
+          <h3 id="invitation-trip"></h3>
+          <p id="invitation-details"></p>
+          <dl class="invitation-meta">
+            <div>
+              <dt>Access</dt>
+              <dd id="invitation-access"></dd>
+            </div>
+            <div>
+              <dt>Invited people</dt>
+              <dd id="invitation-claims"></dd>
+            </div>
+            <div>
+              <dt>Available until</dt>
+              <dd id="invitation-expires"></dd>
+            </div>
+          </dl>
+          <p class="invitation-instruction">
+            To get durable access, send <code id="invitation-command">accept trip TOKEN</code> in
+            your own VAYCA conversation.
+            <button id="copy-invitation-command" type="button" class="quiet">
+              Copy instruction
+            </button>
+          </p>
+          <p class="hint">
+            VAYCA verifies your recipient identity there, then gives you the right view or edit
+            link. This preview cannot change the itinerary.
+          </p>
+        </div>
+      </section>
 
       <section id="workspace" hidden>
         <header class="trip-nav">
@@ -282,24 +325,114 @@
     </dialog>
 
     <dialog id="share-dialog" aria-labelledby="share-title">
-      <form method="dialog" class="share-form">
+      <form id="share-form" method="dialog" class="share-form">
         <div class="dialog-heading">
           <div>
-            <p class="eyebrow">SHARE YOUR ITINERARY</p>
-            <h2 id="share-title">A view-only link</h2>
+            <p class="eyebrow">SHARE &amp; PRESERVE</p>
+            <h2 id="share-title">Keep the trip in everyone’s hands</h2>
           </div>
           <button type="submit" class="quiet" aria-label="Close sharing dialog">✕</button>
         </div>
         <p class="hint">
-          Anyone with this link can view the saved itinerary until it expires. It cannot edit plans,
-          book anything, or change reservations.
+          Choose who can open this itinerary, what they can do, and how long the invitation lasts.
+          Every share can be revoked by you.
         </p>
-        <label
-          >Share link<input id="share-url" type="url" readonly spellcheck="false" value=""
-        /></label>
-        <p id="share-message" role="status" aria-live="polite"></p>
+        <fieldset class="share-choice-group">
+          <legend>Who should have access?</legend>
+          <label class="share-choice" for="share-audience-link">
+            <input
+              id="share-audience-link"
+              name="share-audience"
+              type="radio"
+              value="link"
+              checked
+            />
+            <span
+              ><strong>Anyone with the link</strong
+              ><small>View-only access. No VAYCA claim required.</small></span
+            >
+          </label>
+          <label class="share-choice" for="share-audience-person">
+            <input id="share-audience-person" name="share-audience" type="radio" value="person" />
+            <span
+              ><strong>One person</strong
+              ><small>The first verified VAYCA recipient claims this invitation.</small></span
+            >
+          </label>
+          <label class="share-choice" for="share-audience-group">
+            <input id="share-audience-group" name="share-audience" type="radio" value="group" />
+            <span
+              ><strong>Whole group</strong
+              ><small>Up to 100 verified VAYCA recipients can claim it.</small></span
+            >
+          </label>
+        </fieldset>
+        <fieldset class="share-choice-group">
+          <legend>What can they do?</legend>
+          <label class="share-choice share-choice-inline" for="share-access-view">
+            <input id="share-access-view" name="share-access" type="radio" value="view" checked />
+            <span><strong>View</strong><small>See the saved itinerary.</small></span>
+          </label>
+          <label class="share-choice share-choice-inline" for="share-access-edit">
+            <input id="share-access-edit" name="share-access" type="radio" value="edit" disabled />
+            <span><strong>Edit</strong><small>Make VAYCA-managed plan changes.</small></span>
+          </label>
+          <p id="share-access-help" class="hint">
+            Anyone with a link is view-only. Choose a person or group to allow editing.
+          </p>
+        </fieldset>
+        <label class="share-lifetime"
+          >Invitation lifetime<select id="share-lifetime">
+            <option value="">Forever · until revoked</option>
+            <option value="2592000">30 days</option>
+            <option value="7776000">90 days</option>
+          </select></label
+        >
         <div class="dialog-actions">
-          <button id="copy-share-link" type="button" class="primary">Copy link</button>
+          <button id="create-share-link" type="button" class="primary">Create share</button>
+        </div>
+        <section id="share-result" class="share-result" hidden aria-labelledby="share-result-title">
+          <h3 id="share-result-title">Your share link</h3>
+          <label
+            >Copy this link<input id="share-url" type="url" readonly spellcheck="false" value=""
+          /></label>
+          <p id="share-message" role="status" aria-live="polite"></p>
+          <div class="dialog-actions">
+            <button id="copy-share-link" type="button" class="primary">Copy link</button>
+          </div>
+        </section>
+        <section id="preserve-controls" class="preserve-controls" aria-labelledby="preserve-title">
+          <div>
+            <p class="eyebrow">YOUR PRIVATE LINK</p>
+            <h3 id="preserve-title">Preserve access for yourself</h3>
+            <p class="hint">
+              Preserve your private link so it stays available until you reset it. Resetting revokes
+              previous owner links and gives you a replacement.
+            </p>
+          </div>
+          <div class="dialog-actions">
+            <button id="preserve-private-link" type="button" class="quiet">
+              Preserve my private link
+            </button>
+            <button id="reset-private-links" type="button" class="quiet">
+              Reset private links
+            </button>
+          </div>
+          <label
+            >Private link<input id="private-url" type="url" readonly spellcheck="false" value=""
+          /></label>
+          <p id="preserve-message" role="status" aria-live="polite"></p>
+          <button id="copy-private-link" type="button" class="quiet">Copy my private link</button>
+        </section>
+        <section class="share-list" aria-labelledby="share-list-title">
+          <div class="share-list-heading">
+            <h3 id="share-list-title">Active shares</h3>
+            <p class="hint">Revoke any link or invitation whenever you need to.</p>
+          </div>
+          <div id="share-list-items"></div>
+        </section>
+        <p id="share-list-message" class="hint" role="status" aria-live="polite"></p>
+        <div class="dialog-actions">
           <button type="submit" class="quiet">Done</button>
         </div>
       </form>

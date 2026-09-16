@@ -31,6 +31,7 @@ from .sightseeing import (
     parse_answer,
     planning_questions,
     question_for,
+    split_destination_names,
     trip_days,
 )
 from .trip_creation import (
@@ -43,7 +44,7 @@ from .trip_intake import trip_query_clues
 from .user_memory import save_memory
 
 
-def planning_confirmation(answers):
+def planning_confirmation(answers, state=None):
     transport = {
         "walking": "walking",
         "transit": "transit + walking",
@@ -123,9 +124,28 @@ def planning_confirmation(answers):
             + (
                 "include nearby options"
                 if answers["day_trip_preference"] == "include_day_trips"
-                else "keep the plan within the destination"
+                else "keep each route leg local"
             )
         )
+    if answers.get("destination_legs"):
+        legs = answers["destination_legs"]
+        details.append("• Route: " + " → ".join(legs))
+        if state and state.get("starts_on") and state.get("ends_on"):
+            from .sightseeing import _leg_day_indices
+
+            days = trip_days({"trip": state})
+            if len(legs) <= len(days):
+                allocation = _leg_day_indices(days, len(legs))
+                for index, leg in enumerate(legs):
+                    dates = [
+                        day
+                        for day, assigned in zip(days, allocation, strict=True)
+                        if assigned == index
+                    ]
+                    details.append(f"  {leg}: {dates[0]} to {dates[-1]}")
+            else:
+                details.append("Choose fewer cities or extend the dates: each city needs a day.")
+        details.append("Days are split evenly in route order; transfers remain open for review.")
     return {
         "key": "confirmation",
         "text": (
@@ -145,7 +165,7 @@ def planning_confirmation(answers):
 def sightseeing_prompt(state):
     question = question_for(
         state["answers"], state.get("destination", "")
-    ) or planning_confirmation(state["answers"])
+    ) or planning_confirmation(state["answers"], state)
     return question["text"] + question.get("choice_hint", ""), [
         {"id": f"vayca:sightseeing:{state['token']}:{index}", "title": label}
         for index, label in enumerate(question["options"])
@@ -162,6 +182,7 @@ def _planning_answer_acknowledgement(answers):
         "neighborhood_strategy": "your neighborhood preference",
         "shopping_interests": "shopping goals",
         "day_trip_preference": "whether to include nearby day trips",
+        "destination_legs": "the cities on your route",
         "transport_mode": "how you want to get around",
         "max_walk_minutes": "your walking limit",
     }
@@ -173,6 +194,8 @@ def _finalize_planning_answers(answers):
     """Persist an explicit meal policy so drafts do not fall back to one lunch."""
 
     result = dict(answers)
+    if result.get("day_trip_preference") == "choose_destinations":
+        result["day_trip_preference"] = "stay_local"
     if "meal_slots" not in result:
         food = str(result.get("food_preferences") or "")
         result["meal_slots"] = (
@@ -225,12 +248,15 @@ async def _planning_context(repo, conversation, planning, envelope):
     return context[-20:]
 
 
-def planning_state(trip_id, query, destination=""):
+def planning_state(trip_id, query, destination="", starts_on=None, ends_on=None):
+    destination_legs = split_destination_names(destination)
     return {
         "trip_id": str(trip_id),
         "query": query[:300],
         "destination": destination,
-        "answers": {},
+        "starts_on": str(starts_on) if starts_on else None,
+        "ends_on": str(ends_on) if ends_on else None,
+        "answers": {"destination_legs": destination_legs} if destination_legs else {},
         "token": str(uuid4()),
         "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
     }
@@ -605,7 +631,9 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             )
         days = (trip.ends_on - trip.starts_on).days + 1
         planning = (
-            planning_state(trip.id, "Plan my trip", trip.destination) if 1 <= days <= 30 else None
+            planning_state(trip.id, "Plan my trip", trip.destination, trip.starts_on, trip.ends_on)
+            if 1 <= days <= 30
+            else None
         )
         conversation.metadata_json = {
             **conversation.metadata_json,
@@ -650,7 +678,7 @@ async def editor_reply(coordinator, repo, envelope, view):
         f"✈ {flights} flights · {plans} plans\n\n"
         "Your plan, all in one place. Tap to explore or edit.\n"
         f"{coordinator.itinerary_base_url.rstrip('/')}/itinerary?trip={trip_id}#{token}\n"
-        "Private edit access · expires in 2 hours. Don't forward it."
+        "Private edit access · preserved until you reset it. Use Share & preserve to invite others."
     )
 
 
@@ -661,7 +689,7 @@ def itinerary_button(text, base_url):
     match = re.search(
         r"^"
         + re.escape(base_url.rstrip("/"))
-        + r"/itinerary\?trip=[0-9a-f-]{36}#[0-9a-f-]{36}\.[A-Za-z0-9_-]{43}$",
+        + r"/itinerary\?trip=[0-9a-f-]{36}#(?:[0-9a-f-]{36}\.)?[A-Za-z0-9_-]{43}$",
         text,
         re.M,
     )
@@ -888,8 +916,49 @@ def _shared_query(text):
     return ("named", match.group(1).strip(" .!?")) if match else None
 
 
+async def _claim_link_reply(coordinator, repo, envelope):
+    from .social import ShareConflict, ShareUnavailable, claim_share, create_access_session
+
+    match = re.fullmatch(r"\s*accept\s+trip\s+([A-Za-z0-9_-]{43})\s*", envelope.text, re.I)
+    if not match:
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            "Copy the full ‘accept trip …’ instruction from your invitation.",
+        )
+    try:
+        claimed = await claim_share(
+            repo, envelope.tenant_id, envelope.user_id, match[1], recipient_binding=envelope.sender
+        )
+    except ShareUnavailable:
+        return await queue_reply(
+            coordinator,
+            repo,
+            envelope,
+            "That invitation is unavailable, already claimed, or revoked. "
+            "Ask the owner for a new one.",
+        )
+    except ShareConflict as exc:
+        return await queue_reply(coordinator, repo, envelope, str(exc))
+    mode = "edit" if claimed["permission_set"].get("edit") else "view"
+    trip_id = claimed["trip_id"]
+    text = f"Trip saved with {mode} access until the owner revokes it."
+    if coordinator.itinerary_base_url:
+        session = await create_access_session(
+            repo, envelope.tenant_id, envelope.user_id, trip_id, mode=mode, expires_in=None
+        )
+        text += (
+            f"\n{coordinator.itinerary_base_url.rstrip('/')}/itinerary?trip={trip_id}"
+            f"#{session['token']}\nKeep this private link to reopen the live itinerary."
+        )
+    else:
+        text += "\nAsk ‘show me trips shared with me’ to find it again."
+    return await queue_reply(coordinator, repo, envelope, text)
+
+
 async def _shared_reply(coordinator, repo, envelope, *, clicked=""):
-    from .social import ShareUnavailable, claim_invitation, recipient_shares
+    from .social import ShareConflict, ShareUnavailable, claim_invitation, recipient_shares
 
     shares = await recipient_shares(repo, envelope.tenant_id, envelope.user_id)
     invitation_id = None
@@ -913,6 +982,8 @@ async def _shared_reply(coordinator, repo, envelope, *, clicked=""):
             return await queue_reply(
                 coordinator, repo, envelope, "That invitation expired or was revoked."
             )
+        except ShareConflict as exc:
+            return await queue_reply(coordinator, repo, envelope, str(exc))
         trip_id = result["trip_id"]
         session = None
         if coordinator.itinerary_base_url:
@@ -924,6 +995,7 @@ async def _shared_reply(coordinator, repo, envelope, *, clicked=""):
                 envelope.user_id,
                 trip_id,
                 mode="edit" if result["permission_set"].get("edit") else "view",
+                expires_in=None,
             )
         trip = await agenda(repo, envelope.tenant_id, envelope.user_id, trip_id)
         text = "Claimed. This is a live view of the owner's itinerary."
@@ -1137,6 +1209,8 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             )
         await repo.session.refresh(conversation, with_for_update=True)
         metadata = dict(conversation.metadata_json)
+        if re.match(r"^\s*accept\s+trip\b", envelope.text, re.I):
+            return await _claim_link_reply(coordinator, repo, envelope)
         share_request = _share_request(envelope.text)
         if share_request:
             return await _owner_share_reply(coordinator, repo, envelope, share_request)
@@ -1776,7 +1850,13 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
 
         if is_broad_sightseeing_request(text) and planning_answers is None:
             days = len(trip_days(view))
-            state = planning_state(trip_id, text, view["trip"]["destination"])
+            state = planning_state(
+                trip_id,
+                text,
+                view["trip"]["destination"],
+                view["trip"]["starts_on"],
+                view["trip"]["ends_on"],
+            )
             async with coordinator._unit_of_work() as uow:
                 row = await uow.repository.find_conversation_by_thread(
                     envelope.tenant_id,
@@ -2048,7 +2128,8 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     + "\n\nView your plan for sources, Reserve links and Add as an idea. "
                     "Nothing is booked.\n"
                     + link
-                    + "\nPrivate edit access · 2 hours. Don't forward it."
+                    + "\nPrivate edit access · preserved until you reset it. "
+                    "Use Share & preserve to invite others."
                 )
             else:
                 for option in result["options"]:

@@ -49,10 +49,12 @@ function browser(search = '', hash = '', stored = {}) {
   let reloads = 0;
   const context = vm.createContext({
     URLSearchParams,
+    URL,
     location: {
       search,
       hash,
       pathname: '/itinerary',
+      origin: 'http://test',
       reload() {
         reloads++;
       },
@@ -150,6 +152,168 @@ test('shared itinerary fragments use a separate view-only authorization prefix',
   assert.equal(b.storage.get('vayca.itinerary:shared:shared'), 'share-token');
 });
 
+test('invitation fragments use a bearer token, persist per trip, and stay off the agenda', async () => {
+  const b = browser('?trip=multi', '#invite:claim-token', {
+    'vayca.itinerary:multi': 'owner-token',
+    'vayca.itinerary:shared:multi': 'share-token',
+  });
+  for (const id of [
+    'trip-hero',
+    'invitation-panel',
+    'invitation-message',
+    'invitation-preview',
+    'invitation-trip',
+    'invitation-details',
+    'invitation-access',
+    'invitation-claims',
+    'invitation-expires',
+    'invitation-command',
+    'workspace',
+    'share-trip',
+    'masthead-private',
+  ])
+    b.nodes[id] = { hidden: true, textContent: '', addEventListener() {} };
+  const requests = [];
+  b.context.fetch = async (url, options) => {
+    requests.push({ url, options });
+    return {
+      ok: true,
+      json: async () => ({
+        preview: {
+          trip_name: 'Vietnam + Thailand',
+          destination: 'Vietnam · Thailand',
+          days: 8,
+          inviter_name: 'Neha',
+        },
+        access_mode: 'edit',
+        max_claims: 100,
+        expires_at: '2026-10-08T23:00:00+00:00',
+      }),
+    };
+  };
+  await vm.runInContext('loadInvitation()', b.context);
+  assert.equal(vm.runInContext('token', b.context), '');
+  assert.equal(b.storage.get('vayca.itinerary:invite:multi'), 'claim-token');
+  assert.equal(b.storage.get('vayca.itinerary:multi'), undefined);
+  assert.equal(b.storage.get('vayca.itinerary:shared:multi'), undefined);
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].url, '/itinerary/api/invitation');
+  assert.equal(requests[0].options.headers.Authorization, 'Bearer invite:claim-token');
+  assert.doesNotMatch(requests[0].url, /\?/);
+  assert.equal(b.nodes['trip-hero'].hidden, true);
+  assert.equal(b.nodes['invitation-trip'].textContent, 'Vietnam + Thailand');
+  assert.match(b.nodes['invitation-details'].textContent, /8 days/);
+  assert.equal(b.nodes['invitation-access'].textContent, 'Edit plans');
+  assert.equal(b.nodes['invitation-claims'].textContent, 'Up to 100 verified recipients');
+  assert.equal(b.nodes['invitation-command'].textContent, 'accept trip claim-token');
+});
+
+test('invitation and share links survive refresh and explicit mode switches choose one credential', () => {
+  const invitation = browser('?trip=multi', '', { 'vayca.itinerary:invite:multi': 'claim-token' });
+  assert.equal(vm.runInContext('initialInviteToken', invitation.context), 'claim-token');
+  assert.equal(vm.runInContext('token', invitation.context), '');
+  assert.equal(vm.runInContext('sharedAccess', invitation.context), false);
+
+  const owner = browser('?trip=multi', '#owner-token', {
+    'vayca.itinerary:shared:multi': 'share-token',
+    'vayca.itinerary:invite:multi': 'claim-token',
+  });
+  assert.equal(owner.storage.get('vayca.itinerary:shared:multi'), undefined);
+  assert.equal(owner.storage.get('vayca.itinerary:invite:multi'), undefined);
+  assert.equal(owner.storage.get('vayca.itinerary:multi'), 'owner-token');
+
+  const shared = browser('?trip=multi', '#share:share-token', {
+    'vayca.itinerary:multi': 'owner-token',
+    'vayca.itinerary:invite:multi': 'claim-token',
+  });
+  assert.equal(shared.storage.get('vayca.itinerary:multi'), undefined);
+  assert.equal(shared.storage.get('vayca.itinerary:invite:multi'), undefined);
+  assert.equal(shared.storage.get('vayca.itinerary:shared:multi'), 'share-token');
+});
+
+test('share choices send recipient access and lifetime while link shares stay view-only', async () => {
+  const b = browser('?trip=multi', '#owner-token');
+  for (const id of [
+    'share-audience-link',
+    'share-audience-person',
+    'share-audience-group',
+    'share-access-view',
+    'share-access-edit',
+    'share-lifetime',
+    'create-share-link',
+    'share-message',
+    'share-url',
+    'share-result',
+    'share-list-message',
+  ])
+    b.nodes[id] = {
+      hidden: true,
+      textContent: '',
+      value: '',
+      checked: false,
+      addEventListener() {},
+    };
+  b.nodes['share-audience-group'].checked = true;
+  b.nodes['share-access-edit'].checked = true;
+  b.nodes['share-lifetime'].value = '7776000';
+  b.context.renderShareList = () => {};
+  const calls = [];
+  b.context.api = async (path, options) => {
+    calls.push({ path, options });
+    return path === '/share'
+      ? { share_url: 'http://test/itinerary?trip=multi#invite:group-token', expires_at: null }
+      : { shares: [] };
+  };
+  await vm.runInContext('createShare()', b.context);
+  assert.deepEqual(JSON.parse(calls[0].options.body), {
+    audience: 'group',
+    access_mode: 'edit',
+    expires_in_seconds: 7776000,
+  });
+  b.nodes['share-audience-group'].checked = false;
+  b.nodes['share-audience-link'].checked = true;
+  await vm.runInContext('createShare()', b.context);
+  assert.deepEqual(JSON.parse(calls[2].options.body), {
+    audience: 'link',
+    access_mode: 'view',
+    expires_in_seconds: 7776000,
+  });
+});
+
+test('preserve and reset replace the private fragment and send the rotation flag', async () => {
+  const b = browser('?trip=multi', '#owner-token');
+  for (const id of [
+    'preserve-private-link',
+    'reset-private-links',
+    'preserve-message',
+    'private-url',
+    'share-list-message',
+  ])
+    b.nodes[id] = { hidden: true, textContent: '', value: '', addEventListener() {} };
+  b.context.renderShareList = () => {};
+  b.context.load = async () => {};
+  const calls = [];
+  b.context.api = async (path, options) => {
+    calls.push({ path, options });
+    if (path === '/preserve')
+      return {
+        url:
+          calls.length === 1
+            ? 'http://test/itinerary?trip=multi#preserved-token'
+            : 'http://test/itinerary?trip=multi#rotated-token',
+      };
+    return { shares: [] };
+  };
+  await vm.runInContext('preservePrivateLink(false)', b.context);
+  assert.deepEqual(JSON.parse(calls[0].options.body), { rotate: false });
+  assert.equal(vm.runInContext('token', b.context), 'preserved-token');
+  assert.equal(b.storage.get('vayca.itinerary:multi'), 'preserved-token');
+  await vm.runInContext('preservePrivateLink(true)', b.context);
+  assert.deepEqual(JSON.parse(calls[2].options.body), { rotate: true });
+  assert.equal(vm.runInContext('token', b.context), 'rotated-token');
+  assert.equal(b.context.replacedUrl, '/itinerary?trip=multi');
+});
+
 test('scheduled duplicate places are grouped without dropping individual plans', () => {
   const b = browser();
   const groups = JSON.parse(
@@ -240,9 +404,10 @@ test('day headers expose the planner cluster reason', () => {
   });
   vm.runInContext("view = {trip: {starts_on: '2026-10-01'}}", b.context);
   const header = vm.runInContext(
-    "dayHeader('2026-10-01', '2 saved · 3 proposed', {cluster_label: 'Near Louvre Museum', cluster_reason: 'walkability'})",
+    "dayHeader('2026-10-01', '2 saved · 3 proposed', {destination: 'London', cluster_label: 'Near Louvre Museum', cluster_reason: 'walkability'})",
     b.context,
   );
+  assert.equal(header.children[1].children[1].textContent, ' · London');
   assert.equal(header.children[3].textContent, 'Near Louvre Museum · walkable cluster');
 });
 

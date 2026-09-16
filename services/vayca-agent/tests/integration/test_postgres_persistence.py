@@ -527,7 +527,7 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
             with pytest.raises(TenantScopeError):
                 await issue_grant(uow.repository, envelope, other_trip.id)
             fresh = await issue_grant(uow.repository, envelope, trip.id)
-        assert (await client.get("/itinerary/api", headers=auth)).status_code == 401
+        assert (await client.get("/itinerary/api", headers=auth)).status_code == 200
         owner_auth = {"Authorization": "Bearer " + fresh}
         assert (await client.get("/itinerary/api", headers=owner_auth)).status_code == 200
         share_response = await client.post("/itinerary/api/share", headers=owner_auth, json={})
@@ -595,12 +595,12 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
             )
         ).status_code == 409
         async with coordinator._unit_of_work() as uow:
-            row = await uow.repository.session.get(Conversation, UUID(fresh.split(".")[0]))
-            grant = {
-                **row.metadata_json["itinerary_grant"],
-                "expires_at": "2020-01-01T00:00:00+00:00",
-            }
-            row.metadata_json = {**row.metadata_json, "itinerary_grant": grant}
+            from vayca_agent.db.models import TripAccessSession
+            from vayca_agent.services.social import resolve_access_session
+
+            access = await resolve_access_session(uow.repository, fresh)
+            session = await uow.repository.session.get(TripAccessSession, access["session_id"])
+            session.revoked_at = datetime.now(UTC)
         assert (
             await client.get("/itinerary/api", headers={"Authorization": "Bearer " + fresh})
         ).status_code == 401

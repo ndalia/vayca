@@ -338,6 +338,7 @@ class SightseeingPreferences(DomainModel):
     neighborhood_strategy: Literal["one_area", "few_areas", "whole_city"] = "few_areas"
     shopping_interests: str = Field(default="", max_length=300)
     day_trip_preference: Literal["stay_local", "include_day_trips"] = "stay_local"
+    destination_legs: list[str] = Field(default_factory=list, max_length=6)
     must_see: list[str] = Field(default_factory=list, max_length=8)
 
     @field_validator("must_see")
@@ -346,6 +347,16 @@ class SightseeingPreferences(DomainModel):
         if any(not name.strip() or len(name) > 100 for name in value):
             raise ValueError("Name up to eight places, each under 100 characters")
         return list(dict.fromkeys(name.strip() for name in value))
+
+    @field_validator("destination_legs")
+    @classmethod
+    def valid_destination_legs(cls, value):
+        cleaned = list(dict.fromkeys(name.strip() for name in value if name.strip()))
+        if cleaned and len(cleaned) < 2:
+            raise ValueError("A combined itinerary needs at least two destination legs")
+        if any(len(name) > 100 for name in cleaned):
+            raise ValueError("Name up to six destination legs, each under 100 characters")
+        return cleaned
 
     @field_validator("meal_slots")
     @classmethod

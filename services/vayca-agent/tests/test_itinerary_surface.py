@@ -43,5 +43,37 @@ def test_itinerary_shell_keeps_real_editor_assets_and_responsive_state_seam() ->
 def test_itinerary_service_worker_invalidates_cached_shell_assets() -> None:
     worker = (STATIC / "sw.js").read_text()
 
-    assert "vayca-itinerary-shell-v3" in worker
+    assert "vayca-itinerary-shell-v6" in worker
     assert "caches.delete(key)" in worker
+
+
+def test_itinerary_shell_exposes_durable_sharing_and_invitation_landing() -> None:
+    html = (STATIC / "index.html").read_text()
+    editor = (STATIC / "editor.js").read_text()
+
+    for element_id in (
+        "invitation-panel",
+        "share-audience-link",
+        "share-audience-person",
+        "share-audience-group",
+        "share-access-view",
+        "share-access-edit",
+        "share-lifetime",
+        "create-share-link",
+        "share-list-items",
+        "preserve-private-link",
+        "reset-private-links",
+        "copy-private-link",
+    ):
+        assert f'id="{element_id}"' in html
+    assert "Anyone with the link" in html
+    assert "One person" in html
+    assert "Whole group" in html
+    assert "Up to 100 verified VAYCA recipients" in html
+    assert "accept trip TOKEN" in html
+    assert "Authorization: 'Bearer invite:'" in editor
+    assert "/itinerary/api/invitation" in editor
+    assert "expires_in_seconds" in editor
+    assert "rotate" in editor
+    assert "api('/shares'" in editor
+    assert "api('/shares/'" in editor

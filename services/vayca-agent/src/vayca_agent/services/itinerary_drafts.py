@@ -62,6 +62,10 @@ def _option_provenance(option: Mapping[str, Any]) -> dict[str, Any]:
         value = _string(option.get(key))
         if value is not None:
             provenance[key] = value
+    for key in ("destination_leg", "destination_leg_index"):
+        value = option.get(key)
+        if value is not None:
+            provenance[key] = value
     return provenance
 
 
@@ -430,6 +434,7 @@ def _build_plan(
             duration = 0
     if duration < 1:
         raise ValueError("Every approved stop must have a positive visit duration.")
+    plan_timezone = _string(stop.get("timezone")) or timezone
     kind = _string(option.get("kind")) or "activity"
     if kind not in {"dining", "activity", "hotel", "transit", "other"}:
         raise ValueError("The draft contains an unsupported plan type.")
@@ -449,6 +454,10 @@ def _build_plan(
             "recommendation_request_id"
         ),
     }
+    for key in ("destination_leg", "destination_leg_index"):
+        value = option.get(key)
+        if value is not None:
+            provenance[key] = value
     note = "\n".join(
         part
         for part in (
@@ -473,7 +482,7 @@ def _build_plan(
         travel_minutes=stop.get("travel_minutes"),
         travel_mode=stop.get("travel_mode"),
         travel_source=_string(stop.get("travel_source")),
-        timezone=timezone,
+        timezone=plan_timezone,
         note=note,
         provenance=provenance,
         request_id=uuid5(

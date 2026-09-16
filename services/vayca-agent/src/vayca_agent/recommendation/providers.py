@@ -407,6 +407,10 @@ class GooglePlacesProvider:
         destination = request.context.destination
         if not destination:
             raise ValueError("A destination is required to plan sightseeing")
+        self.last_search_provider_failures = 0
+        legs = list(request.sightseeing.destination_legs)
+        if len(legs) > 1:
+            return await self._multi_destination_sightseeing_search(request, legs)
         destination_query = destination_name(destination)
         bounds = await self._destination_bounds(destination)
         themes_by_interest = {
@@ -590,6 +594,50 @@ class GooglePlacesProvider:
         if not places and failures:
             raise ValueError("Sightseeing searches failed")
         return list({place.id: place for place in places}.values())[:200]
+
+    async def _multi_destination_sightseeing_search(self, request, legs):
+        """Retrieve each ordered leg separately so city evidence never crosses a boundary."""
+
+        minimum_budget = len(legs) * 2
+        if request.provider_call_budget < minimum_budget:
+            raise ValueError(f"A combined itinerary needs at least {minimum_budget} provider calls")
+        places = []
+        failures = 0
+        remaining_budget = request.provider_call_budget
+        for index, leg in enumerate(legs):
+            legs_left = len(legs) - index
+            leg_budget = max(2, remaining_budget // legs_left)
+            leg_preferences = request.sightseeing.model_copy(update={"destination_legs": []})
+            leg_request = request.model_copy(
+                update={
+                    "context": request.context.model_copy(update={"destination": leg}),
+                    "sightseeing": leg_preferences,
+                    "provider_call_budget": leg_budget,
+                }
+            )
+            try:
+                found = await self._sightseeing_search(leg_request)
+            except ValueError:
+                failures += max(1, self.last_search_provider_failures)
+                remaining_budget -= leg_budget
+                continue
+            failures += self.last_search_provider_failures
+            remaining_budget -= min(leg_budget, self.last_search_provider_calls)
+            for place in found[: max(1, 200 // len(legs))]:
+                place.metadata.update(
+                    {
+                        "destination_leg": leg,
+                        "destination_leg_index": index,
+                    }
+                )
+                places.append(place)
+        self.last_search_provider_calls = request.provider_call_budget - max(remaining_budget, 0)
+        self.last_search_provider_failures = failures
+        if not places and failures:
+            raise ValueError("Combined sightseeing searches failed")
+        return list(
+            {(place.metadata.get("destination_leg"), place.id): place for place in places}.values()
+        )[:200]
 
     def _enough_candidates(self, places, request, completed):
         from .config import default_pack_loader

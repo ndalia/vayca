@@ -551,15 +551,29 @@ class RecommendationEngine:
                 else request.limit // (request.sightseeing.stops_per_day + 1) // 2 + 1,
                 1,
             )
-        ranked = _diversify(
-            adjusted,
-            request.limit,
-            policy,
-            max_dining=max_dining,
-            require_day_trip=bool(
-                request.sightseeing
-                and request.sightseeing.day_trip_preference == "include_day_trips"
-            ),
+        legs = request.sightseeing.destination_legs if request.sightseeing else []
+        # Keep a share of the result budget for each requested city.
+        ranked = tuple(
+            candidate
+            for leg_index in range(len(legs) or 1)
+            for candidate in _diversify(
+                [
+                    item
+                    for item in adjusted
+                    if not legs or item.place.metadata.get("destination_leg_index") == leg_index
+                ],
+                request.limit // len(legs) + (leg_index < request.limit % len(legs))
+                if legs
+                else request.limit,
+                policy,
+                max_dining=max(1, max_dining // len(legs))
+                if legs and max_dining is not None
+                else max_dining,
+                require_day_trip=bool(
+                    request.sightseeing
+                    and request.sightseeing.day_trip_preference == "include_day_trips"
+                ),
+            )
         )
         ranked_by_identity = {
             (item.place.provider, item.place.provider_id or item.place.id): (position, item)

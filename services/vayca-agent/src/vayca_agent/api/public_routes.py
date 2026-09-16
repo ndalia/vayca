@@ -71,6 +71,7 @@ def allowed(method: str, path: str) -> bool:
             "/v1/admin/lab/replanning/batch",
             "/itinerary/api/undo",
             "/itinerary/api/share",
+            "/itinerary/api/preserve",
         }
         or re.fullmatch(
             r"/v1/admin/lab/candidates/" + UUID_PATH + r"/(?:approve|reject|release)", path
@@ -123,6 +124,8 @@ def allowed(method: str, path: str) -> bool:
             "/itinerary/assets/style.css",
             "/itinerary/sw.js",
             "/itinerary/api",
+            "/itinerary/api/invitation",
+            "/itinerary/api/shares",
             "/script.js",
             "/styles.css",
             "/v1/admin/costs",
@@ -154,6 +157,8 @@ def allowed(method: str, path: str) -> bool:
             "/itinerary/api/places/day",
             "/itinerary/api/places/replan",
         }
+    if method == "DELETE" and re.fullmatch(r"/itinerary/api/shares/" + UUID_PATH, path):
+        return True
     return method == "PUT" and bool(
         re.fullmatch(
             r"/itinerary/api/items/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", path
