@@ -13,12 +13,21 @@
     <div class="lab-shell">
       <aside class="lab-sidebar" id="lab-sidebar" aria-label="Agent Lab navigation">
         <div class="lab-brand">
-          <a href="/admin" aria-label="VAYCA admin home">
+          <a href="/admin/lab" aria-label="VAYCA Lab">
             <span class="lab-brand-logo" aria-hidden="true"></span>
           </a>
           <p>Agent Lab / private operator workspace</p>
         </div>
         <nav class="lab-nav" aria-label="Primary">
+          <a
+            href="/admin/lab/launch"
+            data-account-nav
+            class="lab-nav-item lab-nav-run-center"
+            hidden
+          >
+            <span>Run Center</span>
+            <span class="lab-nav-meta" aria-hidden="true">↗</span>
+          </a>
           <a href="#panel-overview" data-view="overview" class="lab-nav-item" aria-current="page">
             <span>Overview</span>
             <span class="lab-nav-meta" id="nav-overview-count">—</span>
@@ -52,6 +61,15 @@
           </a>
         </nav>
         <div class="lab-sidebar-footer">
+          <a
+            href="/admin/lab/launch#team-settings"
+            data-account-nav
+            id="nav-team-account"
+            class="lab-nav-item"
+            hidden
+          >
+            <span>Team &amp; account</span>
+          </a>
           <a href="#panel-settings" data-view="settings" class="lab-nav-item">
             <span>Settings</span>
           </a>
@@ -106,6 +124,13 @@
                 </p>
               </div>
               <div class="lab-heading-actions">
+                <a
+                  class="lab-button lab-button-secondary"
+                  href="/admin/lab/launch"
+                  data-account-nav
+                  hidden
+                  >Open Run Center</a
+                >
                 <button
                   class="lab-button lab-button-primary"
                   id="quick-run-evaluation"
@@ -781,6 +806,24 @@ No comparison run.</pre
         </button>
       </div>
       <pre id="evidence-dialog-body" class="lab-code-block"></pre>
+    </dialog>
+    <dialog
+      class="lab-dialog lab-dialog-wide"
+      id="scenario-dialog"
+      aria-labelledby="scenario-dialog-title"
+    >
+      <div class="lab-dialog-header">
+        <h2 id="scenario-dialog-title">Scenario detail</h2>
+        <button
+          class="lab-icon-button"
+          id="scenario-close"
+          type="button"
+          aria-label="Close scenario detail"
+        >
+          ×
+        </button>
+      </div>
+      <div id="scenario-dialog-body" class="lab-scenario-detail"></div>
     </dialog>
     <dialog class="lab-dialog" id="tool-dialog" aria-labelledby="tool-dialog-title">
       <div class="lab-dialog-header">

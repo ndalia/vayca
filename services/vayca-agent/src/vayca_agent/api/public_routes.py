@@ -9,6 +9,7 @@ def allowed(method: str, path: str) -> bool:
     # Lab account routes enforce their own cookies, CSRF, and workspace ownership.
     if method == "GET" and path in {
         "/admin/lab/login",
+        "/admin/lab/launch",
         "/admin/lab/advanced",
         "/admin/lab/assets/center.js",
         "/admin/lab/assets/center.css",
@@ -16,6 +17,8 @@ def allowed(method: str, path: str) -> bool:
         "/v1/admin/lab/auth/options",
         "/v1/admin/lab/auth/me",
         "/v1/admin/lab/status",
+        "/v1/admin/lab/simulations",
+        "/v1/admin/lab/simulations/preview",
         "/v1/admin/lab/runs",
         "/v1/admin/lab/members",
     }:

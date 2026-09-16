@@ -321,7 +321,23 @@ class AgentLab:
                     "title": title,
                     "case_count": len(self._eval_cases(suite_id)),
                     "cases": [
-                        {"case_id": case.case_id, "title": case.title, "tags": list(case.tags)}
+                        {
+                            "case_id": case.case_id,
+                            "title": case.title,
+                            "tags": list(case.tags),
+                            "family_id": next(
+                                (
+                                    tag.removeprefix("family:")
+                                    for tag in case.tags
+                                    if tag.startswith("family:")
+                                ),
+                                case.case_id,
+                            ),
+                            "source": "synthetic",
+                            "turns": list(case.turns),
+                            "initial_state": case.initial_state,
+                            "expected": case.expected,
+                        }
                         for case in self._eval_cases(suite_id)
                     ],
                 }

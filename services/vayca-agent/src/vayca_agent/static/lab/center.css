@@ -22,6 +22,18 @@
   justify-content: space-between;
   margin-bottom: 12px;
 }
+.center-owner-nav,
+.center-nav-group {
+  display: grid;
+  gap: 2px;
+}
+.center-nav-label {
+  margin: 12px 12px 2px;
+  color: var(--lab-faint);
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
 .center-controls {
   align-items: end;
   margin: 14px 0;
@@ -86,6 +98,7 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 20px;
+  align-items: start;
 }
 .center-panel {
   display: flex;
@@ -162,6 +175,138 @@
 .center-record dd {
   margin: 0;
   white-space: pre-wrap;
+}
+.center-outcome-heading {
+  display: flex;
+  align-items: start;
+  justify-content: space-between;
+  gap: 16px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--lab-border);
+}
+.center-outcome-title h3 {
+  margin: 3px 0 0;
+  color: var(--lab-text);
+  font-size: 18px;
+}
+.center-outcome-section {
+  padding: 18px 0;
+  border-bottom: 1px solid var(--lab-border);
+}
+.center-outcome-section:last-child {
+  border-bottom: 0;
+}
+.center-outcome-section h3 {
+  margin: 0 0 12px;
+  color: var(--lab-text);
+  font-size: 14px;
+}
+.center-outcome-section h4,
+.center-preview-case h4 {
+  margin: 0 0 8px;
+  color: var(--lab-text);
+  font-size: 13px;
+}
+.center-outcome-message {
+  margin: 14px 0 0;
+  color: var(--lab-text);
+  white-space: pre-wrap;
+}
+.center-fact-grid,
+.center-time-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.center-fact-grid .center-record {
+  margin-bottom: 0;
+}
+.center-day-card {
+  margin-top: 12px;
+  padding: 13px;
+  background: var(--lab-raised);
+  border: 1px solid var(--lab-border);
+}
+.center-time-card {
+  padding: 12px;
+  background: var(--lab-raised);
+  border: 1px solid var(--lab-border);
+  border-radius: 4px;
+}
+.center-time-card h4 {
+  margin: 0 0 5px;
+  color: var(--lab-text);
+  font-size: 13px;
+}
+.center-time-card p {
+  margin: 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.center-time-card .center-time {
+  color: var(--lab-accent);
+  font-variant-numeric: tabular-nums;
+}
+.center-time-card .center-location {
+  margin-top: 5px;
+  color: var(--lab-muted);
+}
+.center-fact-list {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+  padding-left: 18px;
+  color: var(--lab-text);
+  font-size: 12px;
+}
+.center-reference,
+.center-preview {
+  margin: 12px 0;
+  padding: 12px;
+  background: var(--lab-raised);
+  border: 1px solid var(--lab-border);
+}
+.center-preview h3 {
+  margin: 0 0 12px;
+  font-size: 14px;
+}
+.center-preview-case {
+  margin-top: 10px;
+  padding: 12px;
+  background: var(--lab-raised);
+  border: 1px solid var(--lab-border);
+}
+.center-preview-case > summary,
+.center-preview-configuration > summary {
+  cursor: pointer;
+  color: var(--lab-text);
+  font-size: 13px;
+  font-weight: 600;
+}
+.center-preview-case[open] > summary,
+.center-preview-configuration[open] > summary {
+  margin-bottom: 12px;
+}
+.center-preview-configuration {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--lab-border);
+}
+.center-preview-case p {
+  margin: 5px 0;
+  color: var(--lab-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.center-preview-case h5 {
+  margin: 14px 0 7px;
+  color: var(--lab-faint);
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.center-preview-facts p {
+  color: var(--lab-text);
 }
 .run-center pre {
   color: var(--lab-text);
@@ -284,6 +429,10 @@
   }
   .center-facts {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .center-fact-grid,
+  .center-time-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
   .center-record dl {
     grid-template-columns: 1fr;

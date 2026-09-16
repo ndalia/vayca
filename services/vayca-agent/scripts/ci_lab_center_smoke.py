@@ -85,13 +85,81 @@ def main() -> int:
             page.locator("#panel-tools").wait_for(state="visible")
             click_nav("a[data-view='settings']")
             page.locator("#panel-settings").wait_for(state="visible")
+            click_nav("a[data-view='scenarios']")
+            page.locator(".inspect-scenario").first.click()
+            page.locator("#scenario-dialog").wait_for(state="visible")
+            assert page.locator("#scenario-dialog-body").inner_text().strip()
+            page.locator("#scenario-close").click()
+            # The owner workspace and durable run UI must remain connected.
+            assert page.locator("a[href='/admin/lab/launch']").count() > 0
+            click_nav("a[data-view='playground']")
+            page.locator("#message").fill("Plan my trip")
+            page.locator("#send").click()
+            page.wait_for_url(base + "/admin/lab/launch")
+            assert page.locator("#plan-message").input_value() == "Plan my trip"
+            page.locator("#execution-mode").select_option("offline")
+            page.locator("#run-plan").click()
+            page.wait_for_function(
+                "() => document.querySelector('#run-summary').textContent.includes('completed')",
+                timeout=90000,
+            )
+            first_run_url = page.url
+            page.reload()
+            page.wait_for_function(
+                "() => document.querySelector('#run-summary').textContent.includes('completed')"
+            )
+            assert page.url == first_run_url
+            page.locator("#execution-mode").select_option("offline")
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "POST"
+                    and response.url.endswith("/v1/admin/lab/runs")
+                )
+            ) as launched:
+                page.locator("#run-repair").click()
+            assert launched.value.json()["run"]["kind"] == "replanning"
+            page.wait_for_function(
+                "() => document.querySelector('#debugger-title').textContent.includes('replanning')"
+                " && document.querySelector('#run-summary').textContent.includes('completed')",
+                timeout=90000,
+            )
+            assert "Agent checks: failed" in page.locator("#run-summary").inner_text()
+            page.locator('[name="repair-source"][value="generated"]').check()
+            page.locator("#simulation-preset").select_option("no_replacement")
+            page.locator("#case-seed").fill("91")
+            page.locator("#case-count").fill("3")
+            with page.expect_response("**/simulations/preview?*") as previewed:
+                page.locator("#preview-cases").click()
+            preview = previewed.value.json()
+            assert len(preview["cases"]) == 3
+            assert preview["configuration"]["alternative_available"] is False
+            page.locator("#simulation-preview").wait_for(state="visible")
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "POST"
+                    and response.url.endswith("/v1/admin/lab/runs")
+                )
+            ) as generated:
+                page.locator("#run-repair").click()
+            assert generated.value.json()["run"]["configuration"] == preview["configuration"]
+            page.wait_for_function(
+                "() => document.querySelector('#debugger-title').textContent.includes('batch')"
+                " && document.querySelector('#run-summary').textContent.includes('completed')",
+                timeout=90000,
+            )
+            page.locator("#batch-case").select_option(index=2)
+            page.locator("#tab-outcome").click()
+            assert page.locator("#artifact-panel").inner_text().strip()
             for width, height in ((390, 844), (768, 1024), (1440, 1000)):
                 page.set_viewport_size({"width": width, "height": height})
                 page.evaluate("window.scrollTo(0, 0)")
                 assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
                 page.screenshot(
-                    path=str(output / f"lab-workspace-account-{width}.png"), full_page=True
+                    path=str(output / f"lab-connected-workspace-{width}.png"), full_page=True
                 )
+                page.screenshot(path=str(output / f"lab-run-center-{width}.png"))
+                page.locator("#debugger").evaluate("el => el.scrollIntoView({block: 'start'})")
+                page.screenshot(path=str(output / f"lab-run-outcome-{width}.png"))
             assert not errors, errors
             context.close()
             browser.close()

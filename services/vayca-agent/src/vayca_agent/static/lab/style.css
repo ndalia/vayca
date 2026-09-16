@@ -1617,6 +1617,19 @@ body.lab-app {
   box-shadow: inset 2px 0 0 var(--lab-accent);
 }
 
+.lab-nav-run-center {
+  margin-bottom: 7px;
+  border-color: #5a513e;
+  background: var(--lab-accent-bg);
+  color: var(--lab-accent);
+}
+
+.lab-nav-run-center:hover {
+  border-color: var(--lab-accent);
+  background: var(--lab-raised);
+  color: var(--lab-text);
+}
+
 .lab-nav-subitem {
   min-height: 29px;
   margin-left: 18px;
@@ -2324,9 +2337,90 @@ body.lab-app {
 }
 
 .lab-plan-content {
-  max-height: 250px;
+  max-height: 390px;
   margin: 0 18px;
   overflow: auto;
+}
+
+.lab-plan-observed {
+  display: grid;
+  gap: 10px;
+}
+
+.lab-plan-summary,
+.lab-plan-empty {
+  margin: 0;
+  color: var(--lab-muted);
+  font-size: 11px;
+}
+
+.lab-plan-day {
+  padding: 11px;
+  border: 1px solid var(--lab-border);
+  background: var(--lab-raised);
+}
+
+.lab-plan-day-heading {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.lab-plan-day-heading > div,
+.lab-plan-item {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+
+.lab-plan-day-heading strong,
+.lab-plan-item strong {
+  color: var(--lab-text);
+  font-size: 11px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.lab-plan-day-heading span,
+.lab-plan-item span,
+.lab-plan-notes,
+.lab-result-label {
+  color: var(--lab-faint);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.lab-plan-items,
+.lab-plan-notes,
+.lab-scenario-checks {
+  display: grid;
+  gap: 7px;
+  margin: 10px 0 0;
+  padding-left: 18px;
+}
+
+.lab-plan-items {
+  color: var(--lab-accent);
+}
+
+.lab-plan-item {
+  padding: 7px 0 7px 3px;
+  border-bottom: 1px solid var(--lab-border);
+}
+
+.lab-plan-item:last-child {
+  border-bottom: 0;
+}
+
+.lab-plan-notes {
+  margin-bottom: 0;
+  color: var(--lab-accent);
+}
+
+.lab-plan-json {
+  margin-right: 0;
+  margin-left: 0;
 }
 
 .lab-code-block {
@@ -2767,6 +2861,57 @@ body.lab-app {
   background: var(--lab-raised);
 }
 
+.lab-result-summary {
+  display: grid;
+  gap: 12px;
+}
+
+.lab-result-grid {
+  display: grid;
+  gap: 9px;
+}
+
+.lab-result-block {
+  display: grid;
+  gap: 7px;
+  padding: 12px;
+  border: 1px solid var(--lab-border);
+  background: var(--lab-raised);
+}
+
+.lab-result-block > strong {
+  color: var(--lab-text);
+  font-size: 12px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.lab-result-block > p {
+  margin: 0;
+  color: var(--lab-muted);
+  font-size: 13px;
+  line-height: 1.55;
+  white-space: pre-wrap;
+}
+
+.lab-result-block > small {
+  color: var(--lab-faint);
+  font-size: 10px;
+  line-height: 1.45;
+}
+
+.lab-result-proposal {
+  padding-bottom: 0;
+}
+
+.lab-result-proposal .lab-plan-observed {
+  margin-top: 2px;
+}
+
+.lab-result-proposal .lab-disclosure {
+  margin-bottom: 0;
+}
+
 .lab-observable-callout strong {
   color: var(--lab-text);
   font-size: 13px;
@@ -2985,6 +3130,123 @@ body.lab-app {
   background: var(--lab-surface);
   color: var(--lab-text);
   box-shadow: 0 25px 80px #000b;
+}
+
+.lab-dialog-wide {
+  width: min(760px, calc(100vw - 30px));
+}
+
+.lab-scenario-detail {
+  max-height: calc(100vh - 125px);
+  overflow-y: auto;
+  padding-bottom: 18px;
+}
+
+.lab-scenario-context,
+.lab-scenario-note {
+  color: var(--lab-faint);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
+.lab-scenario-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 14px;
+}
+
+.lab-scenario-facts > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--lab-border);
+  background: var(--lab-raised);
+}
+
+.lab-scenario-facts strong {
+  color: var(--lab-text);
+  font-size: 11px;
+  font-weight: 550;
+  overflow-wrap: anywhere;
+}
+
+.lab-scenario-section {
+  margin-top: 20px;
+  padding-top: 15px;
+  border-top: 1px solid var(--lab-border);
+}
+
+.lab-scenario-section .lab-card-heading {
+  margin-bottom: 10px;
+}
+
+.lab-scenario-section h3 {
+  margin: 0;
+  color: var(--lab-text);
+  font-family: Georgia, 'Times New Roman', serif;
+  font-size: 17px;
+  font-weight: 500;
+}
+
+.lab-scenario-turns {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.lab-scenario-turn {
+  display: grid;
+  grid-template-columns: 26px minmax(0, 1fr);
+  gap: 9px;
+  align-items: start;
+  padding: 10px;
+  border: 1px solid var(--lab-border);
+  background: var(--lab-raised);
+}
+
+.lab-scenario-turn-number {
+  display: grid;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  border: 1px solid var(--lab-border);
+  color: var(--lab-accent);
+  font-size: 10px;
+}
+
+.lab-scenario-turn > div {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+
+.lab-scenario-turn strong {
+  color: var(--lab-text);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: pre-wrap;
+}
+
+.lab-scenario-turn small {
+  color: var(--lab-faint);
+  font-size: 10px;
+  overflow-wrap: anywhere;
+}
+
+.lab-scenario-checks {
+  margin-top: 0;
+  color: var(--lab-muted);
+  font-size: 11px;
+}
+
+.lab-scenario-section > .lab-code-block,
+.lab-scenario-section > .lab-disclosure {
+  margin-right: 0;
+  margin-left: 0;
 }
 
 .lab-dialog::backdrop {

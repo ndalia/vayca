@@ -5,11 +5,14 @@
     member: null,
     csrf: null,
     status: null,
+    simulations: null,
+    simulationPreview: null,
     run: null,
     scope: 'mine',
-    tab: 'messages',
+    tab: 'outcome',
     session: null,
     busy: false,
+    previewBusy: false,
     selection: 0,
     artifacts: [],
     cases: [],
@@ -85,6 +88,7 @@
       !state.status ||
       !state.csrf ||
       state.busy ||
+      state.previewBusy ||
       (live && (!liveAllowed() || !$('confirm-live').checked));
     $('run-plan').disabled = blocked;
     $('run-repair').disabled = blocked;
@@ -98,8 +102,14 @@
     const generated =
       document.querySelector('[name="repair-source"]:checked').value === 'generated';
     $('generated-controls').hidden = !generated;
+    $('preset-controls').hidden = !generated;
+    $('preset-note').hidden = !generated;
     $('case-count').disabled = !generated || state.busy;
     $('case-seed').disabled = !generated || state.busy;
+    $('simulation-preset').disabled =
+      !generated || state.busy || state.previewBusy || !state.simulations?.presets?.length;
+    $('preview-cases').disabled =
+      !generated || state.busy || state.previewBusy || !$('simulation-preset').value;
     $('repair-note').textContent = generated
       ? 'Runs a reproducible generated batch within the workspace case limit.'
       : 'Runs the fixed repair case once.';
@@ -183,7 +193,9 @@
         id === 'run-model' && names.includes(previous) ? previous : data.model || names[0] || '';
     }
     if (Number.isInteger(data.limits?.max_cases)) $('case-count').max = data.limits.max_cases;
-    for (const id of ['owner-link', 'team-settings']) $(id).hidden = !isOwner();
+    document.querySelectorAll('[data-owner-only]').forEach((element) => {
+      element.hidden = !isOwner();
+    });
     $('email-status').textContent = data.email_available
       ? 'Email delivery configured.'
       : 'Email delivery is not configured. Invitations and password reset delivery are unavailable.';
@@ -194,6 +206,117 @@
   async function refreshStatus() {
     state.status = await request('/status');
     renderStatus();
+  }
+  function selectedPreset() {
+    return (state.simulations?.presets || []).find(
+      (preset) => String(preset.id) === $('simulation-preset').value,
+    );
+  }
+  function renderPresetDetails() {
+    const preset = selectedPreset();
+    if (!preset) {
+      $('preset-note').textContent = state.simulations
+        ? 'No simulation preset is available for this workspace.'
+        : 'Simulation presets are unavailable. The fixed reference case remains available.';
+      return;
+    }
+    const coverage = Array.isArray(preset.coverage)
+      ? preset.coverage.join(', ')
+      : text(preset.coverage);
+    const limits =
+      preset.limits && typeof preset.limits === 'object'
+        ? Object.entries(preset.limits)
+            .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${text(value)}`)
+            .join(' · ')
+        : 'Limits not recorded';
+    $('preset-note').textContent = [
+      preset.description || 'Description not recorded.',
+      coverage === 'Unknown' ? null : `Coverage: ${coverage}`,
+      limits,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  }
+  function renderSimulationReference() {
+    const scenario = state.simulations?.reference?.scenario;
+    const target = $('simulation-reference');
+    target.replaceChildren();
+    target.hidden = !scenario;
+    if (!scenario) return;
+    target.append(
+      node(
+        'p',
+        `Reference case: ${scenario.case_id || 'case ID not recorded'} · fixed fixture remains unchanged.`,
+        'center-note',
+      ),
+    );
+  }
+  function renderSimulations() {
+    const select = $('simulation-preset');
+    const previous = select.value;
+    const presets = Array.isArray(state.simulations?.presets)
+      ? state.simulations.presets.filter((preset) => preset?.id)
+      : [];
+    select.replaceChildren(
+      ...presets.map((preset) => {
+        const option = node('option', preset.title || preset.id);
+        option.value = String(preset.id);
+        return option;
+      }),
+    );
+    if (presets.length)
+      select.value = presets.some((preset) => String(preset.id) === previous)
+        ? previous
+        : String(presets[0].id);
+    renderPresetDetails();
+    renderSimulationReference();
+    updateControls();
+  }
+  async function refreshSimulations() {
+    try {
+      state.simulations = await request('/simulations');
+      renderSimulations();
+    } catch (error) {
+      state.simulations = null;
+      renderSimulations();
+      $('preset-note').textContent =
+        'Simulation presets unavailable: ' +
+        error.message +
+        ' The fixed reference case remains available.';
+    }
+  }
+  function caseInputs() {
+    const count = Number($('case-count').value);
+    const seed = Number($('case-seed').value);
+    if (
+      !Number.isSafeInteger(count) ||
+      count < 1 ||
+      (state.status?.limits?.max_cases != null && count > state.status.limits.max_cases) ||
+      !Number.isSafeInteger(seed)
+    )
+      throw new Error('Use an integer seed and a case count within the workspace limit.');
+    return { count, seed };
+  }
+  async function previewSimulations() {
+    if (state.previewBusy) return;
+    const preset = $('simulation-preset').value;
+    if (!preset) throw new Error('Select a simulation preset before previewing cases.');
+    const { count, seed } = caseInputs();
+    state.previewBusy = true;
+    updateControls();
+    $('simulation-preview').hidden = false;
+    $('simulation-preview').replaceChildren(
+      node('p', 'Loading recorded preview cases…', 'center-note'),
+    );
+    try {
+      state.simulationPreview = await request(
+        `/simulations/preview?preset_id=${encodeURIComponent(preset)}&seed=${seed}&count=${count}`,
+      );
+      renderSimulationPreview();
+    } finally {
+      state.previewBusy = false;
+      updateControls();
+    }
   }
   async function loadRuns() {
     const scope = state.scope;
@@ -240,15 +363,10 @@
     const message = $('plan-message').value.trim();
     if (kind === 'planning' && !message) throw new Error('Enter a trip request.');
     const generated = kind === 'batch';
-    const count = generated ? Number($('case-count').value) : 1;
-    const seed = generated ? Number($('case-seed').value) : 7;
-    if (
-      !Number.isSafeInteger(count) ||
-      count < 1 ||
-      (state.status.limits?.max_cases != null && count > state.status.limits.max_cases) ||
-      !Number.isSafeInteger(seed)
-    )
-      throw new Error('Use an integer seed and a case count within the workspace limit.');
+    const { count, seed } = generated ? caseInputs() : { count: 1, seed: 7 };
+    const preset = generated ? $('simulation-preset').value : '';
+    if (generated && !preset)
+      throw new Error('Select a simulation preset before running generated cases.');
     const body = {
       kind,
       mode,
@@ -257,6 +375,7 @@
       seed,
       count,
     };
+    if (generated) body.preset_id = preset;
     if (mode === 'live' && $('run-model').value) body.model = $('run-model').value;
     if (kind === 'planning' && state.session) body.session_id = state.session;
     state.busy = true;
@@ -337,22 +456,17 @@
       );
     }
   }
+  function evaluationLabel(value) {
+    return value === true ? 'passed' : value === false ? 'failed' : 'unverified';
+  }
+  function runSummary(run, evaluationPassed) {
+    return `Execution: ${run.status || 'Unknown'} · ${run.mode || 'Unknown mode'} · Model: ${run.model || 'Not recorded'} · ${run.visibility || 'Unknown visibility'} · Agent checks: ${evaluationLabel(evaluationPassed)}`;
+  }
   function renderRun() {
     const run = state.run;
     $('debugger').hidden = false;
     $('debugger-title').textContent = `${run.kind || 'Run'} · ${run.id}`;
-    $('run-summary').textContent =
-      `Execution: ${run.status || 'Unknown'} · ${run.mode || 'Unknown mode'} · Model: ${run.model || 'Not recorded'} · ${run.visibility || 'Unknown visibility'}`;
-    const recorded = run.artifacts?.files?.['run.json'];
-    if (recorded) {
-      const verdict =
-        recorded.evaluation_passed === true
-          ? 'passed'
-          : recorded.evaluation_passed === false
-            ? 'failed'
-            : 'unverified';
-      $('run-summary').textContent += ` · Agent checks: ${verdict}`;
-    }
+    $('run-summary').textContent = runSummary(run);
     const trigger = run.artifacts?.worker_trigger;
     const dispatchBlocked =
       run.status === 'queued' && ['failed', 'not_configured'].includes(trigger);
@@ -449,6 +563,479 @@
     }
     return card;
   }
+  function artifactData(artifacts, suffix) {
+    const artifact = artifacts.find(
+      (item) => item.name === suffix || item.name.endsWith('/' + suffix),
+    );
+    return artifact && 'data' in artifact ? artifact.data : undefined;
+  }
+  function recordedValue(...values) {
+    return values.find((value) => value !== null && value !== undefined && value !== '');
+  }
+  function formatLocalClock(value, timezone) {
+    const match = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2}):(\d{2})(?::(\d{2}))?)?/.exec(
+      String(value),
+    );
+    if (!match) return `${String(value).replace('T', ' ')} (${timezone} local time)`;
+    const [, year, month, day, hour, minute, second] = match;
+    const date = new Date(
+      Date.UTC(
+        Number(year),
+        Number(month) - 1,
+        Number(day),
+        Number(hour || 0),
+        Number(minute || 0),
+        Number(second || 0),
+      ),
+    );
+    if (Number.isNaN(date.getTime()))
+      return `${String(value).replace('T', ' ')} (${timezone} local time)`;
+    const options = { dateStyle: 'medium', timeZone: 'UTC' };
+    if (hour != null) options.timeStyle = 'short';
+    try {
+      return `${new Intl.DateTimeFormat(undefined, options).format(date)} (${timezone} local time)`;
+    } catch {
+      return `${String(value).replace('T', ' ')} (${timezone} local time)`;
+    }
+  }
+  function formatLabTime(value, timezone) {
+    if (!value || !timezone) return 'Time unknown (timezone not recorded)';
+    if (typeof value === 'string' && !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value))
+      return formatLocalClock(value, timezone);
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return 'Time unknown';
+    try {
+      return new Intl.DateTimeFormat(undefined, {
+        dateStyle: 'medium',
+        timeStyle: 'short',
+        timeZone: timezone,
+      }).format(date);
+    } catch {
+      return 'Time unknown';
+    }
+  }
+  function formatLabRange(item, timezone, day) {
+    const start = recordedValue(item.starts_local, item.starts_at, item.start_at, item.start);
+    const end = recordedValue(item.ends_local, item.ends_at, item.end_at, item.end);
+    if (!start && !end) return day ? 'Time not recorded for this day' : 'Time not recorded';
+    if (!timezone) return 'Time unknown (timezone not recorded)';
+    const startText = start ? formatLabTime(start, timezone) : 'Start time not recorded';
+    const endText = end ? formatLabTime(end, timezone) : 'End time not recorded';
+    return start && end ? `${startText} → ${endText}` : startText || endText;
+  }
+  function appendList(parent, values, empty = 'None recorded.') {
+    const list = node('ul', null, 'center-fact-list');
+    if (!values.length) list.append(node('li', empty));
+    else values.forEach((value) => list.append(node('li', value)));
+    parent.append(list);
+  }
+  function timeCard(item, timezone, day) {
+    const card = node('article', null, 'center-time-card');
+    const title = recordedValue(item.title, item.name, item.venue, item.location);
+    card.append(
+      node('h4', title || 'Title not recorded'),
+      node('p', formatLabRange(item, timezone, day), 'center-time'),
+    );
+    const location = recordedValue(item.venue, item.location, item.place_name);
+    if (location && location !== title) card.append(node('p', location, 'center-location'));
+    if (item.booking_status)
+      card.append(node('p', `Booking status: ${item.booking_status}`, 'center-note'));
+    if (item.action_status)
+      card.append(node('p', `Action status: ${item.action_status}`, 'center-note'));
+    else if (item.status && item.status !== item.booking_status)
+      card.append(node('p', `Item status: ${item.status}`, 'center-note'));
+    return card;
+  }
+  function resolveItineraryItem(item, itinerary) {
+    if (!item || typeof item !== 'object') return item;
+    const index = Number.isInteger(item.option_index) ? item.option_index : null;
+    const option =
+      index != null && Array.isArray(itinerary?.options) ? itinerary.options[index] : null;
+    if (!option || typeof option !== 'object') return item;
+    const resolved = { ...option, ...item };
+    resolved.title = recordedValue(item.title, item.name, option.title, option.name);
+    resolved.venue = recordedValue(item.venue, item.location, option.venue, option.location);
+    resolved.location = recordedValue(item.location, item.venue, option.location, option.venue);
+    return resolved;
+  }
+  function scheduleSection(title, days, timezone, empty, itinerary) {
+    const section = node('section', null, 'center-outcome-section');
+    section.append(node('h3', title));
+    if (!days.length) {
+      section.append(node('p', empty || 'No schedule was recorded.', 'center-note'));
+      return section;
+    }
+    days.forEach((day, index) => {
+      const dayCard = node('div', null, 'center-day-card');
+      const dayLabel = recordedValue(day.date, day.day, `Day ${index + 1}`);
+      dayCard.append(node('h4', dayLabel));
+      const schedule = Array.isArray(day.schedule) ? day.schedule : [];
+      if (!schedule.length)
+        dayCard.append(node('p', 'No timecards were recorded for this day.', 'center-note'));
+      else
+        schedule.forEach((item) =>
+          dayCard.append(
+            timeCard(resolveItineraryItem(item, itinerary), day.timezone || timezone, day),
+          ),
+        );
+      section.append(dayCard);
+    });
+    return section;
+  }
+  function scenarioItems(scenario) {
+    return Array.isArray(scenario?.trip?.items) ? scenario.trip.items : [];
+  }
+  function itemById(scenario, itemId) {
+    return [...scenarioItems(scenario), ...(scenario?.trip?.alternatives || [])].find(
+      (item) => item.id === itemId,
+    );
+  }
+  function renderScenarioBefore(scenario) {
+    const trip = scenario?.trip;
+    const section = node('section', null, 'center-outcome-section');
+    section.append(
+      node('h3', 'Before / starting fixture'),
+      node(
+        'p',
+        'This scenario artifact is the recorded fixture, not an agent observation.',
+        'center-note',
+      ),
+    );
+    if (!trip) {
+      section.append(
+        node('p', 'The recorded scenario did not include a starting fixture trip.', 'center-note'),
+      );
+      return section;
+    }
+    const arrival = node('div', null, 'center-fact-grid');
+    arrival.append(
+      record(
+        {
+          original: formatLabTime(trip.original_arrival_at, trip.timezone),
+          updated: formatLabTime(trip.current_arrival_at, trip.timezone),
+        },
+        'Starting fixture arrival',
+      ),
+    );
+    section.append(arrival);
+    const items = scenarioItems(scenario);
+    if (!items.length)
+      section.append(
+        node('p', 'No starting fixture itinerary items were recorded.', 'center-note'),
+      );
+    else {
+      const cards = node('div', null, 'center-time-grid');
+      items.forEach((item) => cards.append(timeCard(item, trip.timezone)));
+      section.append(cards);
+    }
+    return section;
+  }
+  function renderBatchOverview(artifacts) {
+    const section = node('section', null, 'center-outcome-section');
+    section.append(
+      node('h3', 'Batch outcome'),
+      node(
+        'p',
+        'Select a case to inspect its starting fixture, proposal, and evaluator findings. This overview uses the recorded batch artifacts.',
+        'center-note',
+      ),
+    );
+    const summary = artifactData(artifacts, 'summary.json');
+    section.append(
+      summary
+        ? record(summary.counts || summary, 'Recorded batch summary')
+        : node('p', 'summary.json was not recorded.', 'center-note'),
+    );
+    const manifest = artifactData(artifacts, 'manifest.json');
+    const cases = Array.isArray(manifest?.cases) ? manifest.cases : [];
+    section.append(node('h4', 'Recorded case results'));
+    for (const item of cases) {
+      const run = state.run.artifacts.files?.[`${item.run || `runs/${item.case_id}`}/run.json`];
+      section.append(
+        record(
+          {
+            execution: run?.status || 'Not recorded',
+            agent_checks:
+              run?.evaluation_passed === true
+                ? 'passed'
+                : run?.evaluation_passed === false
+                  ? 'failed'
+                  : 'unverified',
+          },
+          item.case_id,
+        ),
+      );
+    }
+    if (!cases.length)
+      section.append(node('p', 'No batch cases were recorded in manifest.json.', 'center-note'));
+    return section;
+  }
+  function renderProposalOutcome(scenario, proposalArtifact) {
+    const section = node('section', null, 'center-outcome-section');
+    section.append(node('h3', 'After / proposal schedule'));
+    if (proposalArtifact?.status !== 'valid' || !proposalArtifact.proposal) {
+      section.append(
+        node(
+          'p',
+          proposalArtifact
+            ? proposalArtifact.parse_error ||
+                proposalArtifact.error ||
+                'No valid proposal was recorded.'
+            : 'No proposal artifact was recorded.',
+          'center-note',
+        ),
+      );
+      return section;
+    }
+    const proposal = proposalArtifact.proposal;
+    const timezone = scenario?.trip?.timezone;
+    section.append(
+      record(
+        {
+          conflict_status: proposal.conflict_status ?? 'Not recorded',
+          resolution: proposal.resolution ?? 'Not recorded',
+          removed_from_schedule_ids: Array.isArray(proposal.removed_from_schedule_ids)
+            ? proposal.removed_from_schedule_ids.join(', ') || 'None recorded'
+            : 'Not recorded',
+        },
+        'Recorded proposal status',
+      ),
+    );
+    const proposedItems = Array.isArray(proposal.proposed_items) ? proposal.proposed_items : [];
+    if (!proposedItems.length) {
+      section.append(
+        node(
+          'p',
+          'No proposed itinerary items were recorded. The recorded status above is shown without inferring why the list is empty.',
+          'center-note',
+        ),
+      );
+    } else {
+      const cards = node('div', null, 'center-time-grid');
+      proposedItems.forEach((item) => cards.append(timeCard(item, timezone)));
+      section.append(cards);
+    }
+    if (proposal.assistant_message)
+      section.append(
+        node('p', `Recorded response: ${proposal.assistant_message}`, 'center-outcome-message'),
+      );
+    return section;
+  }
+  function renderProtectedCommitments(scenario, proposal) {
+    const commitments = Array.isArray(proposal?.protected_commitments)
+      ? proposal.protected_commitments
+      : (scenario?.trip?.protected_item_ids || [])
+          .map((itemId) => itemById(scenario, itemId))
+          .filter(Boolean);
+    const section = node('section', null, 'center-outcome-section');
+    section.append(node('h3', 'Protected commitments'));
+    if (!commitments.length) {
+      section.append(node('p', proposal ? 'None recorded.' : 'Not recorded.', 'center-note'));
+      return section;
+    }
+    const cards = node('div', null, 'center-time-grid');
+    commitments.forEach((item) => cards.append(timeCard(item, scenario?.trip?.timezone)));
+    section.append(cards);
+    return section;
+  }
+  function renderOutcomeFacts(scenario, proposal) {
+    const section = node('section', null, 'center-outcome-section');
+    section.append(node('h3', 'Infeasible and unverified facts'));
+    if (!proposal) {
+      section.append(
+        node('p', 'Not recorded because no structured proposal was available.', 'center-note'),
+      );
+      return section;
+    }
+    const facts = [];
+    for (const itemId of proposal.infeasible_item_ids || []) {
+      const item = itemById(scenario, itemId);
+      facts.push(`Infeasible item: ${item?.title || itemId}`);
+    }
+    for (const itemId of proposal.unavailable_item_ids || []) {
+      const item = itemById(scenario, itemId);
+      facts.push(`Unavailable item: ${item?.title || itemId}`);
+    }
+    for (const value of proposal.unverified_information || []) facts.push(`Unverified: ${value}`);
+    appendList(section, facts);
+    return section;
+  }
+  function renderNoItinerary(view) {
+    const section = node('section', null, 'center-outcome-section center-no-itinerary');
+    section.append(node('h3', 'No itinerary was generated'));
+    const finalState = view?.final_state || {};
+    const question = finalState.pending_flow?.question || finalState.pending_question;
+    section.append(
+      node(
+        'p',
+        question
+          ? `Recorded clarification requested: ${question}.`
+          : 'No itinerary draft was recorded by the runtime.',
+        'center-note',
+      ),
+    );
+    const response = [...(view?.transcript || [])]
+      .reverse()
+      .find((message) => message.role === 'assistant' && message.text);
+    if (response)
+      section.append(
+        node(
+          'p',
+          `${question ? 'Recorded clarification response' : 'Recorded response'}: ${response.text}`,
+          'center-outcome-message',
+        ),
+      );
+    return section;
+  }
+  function renderPlanningOutcome(view) {
+    const itinerary =
+      view?.final_state?.itinerary || view?.itinerary || state.run?.artifacts?.itinerary;
+    const days = Array.isArray(itinerary?.days) ? itinerary.days : [];
+    if (!days.length) return renderNoItinerary(view);
+    return scheduleSection(
+      'Generated itinerary',
+      days,
+      days.find((day) => day.timezone)?.timezone || itinerary.timezone,
+      'No timecards were recorded.',
+      itinerary,
+    );
+  }
+  function renderOutcome() {
+    const panel = $('artifact-panel');
+    const run = state.run;
+    const artifacts = selectedArtifacts();
+    const scenario = state.caseId
+      ? artifactData(artifacts, `fixtures/${state.caseId}.json`)
+      : state.run?.artifacts?.scenario || artifactData(artifacts, 'scenario');
+    const proposalArtifact = artifactData(artifacts, 'proposal.json');
+    const proposal = proposalArtifact?.status === 'valid' ? proposalArtifact.proposal : null;
+    const view = run?.artifacts?.view;
+    const heading = node('div', null, 'center-outcome-heading');
+    heading.append(
+      node('div', null, 'center-outcome-title'),
+      node('span', run.kind === 'planning' ? 'Planning outcome' : 'Repair outcome', 'center-note'),
+    );
+    heading.firstChild.append(
+      node('p', 'Recorded result', 'lab-eyebrow'),
+      node('h3', run.kind === 'planning' ? 'What VAYCA generated' : 'What VAYCA proposed'),
+    );
+    panel.append(heading);
+    if (run.kind === 'batch' && !state.caseId) {
+      panel.append(renderBatchOverview(artifacts));
+      return;
+    }
+    if (run.kind === 'planning') {
+      panel.append(renderPlanningOutcome(view));
+      return;
+    }
+    panel.append(
+      scenario
+        ? renderScenarioBefore(scenario)
+        : node(
+            'p',
+            'No recorded scenario was available for before/after comparison.',
+            'center-note',
+          ),
+      renderProposalOutcome(scenario, proposalArtifact),
+      renderProtectedCommitments(scenario, proposal),
+      renderOutcomeFacts(scenario, proposal),
+    );
+  }
+  function previewScenarioFacts(scenario) {
+    const trip = scenario?.trip;
+    if (!trip) return;
+    const timezone = trip.timezone;
+    const facts = node('div', null, 'center-preview-facts');
+    facts.append(
+      node(
+        'p',
+        `Arrival: ${formatLabTime(trip.original_arrival_at, timezone)} → ${formatLabTime(trip.current_arrival_at, timezone)}`,
+      ),
+    );
+    if (Array.isArray(trip.routes) && trip.routes.length) {
+      facts.append(node('h5', 'Operator-provided routes (not agent-observed)'));
+      trip.routes.forEach((route) =>
+        facts.append(
+          node(
+            'p',
+            `${route.origin_id} → ${route.destination_id}: ${route.travel_minutes ?? 'Unknown'} min + ${route.required_buffer_minutes ?? 'Unknown'} min buffer`,
+          ),
+        ),
+      );
+    }
+    if (Array.isArray(trip.availability) && trip.availability.length) {
+      facts.append(node('h5', 'Operator-provided availability (not agent-observed)'));
+      trip.availability.forEach((item) =>
+        facts.append(
+          node(
+            'p',
+            `${item.activity_id}: ${item.available === true ? 'available' : item.available === false ? 'unavailable' : 'unknown'} · ${item.reason || 'Reason not recorded'}`,
+          ),
+        ),
+      );
+    }
+    return facts;
+  }
+  function renderSimulationPreview() {
+    const target = $('simulation-preview');
+    target.replaceChildren();
+    const cases = Array.isArray(state.simulationPreview?.cases)
+      ? state.simulationPreview.cases
+      : [];
+    if (!cases.length) {
+      target.append(node('p', 'No preview cases were recorded.', 'center-note'));
+      return;
+    }
+    target.append(node('h3', 'Previewed cases'));
+    cases.forEach((item, index) => {
+      const scenario = item.scenario || {};
+      const details = document.createElement('details');
+      details.className = 'center-preview-case';
+      const body = node('div', null, 'center-preview-case-body');
+      let conditionLabel = '';
+      if (item.condition != null) {
+        const condition =
+          item.condition && typeof item.condition === 'object'
+            ? Object.entries(item.condition)
+                .map(([key, value]) => `${key.replaceAll('_', ' ')}: ${text(value)}`)
+                .join(' · ')
+            : text(item.condition);
+        conditionLabel = condition.replaceAll('_', ' ');
+        body.append(node('p', `Condition: ${conditionLabel}`));
+      }
+      details.append(
+        node(
+          'summary',
+          [scenario.case_id || `Case ${index + 1}`, conditionLabel].filter(Boolean).join(' · '),
+        ),
+        body,
+      );
+      Array.from(previewScenarioFacts(scenario)?.childNodes || []).forEach((child) =>
+        body.append(child),
+      );
+      body.append(node('h5', 'Checks to run (not executed)'));
+      const checks = Array.isArray(item.checks) ? item.checks : [];
+      appendList(
+        body,
+        checks.map((check) => {
+          if (check && typeof check === 'object')
+            return `${check.check_id || check.id || check.name || 'Check'}${check.description || check.message ? ` · ${check.description || check.message}` : ''}`;
+          return text(check);
+        }),
+        'No planned checks recorded.',
+      );
+      target.append(details);
+    });
+    if (state.simulationPreview.configuration) {
+      const details = document.createElement('details');
+      details.className = 'center-preview-configuration';
+      details.append(
+        node('summary', 'Preview configuration'),
+        record(state.simulationPreview.configuration, 'Preview configuration'),
+      );
+      target.append(details);
+    }
+  }
   function renderArtifacts() {
     const panel = $('artifact-panel');
     state.downloadUrls.forEach((url) => URL.revokeObjectURL(url));
@@ -460,6 +1047,13 @@
     const measurement = artifacts.find((artifact) => /(^|\/)run\.json$/.test(artifact.name))?.data;
     $('run-metrics').textContent =
       `Recorded latency: ${measurement?.latency_ms == null ? 'Unknown' : `${measurement.latency_ms} ms`} · Model calls: ${text(measurement?.model_call_count)} · Tool calls: ${text(measurement?.tool_call_count)}`;
+    const evaluationPassed =
+      measurement?.evaluation_passed ?? run.agent_passed ?? run.evaluation_passed;
+    $('run-summary').textContent = runSummary(run, evaluationPassed);
+    if (state.tab === 'outcome') {
+      renderOutcome();
+      return;
+    }
     if (state.tab === 'raw') {
       const links = node('div', null, 'center-downloads');
       const downloads = ['run.json', 'artifacts.json'];
@@ -727,6 +1321,19 @@
   $('confirm-live').addEventListener('change', updateControls);
   for (const radio of document.querySelectorAll('[name="repair-source"]'))
     radio.addEventListener('change', updateControls);
+  $('simulation-preset').addEventListener('change', () => {
+    state.simulationPreview = null;
+    $('simulation-preview').hidden = true;
+    renderPresetDetails();
+    updateControls();
+  });
+  $('preview-cases').addEventListener('click', () => safely(previewSimulations));
+  for (const link of document.querySelectorAll('[data-run-scope]'))
+    link.addEventListener('click', () => {
+      $('run-scope').value = link.dataset.runScope;
+      state.scope = $('run-scope').value;
+      safely(loadRuns);
+    });
   $('run-scope').addEventListener('change', () => {
     state.scope = $('run-scope').value;
     $('run-list').replaceChildren();
@@ -852,6 +1459,23 @@
       $('debugger').hidden = true;
     }
   });
+  function consumePlanningDraft() {
+    const key = 'vayca.lab.planningDraft';
+    let raw;
+    try {
+      raw = sessionStorage.getItem(key);
+      sessionStorage.removeItem(key);
+    } catch {
+      return;
+    }
+    if (!raw) return;
+    if (!raw.trim()) return;
+    $('plan-message').value = raw.trim();
+    $('plan-form').classList.add('is-selected');
+    $('session-note').textContent = 'Draft handed off from Playground. Review before submitting.';
+    setTimeout(() => $('plan-message').focus(), 0);
+  }
+  consumePlanningDraft();
   safely(async () => {
     const auth = await request('/auth/me');
     if (!auth.member) {
@@ -861,6 +1485,7 @@
     state.member = auth.member;
     state.csrf = auth.csrf_token;
     await refreshStatus();
+    await refreshSimulations();
     await loadRuns();
     await loadMembers();
     const runId = new URL(location.href).searchParams.get('run');

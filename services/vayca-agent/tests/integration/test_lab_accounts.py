@@ -81,9 +81,89 @@ async def test_hosted_accounts_serve_the_evidence_workspace(engine):  # noqa: F8
         assert 'href="#panel-evaluations"' in page.text
         assert (await client.get("/admin/lab/assets/app.js")).status_code == 200
         assert (await client.get("/admin/lab/replanning")).status_code == 200
+        launch = await client.get("/admin/lab/launch")
+        assert launch.status_code == 200
+        assert 'id="plan-form"' in launch.text
         assert (await client.get("/admin/lab/assets/replanning.js")).status_code == 200
         assert (await client.get("/admin/lab/assets/replanning.css")).status_code == 200
         assert csrf
+
+
+@pytest.mark.asyncio
+async def test_simulation_preview_is_validated_and_submission_uses_same_config(engine):  # noqa: F811
+    from vayca_agent.lab.models import Scenario
+    from vayca_agent.lab.scenario import validate_scenario
+
+    factory = create_session_factory(engine)
+    config = settings()
+    await LabAuth(factory, config).bootstrap(
+        "owner@example.test", "owner-password-1234", "old-admin-password"
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_for(factory, config)), base_url="http://test"
+    ) as client:
+        assert (await client.get("/v1/admin/lab/simulations")).status_code == 401
+        csrf = await sign_in(client, "owner@example.test", "owner-password-1234")
+        catalog = (await client.get("/v1/admin/lab/simulations")).json()
+        assert len(catalog["presets"]) >= 3
+        for preset in catalog["presets"]:
+            preview = await client.get(
+                "/v1/admin/lab/simulations/preview",
+                params={"preset_id": preset["id"], "seed": 7, "count": 3},
+            )
+            assert preview.status_code == 200, preview.text
+            data = preview.json()
+            for case in data["cases"]:
+                validate_scenario(Scenario.model_validate(case["scenario"]))
+                assert case["checks"]
+            response = await client.post(
+                "/v1/admin/lab/runs",
+                headers=csrf_headers(csrf),
+                json={
+                    "kind": "batch",
+                    "mode": "offline",
+                    "preset_id": preset["id"],
+                    "seed": 7,
+                    "count": 3,
+                },
+            )
+            assert response.status_code == 202, response.text
+            assert response.json()["run"]["configuration"] == data["configuration"]
+        for query in ({"preset_id": "invented"}, {"count": 11}):
+            assert (
+                await client.get("/v1/admin/lab/simulations/preview", params=query)
+            ).status_code == 422
+        assert (
+            await client.post(
+                "/v1/admin/lab/runs",
+                headers=csrf_headers(csrf),
+                json={"kind": "batch", "mode": "offline", "preset_id": "invented"},
+            )
+        ).status_code == 422
+        for path in (
+            "/v1/admin/lab/replanning/run",
+            "/v1/admin/lab/replanning/batch",
+            "/v1/admin/lab/sessions/00000000-0000-0000-0000-000000000000/messages",
+        ):
+            assert (await client.post(path, headers=csrf_headers(csrf), json={})).status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_member_lands_on_owned_run_center_not_owner_workspace(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    config = settings()
+    await LabAuth(factory, config).bootstrap(
+        "owner@example.test", "owner-password-1234", "old-admin-password"
+    )
+    await add_member(factory, "member@example.test", "member-password-1234")
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app_for(factory, config)), base_url="http://test"
+    ) as client:
+        await sign_in(client, "member@example.test", "member-password-1234")
+        assert (await client.get("/admin/lab")).headers["location"] == "/admin/lab/launch"
+        assert (await client.get("/admin/lab/launch")).status_code == 200
+        assert (await client.get("/v1/admin/lab/simulations")).status_code == 200
+        assert (await client.get("/v1/admin/lab/history")).status_code == 403
 
 
 def csrf_headers(token: str) -> dict[str, str]:
