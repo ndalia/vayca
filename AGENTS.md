@@ -6,6 +6,48 @@ Mobile product code lives in `apps/mobile`. The Fastify API is in `apps/api`; as
 
 There is intentionally no `apps/web` yet. Expo web export is a mobile preview only.
 
+## Product architecture
+
+VAYCA is a travel intelligence and coordination product. Keep these conceptual
+areas explicit rather than building one coupled agent system:
+
+- itinerary generation and presentation
+- traveler preferences, constraints, and context/state changes
+- replanning, decision, and reliability logic
+- provider/tool integrations for flights, weather, maps, locations, search, and travel data
+- evaluations and simulations
+- the future consumer web experience (there is no tracked `apps/web` product yet)
+
+The current execution boundaries are:
+
+- `services/vayca-agent` — canonical itinerary/replanning service: FastAPI, SQLAlchemy,
+  Alembic, LangGraph, provider seams, and Python evals.
+- `apps/mobile` — Expo Router native/photo-discovery surface; it is not the canonical
+  Python itinerary implementation.
+- `apps/api` and `apps/worker` — TypeScript Fastify demo API and bounded reconstruction
+  worker.
+- `packages/domain`, `packages/contracts`, and `packages/db` — shared TypeScript rules,
+  public contracts, and Drizzle schema/migrations.
+
+Planning/business logic stays separate from presentation. Provider-specific code stays
+behind interfaces. Evaluation code stays separate from production execution where
+reasonable. Prefer typed, explicit interfaces and avoid hidden global state.
+
+## Parallel worktrees
+
+Multiple Codex agents work in isolated Git worktrees. Every agent must:
+
+- stay within its assigned workstream and inspect the real execution path first;
+- assume other agents are active and avoid unrelated files, broad formatting, and duplicate abstractions;
+- never merge another branch, rebase a shared branch, switch another worktree, or merge into `main`/`master`;
+- never modify another worktree or silently expand scope across a workstream boundary;
+- explicitly report shared contracts/interfaces changed and document dependencies instead of silently widening scope;
+- avoid database/schema migrations unless the task explicitly owns the migration and its verification.
+
+Preserve backward compatibility unless the task explicitly changes the contract. Do not
+parallelize work that is simultaneously inventing both sides of an unstable interface:
+stabilize and integrate the shared contract first, then parallelize downstream work.
+
 ## Commands
 
 Use `pnpm install`, `pnpm dev:demo`, `pnpm typecheck`, `pnpm test`, `pnpm build`, and `pnpm format:check`.
@@ -24,6 +66,11 @@ Use `pnpm install`, `pnpm dev:demo`, `pnpm typecheck`, `pnpm test`, `pnpm build`
 ## Done means
 
 Run the smallest relevant checks, name passed and blocked checks, and inspect the mobile UI with Expo screenshots before calling a visual task complete. The web product is a later phase.
+
+Before declaring work complete, run relevant tests, type checking, and linting; add a
+regression test for meaningful behavior changes; inspect the final diff for unrelated
+changes; summarize changed files, architectural decisions, shared contracts, and
+follow-up dependencies.
 
 ## Git workflow
 
