@@ -34,6 +34,13 @@ command -v uv >/dev/null 2>&1 || {
   exit 1
 }
 
+# Keep uv's cache inside this worktree so managed Codex environments do not
+# depend on a writable user-level cache.
+uv_cache="$repo/.uv-cache"
+mkdir -p "$uv_cache"
+UV_CACHE_DIR="$uv_cache"
+export UV_CACHE_DIR
+
 # Generate only ignored, development defaults. Never copy the source checkout's env files:
 # the existing ones can contain provider keys, admin credentials, or database credentials.
 if [ ! -f "$repo/.env" ] && [ -f "$repo/.env.example" ]; then

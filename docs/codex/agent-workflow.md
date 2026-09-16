@@ -83,7 +83,7 @@ formatter, lint, typecheck, build, schema, and generated-client checks. Do not i
 commands or call a skipped formatter a full pass. The repository-wide gate is:
 
 ```sh
-sh tools/check-ci.sh all
+UV_CACHE_DIR="$PWD/.uv-cache" sh tools/check-ci.sh all
 ```
 
 It requires a dedicated local Postgres `TEST_DATABASE_URL`; use the exact CI shape
@@ -109,7 +109,7 @@ The deterministic mock runner is:
 
 ```sh
 cd services/vayca-agent
-UV_PYTHON=3.12 uv run --python 3.12 python scripts/run_traveler_eval.py --mode mock --json
+UV_CACHE_DIR=../../.uv-cache UV_PYTHON=3.12 uv run --python 3.12 python scripts/run_traveler_eval.py --mode mock --json
 ```
 
 ### E. Actual product inspection

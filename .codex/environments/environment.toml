@@ -13,7 +13,7 @@ command = "sh tools/check-ci.sh workspace"
 [[actions]]
 name = "Agent mock eval"
 icon = "run"
-command = "cd services/vayca-agent && UV_PYTHON=3.12 uv run --python 3.12 python scripts/run_traveler_eval.py --mode mock --json"
+command = "cd services/vayca-agent && UV_CACHE_DIR=../../.uv-cache UV_PYTHON=3.12 uv run --python 3.12 python scripts/run_traveler_eval.py --mode mock --json"
 
 [[actions]]
 name = "Demo servers"
