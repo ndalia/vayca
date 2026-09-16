@@ -64,17 +64,26 @@ def main() -> int:
                 "() => document.querySelector('#status').textContent.includes('Ready in mock mode')"
             )
             assert page.locator("#quick-run-evaluation").is_visible()
-            page.locator("a[data-view='playground']").click()
+
+            def click_nav(selector):
+                toggle = page.locator("#nav-toggle")
+                if toggle.is_visible() and toggle.get_attribute("aria-expanded") != "true":
+                    toggle.click()
+                    page.locator("#lab-sidebar.is-open").wait_for(state="visible")
+                link = page.locator(selector).first
+                link.click()
+
+            click_nav("a[data-view='playground']")
             page.locator("#panel-playground").wait_for(state="visible")
             page.locator("#new-session").click()
             page.wait_for_function(
                 "() => document.querySelector('#status').textContent.includes('Ready in mock mode')"
             )
-            page.locator("a[data-view='runs']").first.click()
+            click_nav("a[data-view='runs']")
             page.locator("#panel-evaluations").wait_for(state="visible")
-            page.locator("a[data-view='tools']").click()
+            click_nav("a[data-view='tools']")
             page.locator("#panel-tools").wait_for(state="visible")
-            page.locator("a[data-view='settings']").click()
+            click_nav("a[data-view='settings']")
             page.locator("#panel-settings").wait_for(state="visible")
             for width, height in ((390, 844), (768, 1024), (1440, 1000)):
                 page.set_viewport_size({"width": width, "height": height})
