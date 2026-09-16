@@ -3,6 +3,7 @@
 
   const API = '/v1/admin/lab';
   const SESSION_KEY = 'vayca.agentLab.sessionId';
+  const PLANNING_DRAFT_KEY = 'vayca.lab.planningDraft';
   const VIEW_LABELS = {
     overview: 'Overview',
     playground: 'Playground',
@@ -28,6 +29,8 @@
     suitesBusy: true,
     mode: 'mock',
     csrfToken: null,
+    accountMode: false,
+    accountMember: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -52,6 +55,38 @@
 
   function first(...values) {
     return values.find((value) => value !== undefined && value !== null && value !== '');
+  }
+
+  function displayValue(value, fallback = 'Not recorded') {
+    if (value === undefined || value === null || value === '') return fallback;
+    return typeof value === 'string' ? value : safeJSON(value);
+  }
+
+  function isAccountMode() {
+    return state.accountMode === true;
+  }
+
+  function syncAccountControls() {
+    const hosted = isAccountMode();
+    const send = $('send');
+    const note = $('send-note');
+    if (send) send.textContent = hosted ? 'Review run setup' : 'Send message';
+    if (note) {
+      note.textContent = hosted
+        ? 'Hosted planning runs open in Run Center with confirmation and history.'
+        : 'Messages are recorded in this session.';
+    }
+    all('[data-account-nav]').forEach((node) => {
+      node.hidden =
+        !hosted || (node.id === 'nav-team-account' && state.accountMember?.role !== 'owner');
+    });
+    const mode = $('mode');
+    if (mode) {
+      mode.title =
+        hosted && mode.value === 'live'
+          ? 'Live planning runs are configured in Run Center.'
+          : mode.title;
+    }
   }
 
   function shortId(value) {
@@ -134,11 +169,18 @@
   }
 
   async function loadAccountSession() {
+    state.accountMode = false;
+    state.accountMember = null;
+    syncAccountControls();
     try {
       const auth = await request(API + '/auth/me');
       state.csrfToken = auth.csrf_token || null;
+      state.accountMode = true;
+      state.accountMember = auth.member || null;
+      syncAccountControls();
     } catch (error) {
       if (error.status !== 404) throw error;
+      syncAccountControls();
     }
   }
 
@@ -176,7 +218,7 @@
 
   function setBusy(busy, message = '') {
     state.busy = busy;
-    $('send').disabled = busy || !state.sessionId;
+    $('send').disabled = busy || (!isAccountMode() && !state.sessionId);
     $('new-session').disabled = busy;
     $('reset-session').disabled = busy || !state.sessionId;
     $('quick-run-evaluation').disabled = busy || state.suitesBusy;
@@ -486,6 +528,115 @@
     items.forEach((item) => node.append(renderItem(item)));
   }
 
+  function textField(...values) {
+    const value = first(...values);
+    return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean'
+      ? String(value)
+      : '';
+  }
+
+  function observedPlanItem(item, itinerary, index) {
+    const raw = item && typeof item === 'object' ? item : { value: item };
+    const option =
+      Number.isInteger(raw.option_index) && Array.isArray(itinerary.options)
+        ? itinerary.options[raw.option_index]
+        : null;
+    const source = option && typeof option === 'object' ? { ...option, ...raw } : raw;
+    const label = textField(
+      source.title,
+      source.name,
+      source.venue,
+      source.place_name,
+      source.meal,
+      source.kind,
+      source.option_index === undefined ? '' : 'Option ' + source.option_index,
+      'Observed item ' + (index + 1),
+    );
+    const start = textField(source.starts_local, source.start_at, source.starts_at);
+    const end = textField(source.ends_local, source.end_at, source.ends_at);
+    const timing = start && end ? start + ' – ' + end : start || end;
+    const meta = [
+      timing,
+      textField(source.location, source.address),
+      source.travel_minutes === null || source.travel_minutes === undefined
+        ? ''
+        : source.travel_minutes + ' min travel',
+      source.travel_verified === false ? 'Travel unverified' : '',
+    ].filter(Boolean);
+    return (
+      '<li class="lab-plan-item"><strong>' +
+      escapeHTML(label) +
+      '</strong><span>' +
+      escapeHTML(meta.join(' · ') || 'No additional timing or location recorded.') +
+      '</span></li>'
+    );
+  }
+
+  function observedItineraryMarkup(itinerary) {
+    if (!itinerary || typeof itinerary !== 'object') {
+      return '<p class="lab-empty">No observed itinerary draft was returned.</p>';
+    }
+    const days = Array.isArray(itinerary.days) ? itinerary.days : [];
+    const summary = [
+      textField(itinerary.route_mode),
+      itinerary.planned_count === null || itinerary.planned_count === undefined
+        ? ''
+        : 'Observed items: ' + itinerary.planned_count,
+      days.length ? 'Observed days: ' + days.length : '',
+    ].filter(Boolean);
+    const dayMarkup = days
+      .map((day, index) => {
+        const value = day && typeof day === 'object' ? day : {};
+        const schedule = Array.isArray(value.schedule) ? value.schedule : [];
+        const heading = textField(value.date, value.destination, 'Day ' + (index + 1));
+        const subheading = [textField(value.destination), textField(value.timezone)]
+          .filter(Boolean)
+          .filter((value, position, values) => values.indexOf(value) === position)
+          .join(' · ');
+        const warnings = Array.isArray(value.warnings)
+          ? value.warnings.filter((warning) => typeof warning === 'string')
+          : [];
+        const transfer = value.open_transfer?.note;
+        if (typeof transfer === 'string' && transfer) warnings.push(transfer);
+        return (
+          '<article class="lab-plan-day"><div class="lab-plan-day-heading"><div><strong>' +
+          escapeHTML(heading) +
+          '</strong><span>' +
+          escapeHTML(subheading || 'Observed day metadata') +
+          '</span></div><span class="lab-count">' +
+          schedule.length +
+          ' item' +
+          (schedule.length === 1 ? '' : 's') +
+          '</span></div>' +
+          (schedule.length
+            ? '<ol class="lab-plan-items">' +
+              schedule
+                .map((item, itemIndex) => observedPlanItem(item, itinerary, itemIndex))
+                .join('') +
+              '</ol>'
+            : '<p class="lab-plan-empty">No schedule items were recorded for this day.</p>') +
+          (warnings.length
+            ? '<ul class="lab-plan-notes">' +
+              warnings.map((warning) => '<li>' + escapeHTML(warning) + '</li>').join('') +
+              '</ul>'
+            : '') +
+          '</article>'
+        );
+      })
+      .join('');
+    return (
+      '<div class="lab-plan-observed">' +
+      (summary.length
+        ? '<p class="lab-plan-summary">' + escapeHTML(summary.join(' · ')) + '</p>'
+        : '') +
+      (dayMarkup ||
+        '<p class="lab-plan-empty">The itinerary object contains no observed days.</p>') +
+      '<details class="lab-disclosure lab-plan-json"><summary>Raw observed itinerary JSON</summary><pre class="lab-code-block">' +
+      escapeHTML(safeJSON(itinerary)) +
+      '</pre></details></div>'
+    );
+  }
+
   function renderPlan(view) {
     const finalState = view?.final_state || {};
     const itinerary = finalState.itinerary;
@@ -493,7 +644,7 @@
       'lab-badge ' + (itinerary ? 'lab-badge-passed' : 'lab-badge-neutral');
     $('plan-status').textContent = itinerary ? 'Observed draft' : 'No draft';
     $('plan-content').innerHTML = itinerary
-      ? '<pre class="lab-code-block">' + escapeHTML(safeJSON(itinerary)) + '</pre>'
+      ? observedItineraryMarkup(itinerary)
       : '<p class="lab-empty">No itinerary draft was returned by the runtime.</p>';
     const approvals = view?.approvals || [];
     $('approvals-count').textContent = String(approvals.length);
@@ -563,6 +714,7 @@
       return row;
     });
     $('state').textContent = safeJSON(finalState);
+    syncAccountControls();
   }
 
   function renderSession(view) {
@@ -572,7 +724,7 @@
     renderContext(view);
     renderTranscript(view);
     renderPlan(view);
-    $('send').disabled = state.busy || !state.sessionId;
+    $('send').disabled = state.busy || (!isAccountMode() && !state.sessionId);
     $('reset-session').disabled = state.busy || !state.sessionId;
     $('mode').title = view?.live_available
       ? 'Live mode is available'
@@ -581,6 +733,7 @@
       view?.mode === 'live'
         ? 'Live mode is gated by configured providers and budget.'
         : 'Messages are recorded in this synthetic session.';
+    syncAccountControls();
   }
 
   function renderHistory() {
@@ -847,6 +1000,110 @@
     $('nav-runs-count').textContent = entries.length ? String(entries.length) : '—';
   }
 
+  function scenarioChecks(scenario) {
+    if (Array.isArray(scenario?.checks) && scenario.checks.length) return scenario.checks;
+    const labels = [];
+    if (scenario?.expected && typeof scenario.expected === 'object') {
+      Object.keys(scenario.expected).forEach((key) => labels.push(key));
+    }
+    (scenario?.turns || []).forEach((turn, index) => {
+      if (!turn?.expect || typeof turn.expect !== 'object') return;
+      Object.keys(turn.expect).forEach((key) => labels.push('Turn ' + (index + 1) + ' · ' + key));
+    });
+    return [...new Set(labels)];
+  }
+
+  function scenarioDetailMarkup(scenario, suite, result) {
+    const turns = Array.isArray(scenario?.turns) ? scenario.turns : [];
+    const checks = scenarioChecks(scenario);
+    const limitations = Array.isArray(scenario?.limitations)
+      ? scenario.limitations
+      : scenario?.limitations
+        ? [scenario.limitations]
+        : [];
+    const initialState = scenario?.initial_state;
+    const expected = scenario?.expected;
+    return (
+      '<p class="lab-scenario-context">' +
+      escapeHTML(suite?.title || 'Scenario catalog') +
+      ' · ' +
+      escapeHTML(scenario?.case_id || 'case unavailable') +
+      '</p><div class="lab-scenario-facts"><div><span class="lab-eyebrow">Family</span><strong>' +
+      escapeHTML(scenario?.family_id || 'Not recorded') +
+      '</strong></div><div><span class="lab-eyebrow">Source</span><strong>' +
+      escapeHTML(scenario?.source || 'Not recorded') +
+      '</strong></div><div><span class="lab-eyebrow">Last result</span><strong>' +
+      escapeHTML(result ? statusLabel(result.status) : 'Not run') +
+      '</strong></div></div><section class="lab-scenario-section"><div class="lab-card-heading"><div><p class="lab-eyebrow">Scripted traveler turns</p><h3>What the case sends</h3></div><span class="lab-count">' +
+      turns.length +
+      '</span></div>' +
+      (turns.length
+        ? '<ol class="lab-scenario-turns">' +
+          turns
+            .map((turn, index) => {
+              const expectations =
+                turn?.expect && typeof turn.expect === 'object' ? turn.expect : {};
+              return (
+                '<li class="lab-scenario-turn"><span class="lab-scenario-turn-number">' +
+                (index + 1) +
+                '</span><div><strong>' +
+                escapeHTML(displayValue(turn?.text, 'Text not recorded')) +
+                '</strong><small>Turn expectations · ' +
+                escapeHTML(Object.keys(expectations).join(', ') || 'Not recorded') +
+                '</small></div></li>'
+              );
+            })
+            .join('') +
+          '</ol>'
+        : '<p class="lab-empty">No scripted traveler turns were returned.</p>') +
+      '</section><section class="lab-scenario-section"><div class="lab-card-heading"><div><p class="lab-eyebrow">Checks covered</p><h3>Existing evaluator expectations</h3></div><span class="lab-count">' +
+      checks.length +
+      '</span></div>' +
+      (checks.length
+        ? '<ul class="lab-scenario-checks">' +
+          checks.map((check) => '<li>' + escapeHTML(displayValue(check)) + '</li>').join('') +
+          '</ul>'
+        : '<p class="lab-empty">No check metadata was returned by the catalog.</p>') +
+      '</section><section class="lab-scenario-section"><div class="lab-card-heading"><div><p class="lab-eyebrow">Fixture context</p><h3>Initial state</h3></div></div>' +
+      (initialState
+        ? '<pre class="lab-code-block">' + escapeHTML(safeJSON(initialState)) + '</pre>'
+        : '<p class="lab-empty">No initial state fixture was recorded.</p>') +
+      '</section><section class="lab-scenario-section"><div class="lab-card-heading"><div><p class="lab-eyebrow">Operator-only fixture</p><h3>Expected grade</h3></div></div><p class="lab-source-note lab-scenario-note">This expected payload describes the fixture and evaluator contract. It is not agent output or new coverage.</p>' +
+      (expected
+        ? '<details class="lab-disclosure"><summary>Show expected fixture JSON</summary><pre class="lab-code-block">' +
+          escapeHTML(safeJSON(expected)) +
+          '</pre></details>'
+        : '<p class="lab-empty">Expected grade was not returned by the catalog.</p>') +
+      '</section><section class="lab-scenario-section"><div class="lab-card-heading"><div><p class="lab-eyebrow">Limitations</p><h3>Known boundaries</h3></div></div>' +
+      (limitations.length
+        ? '<ul class="lab-scenario-checks">' +
+          limitations.map((item) => '<li>' + escapeHTML(displayValue(item)) + '</li>').join('') +
+          '</ul>'
+        : '<p class="lab-empty">No limitation metadata was returned by the catalog.</p>') +
+      '</section>' +
+      (result
+        ? '<button class="lab-button lab-button-secondary" type="button" data-open-evaluation="' +
+          escapeHTML(result.evaluation_id) +
+          '">Open latest evidence</button>'
+        : '')
+    );
+  }
+
+  function openScenarioDetail(scenario, suite, result, returnFocus = null) {
+    $('scenario-dialog-title').textContent =
+      scenario?.title || scenario?.case_id || 'Scenario detail';
+    const body = $('scenario-dialog-body');
+    body.innerHTML = scenarioDetailMarkup(scenario, suite, result);
+    const evidence = body.querySelector('[data-open-evaluation]');
+    if (evidence) {
+      evidence.addEventListener('click', () => {
+        closeDialog('scenario-dialog');
+        openEvaluation(evidence.dataset.openEvaluation);
+      });
+    }
+    openDialog('scenario-dialog', returnFocus);
+  }
+
   function renderScenarios() {
     const suiteId = $('scenario-suite').value || 'traveler-protected';
     const suite = (state.catalog?.suites || []).find((item) => item.suite_id === suiteId);
@@ -908,11 +1165,7 @@
         renderScenarios();
       });
       row.querySelector('.inspect-scenario').addEventListener('click', () => {
-        if (result) openEvaluation(result.evaluation_id);
-        else {
-          navigate('runs');
-          $('case-selection').focus();
-        }
+        openScenarioDetail(item, suite, result, row.querySelector('.inspect-scenario'));
       });
       const evidence = row.querySelector('.evidence-link');
       if (evidence) evidence.addEventListener('click', () => openEvaluation(result.evaluation_id));
@@ -1013,6 +1266,10 @@
   }
 
   async function createSession(mode = $('mode').value || 'mock') {
+    if (isAccountMode() && mode === 'live') {
+      window.location.assign('/admin/lab/launch');
+      return;
+    }
     try {
       setBusy(true, 'Creating ' + mode + ' session…');
       const result = await request(API + '/sessions', {
@@ -1068,7 +1325,17 @@
   async function sendMessage(event) {
     event.preventDefault();
     const text = $('message').value.trim();
-    if (!text || !state.sessionId || state.busy) return;
+    if (!text || state.busy || (!isAccountMode() && !state.sessionId)) return;
+    if (isAccountMode()) {
+      try {
+        sessionStorage.setItem(PLANNING_DRAFT_KEY, text);
+        setStatus('Draft saved. Review execution, confirmation, and history in Run Center.');
+        window.location.assign('/admin/lab/launch');
+      } catch (error) {
+        setStatus('Draft could not be saved for Run Center: ' + errorText(error), true);
+      }
+      return;
+    }
     $('message').value = '';
     try {
       setBusy(true, 'Queueing message on the protected runtime…');
@@ -1178,16 +1445,93 @@
       button.addEventListener('click', () => {
         all('.lab-event-button').forEach((node) => node.classList.remove('is-selected'));
         button.classList.add('is-selected');
-        renderDebugEvent(event);
+        renderDebugEvent(event, detail);
       });
       item.append(button);
       list.append(item);
     });
     $('debug-event-count').textContent = String(events.length);
-    renderDebugEvent(events[0]);
+    renderDebugEvent(events[0], detail);
   }
 
-  function renderDebugEvent(event) {
+  function resultSummaryMarkup(detail) {
+    const report = reportFor(detail);
+    const finalState =
+      report.final_state && typeof report.final_state === 'object' ? report.final_state : {};
+    const observations = Array.isArray(report.observations) ? report.observations : [];
+    const reply = [...observations]
+      .reverse()
+      .find((item) => typeof item?.reply === 'string' && item.reply.trim())?.reply;
+    const itinerary = finalState.itinerary;
+    const explicitProposal = [
+      report.proposal,
+      report.proposals,
+      finalState.proposal,
+      finalState.proposals,
+    ].find((value) => value && (!Array.isArray(value) || value.length));
+    const explicitExecution = [
+      report.execution,
+      report.executions,
+      finalState.execution,
+      finalState.executions,
+    ].find((value) => value && (!Array.isArray(value) || value.length));
+    const executionRuns = observations
+      .map((item) => item?.run)
+      .filter((run) => run && typeof run === 'object');
+    const checks = Array.isArray(report.hard_checks) ? report.hard_checks : [];
+    const passedChecks = checks.filter((check) => check?.passed === true).length;
+    const unknownChecks = checks.filter(
+      (check) => check?.passed !== true && check?.passed !== false,
+    ).length;
+    const quality = report.quality && typeof report.quality === 'object' ? report.quality : {};
+    const proposal = itinerary
+      ? '<p class="lab-result-label">Observed final itinerary draft</p>' +
+        observedItineraryMarkup(itinerary)
+      : explicitProposal
+        ? '<pre class="lab-code-block">' + escapeHTML(safeJSON(explicitProposal)) + '</pre>'
+        : '<p class="lab-empty">No proposal or itinerary was recorded.</p>';
+    const execution = explicitExecution
+      ? displayValue(explicitExecution)
+      : executionRuns.length
+        ? executionRuns
+            .map((run) => textField(run.status, run.task_type, run.run_id))
+            .filter(Boolean)
+            .join(' · ')
+        : 'Not recorded';
+    const hardGrade = checks.length
+      ? passedChecks +
+        '/' +
+        checks.length +
+        ' hard checks passed' +
+        (unknownChecks ? ' · ' + unknownChecks + ' unknown' : '')
+      : 'Hard checks not recorded';
+    const semanticGrade = detail?.quality_score ?? quality.mean_score ?? 'Not judged';
+    return (
+      '<div class="lab-result-summary"><div class="lab-result-grid"><article class="lab-result-block lab-result-outcome"><span class="lab-eyebrow">Assistant outcome</span><p>' +
+      escapeHTML(reply || 'No assistant reply was recorded.') +
+      '</p><small>Observed from the evaluation transcript; this is not a model explanation.</small></article><article class="lab-result-block lab-result-proposal"><span class="lab-eyebrow">Proposal</span>' +
+      proposal +
+      '</article><article class="lab-result-block"><span class="lab-eyebrow">Execution</span><strong>' +
+      escapeHTML(execution) +
+      '</strong><small>' +
+      (explicitExecution
+        ? 'Explicit execution record returned by the evaluation.'
+        : executionRuns.length
+          ? executionRuns.length +
+            ' observed runtime execution trace' +
+            (executionRuns.length === 1 ? '' : 's') +
+            '.'
+          : 'No execution record was returned.') +
+      '</small></article><article class="lab-result-block"><span class="lab-eyebrow">Grade</span><strong>' +
+      escapeHTML(hardGrade) +
+      '</strong><small>Preference assessment: ' +
+      escapeHTML(String(semanticGrade)) +
+      (quality.provider ? ' · ' + escapeHTML(String(quality.provider)) : '') +
+      '</small></article></div></div>'
+    );
+  }
+
+  function renderDebugEvent(event, detail) {
     if (!event) return;
     $('debug-observable-title').textContent =
       event.kind === 'conversation' ? 'Observable turn' : statusLabel(event.kind);
@@ -1195,10 +1539,11 @@
     const reply = data.reply ?? data.response;
     const stateDiff = data.state_diff || data.stateDiff;
     $('debug-observable').innerHTML =
-      '<div class="lab-observable-callout"><span class="lab-eyebrow">Event</span><strong>' +
+      resultSummaryMarkup(detail) +
+      '<section class="lab-debug-section"><div class="lab-observable-callout"><span class="lab-eyebrow">Selected observable event</span><strong>' +
       escapeHTML(event.label) +
       '</strong><p>' +
-      escapeHTML(reply || data.message || 'No response recorded for this event.') +
+      escapeHTML(displayValue(reply || data.message, 'No response recorded for this event.')) +
       '</p></div>' +
       '<div class="lab-observable-grid"><div><span class="lab-eyebrow">Route</span><strong>' +
       escapeHTML(data.route_decision?.route || data.route_decision?.handler || 'Not recorded') +
@@ -1211,7 +1556,7 @@
       '</strong></div></div>' +
       '<div class="lab-debug-section"><div class="lab-subheading"><span>Plan / state change</span></div><pre class="lab-code-block">' +
       escapeHTML(safeJSON(stateDiff || { status: 'No state diff recorded' })) +
-      '</pre></div>';
+      '</pre></div></section>';
   }
 
   function checkEvidence(check) {
@@ -1759,6 +2104,7 @@
     $('command-search').addEventListener('input', renderCommands);
     $('command-close').addEventListener('click', () => closeDialog('command-dialog'));
     $('evidence-close').addEventListener('click', () => closeDialog('evidence-dialog'));
+    $('scenario-close').addEventListener('click', () => closeDialog('scenario-dialog'));
     $('tool-close').addEventListener('click', () => closeDialog('tool-dialog'));
     $('regression-close').addEventListener('click', () => closeDialog('regression-dialog'));
     $('regression-cancel').addEventListener('click', () => closeDialog('regression-dialog'));
@@ -1825,11 +2171,14 @@
     });
     $('mode').addEventListener('change', () => {
       $('playground-mode-note').textContent =
-        'Selected ' +
-        $('mode').value +
-        ' for the next session. Current session remains ' +
-        (state.session?.mode || 'unknown') +
-        '.';
+        isAccountMode() && $('mode').value === 'live'
+          ? 'Live planning runs open in Run Center with confirmation and history.'
+          : 'Selected ' +
+            $('mode').value +
+            ' for the next session. Current session remains ' +
+            (state.session?.mode || 'unknown') +
+            '.';
+      syncAccountControls();
     });
     $('execution-mode').addEventListener('change', () => {
       $('suite-health').textContent =

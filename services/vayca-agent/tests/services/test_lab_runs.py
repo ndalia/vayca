@@ -242,6 +242,9 @@ async def test_offline_replan_and_batch_persist_runner_artifacts(factory):
         )
         assert "report.md" in result["artifacts"]["files"]
         assert result["artifacts"]["cost"] is None
+        if created["kind"] == "replanning":
+            assert result["artifacts"]["scenario"]["case_id"] == "delayed_arrival_001"
+            assert result["artifacts"]["scenario"]["trip"]["protected_item_ids"]
     assert result["artifacts"]["files"]["summary.json"]["counts"]["cases"] == 2
     with pytest.raises(ValueError):
         await create(runs, kind="batch", config={"count": 11})
