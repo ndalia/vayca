@@ -283,9 +283,10 @@ async def test_named_itinerary_overrides_active_trip(engine):
 
         context = json.loads(kwargs["input"][1]["content"])
         calls.append(context)
-        assert context["trip_interests"] == (
-            "Art" if len(calls) == 3 else "Museums and food, under $40, no hiking"
-        )
+        if "within 20 minutes" not in context["query"]:
+            assert context["trip_interests"] == (
+                "Art" if len(calls) == 3 else "Museums and food, under $40, no hiking"
+            )
         option = Option(
             title="Museum",
             kind="dining" if "eat" in context["query"].casefold() else "activity",
@@ -342,6 +343,14 @@ async def test_named_itinerary_overrides_active_trip(engine):
         envelope.model_copy(update={"text": "Where should we eat in Seattle?"})
     )
     assert calls[-1]["query"] == "Where should we eat in Seattle?"
+    unverified_route = await runtime._trip_query_reply(
+        envelope.model_copy(update={"text": "Recommend a museum within 20 minutes in Seattle"})
+    )
+    assert "couldn't verify travel times" in unverified_route
+    assert "starting point" in unverified_route
+    assert "No plans were changed" in unverified_route
+    assert "1. Museum" not in unverified_route
+    assert "which idea to add" not in unverified_route
 
 
 @pytest.mark.asyncio
@@ -1750,6 +1759,15 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
         "send_tenant",
         "send_retry",
         "send_lock_wait",
+        "send_window_closed",
+        "send_window_missing",
+        "send_window_outbound",
+        "send_window_future",
+        "send_window_peer",
+        "send_window_sender",
+        "send_window_internal",
+        "send_window_retry",
+        "send_template_unverified",
         "other_owner",
         "other_trip",
         "missing_item",
@@ -1797,7 +1815,7 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(
             external_identity="+15555550123",
             user_id=user.id,
         )
-        await repo.create_conversation(
+        conversation = await repo.create_conversation(
             tenant.id,
             owner_user_id=user.id,
             channel_identity_id=identity.id,
@@ -1805,6 +1823,16 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(
             channel=Channel.WHATSAPP,
             external_thread_id="+15555550123",
             metadata={"reminder_delivery_enabled": True},
+        )
+        inbound = await repo.append_message(
+            tenant.id,
+            conversation_id=conversation.id,
+            text="Monitor my flight",
+            sender=identity.external_identity,
+            sender_user_id=user.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            occurred_at=now - timedelta(hours=1),
         )
         subscription = await repo.create_monitoring_subscription(
             tenant.id,
@@ -1919,7 +1947,7 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(
                 return identity
 
             monkeypatch.setattr(flight_alerts, "_alert_recipient", delayed_recipient)
-        if scope == "send_retry":
+        if scope in {"send_retry", "send_window_retry"}:
             from types import SimpleNamespace
 
             import httpx
@@ -1990,6 +2018,31 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(
                 canonical.user_id = other.id
             elif scope == "send_tenant":
                 queued.message = {**queued.message, "tenant_id": str(uuid4())}
+            elif scope.startswith("send_window_"):
+                message = await session.get(type(inbound), inbound.id)
+                if scope == "send_window_missing":
+                    await session.delete(message)
+                elif scope in {"send_window_closed", "send_window_retry"}:
+                    message.occurred_at = now - timedelta(hours=24)
+                    queued.available_at = datetime.now(UTC)
+                elif scope == "send_window_outbound":
+                    message.direction = "outbound"
+                elif scope == "send_window_future":
+                    message.occurred_at = now + timedelta(minutes=1)
+                elif scope == "send_window_peer":
+                    message.sender_user_id = other.id
+                elif scope == "send_window_sender":
+                    message.sender = "+15555550999"
+                elif scope == "send_window_internal":
+                    message.provider = "internal"
+            elif scope == "send_template_unverified":
+                queued.message = {
+                    **queued.message,
+                    "metadata": {
+                        **queued.message["metadata"],
+                        "whatsapp_template": {"name": "not_verified"},
+                    },
+                }
         console = ConsoleChannelAdapter()
         channels = ChannelRegistry({"whatsapp": console})
         valid = scope in {"send_valid", "send_refreshed"}
@@ -1999,9 +2052,13 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(
         assert len(console.messages) == int(valid)
         async with factory() as session:
             queued = await session.get(OutboundDelivery, deliveries[0].id)
-            assert queued.attempts == int(valid or scope == "send_retry")
+            assert queued.attempts == int(valid or scope in {"send_retry", "send_window_retry"})
             if not valid:
                 assert queued.last_error_code.startswith("FLIGHT_ALERT_")
+                if scope.startswith("send_window_"):
+                    assert queued.last_error_code == "FLIGHT_ALERT_WHATSAPP_TEMPLATE_REQUIRED"
+                if scope == "send_template_unverified":
+                    assert queued.last_error_code == "FLIGHT_ALERT_WHATSAPP_TEMPLATE_UNVERIFIED"
     if scope == "invalid_quiet":
         async with factory() as session, session.begin():
             current_subscription = await session.get(MonitoringSubscription, subscription.id)
@@ -2080,7 +2137,7 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
             external_identity="+15555550124",
             user_id=user.id,
         )
-        await repo.create_conversation(
+        conversation = await repo.create_conversation(
             tenant.id,
             owner_user_id=user.id,
             channel_identity_id=identity.id,
@@ -2088,6 +2145,16 @@ async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: Asy
             channel=Channel.WHATSAPP,
             external_thread_id="synthetic-flight-monitor",
             metadata={"reminder_delivery_enabled": True},
+        )
+        await repo.append_message(
+            tenant.id,
+            conversation_id=conversation.id,
+            text="Monitor my flight",
+            sender=identity.external_identity,
+            sender_user_id=user.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            occurred_at=now,
         )
         subscription = await repo.create_monitoring_subscription(
             tenant.id,
@@ -2408,7 +2475,7 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
             external_identity="+15555550124",
             user_id=user_a.id,
         )
-        await repo.create_conversation(
+        conversation_a = await repo.create_conversation(
             tenant_a.id,
             owner_user_id=user_a.id,
             channel_identity_id=identity_a.id,
@@ -2416,6 +2483,16 @@ async def test_synthetic_flight_monitor_matrix_is_tenant_scoped(engine: AsyncEng
             channel=Channel.WHATSAPP,
             external_thread_id="flight-matrix-a",
             metadata={"reminder_delivery_enabled": True},
+        )
+        await repo.append_message(
+            tenant_a.id,
+            conversation_id=conversation_a.id,
+            text="Monitor my flight",
+            sender=identity_a.external_identity,
+            sender_user_id=user_a.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            occurred_at=now,
         )
         subscription_a = await repo.create_monitoring_subscription(
             tenant_a.id,

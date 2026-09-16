@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -13,6 +13,7 @@ from sqlalchemy import select
 from vayca_agent.db.models import (
     ChannelIdentity,
     Conversation,
+    Message,
     MonitoringSubscription,
     OutboundDelivery,
     Trip,
@@ -344,7 +345,36 @@ async def flight_delivery_error(
         return "FLIGHT_ALERT_INVALID_EVIDENCE"
     # Scope locks can wait; age evidence after those waits, not before them.
     rejection = _freshness_rejection(observation, None, datetime.now(UTC))
-    return f"FLIGHT_ALERT_{rejection.upper()}" if rejection else None
+    if rejection:
+        return f"FLIGHT_ALERT_{rejection.upper()}"
+    # The adapter has no approved-template path. Never silently send one as text.
+    if "whatsapp_template" in metadata:
+        return "FLIGHT_ALERT_WHATSAPP_TEMPLATE_UNVERIFIED"
+    now = datetime.now(UTC)
+    recipient = identity.external_identity.removeprefix("+")
+    inbound_at = await repo.session.scalar(
+        select(Message.occurred_at)
+        .join(Conversation, Conversation.id == Message.conversation_id)
+        .where(
+            Message.tenant_id == row.tenant_id,
+            Conversation.tenant_id == row.tenant_id,
+            Conversation.owner_user_id == row.user_id,
+            Conversation.channel_identity_id == identity.id,
+            Conversation.provider == "whatsapp",
+            Conversation.channel == Channel.WHATSAPP,
+            Message.provider == "whatsapp",
+            Message.channel == Channel.WHATSAPP,
+            Message.direction == "inbound",
+            Message.sender_user_id == row.user_id,
+            Message.sender.in_((recipient, f"+{recipient}")),
+            Message.occurred_at <= now,
+        )
+        .order_by(Message.occurred_at.desc())
+        .limit(1)
+    )
+    if inbound_at is None or datetime.now(UTC) - inbound_at >= timedelta(hours=24):
+        return "FLIGHT_ALERT_WHATSAPP_TEMPLATE_REQUIRED"
+    return None
 
 
 def _status(value: FlightObservation | Mapping[str, Any]) -> str:

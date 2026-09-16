@@ -247,11 +247,32 @@ consent (including retry), pause/deletion, owner/user/recipient/trip/item change
 tenant mismatch, stale/future/invalid evidence, legacy intents, and A -> B -> A
 suppression. Replay retains every transition record but sends only the current one.
 
-#### 6e. Remaining pilot dependencies
+#### 6e. Channel window eligibility
 
-Add channel template/window eligibility. Verify it through the same durable outbox
-path before enabling the provider pilot below. No live provider or external send is
-enabled by stages 6a–6d.
+Flight alerts use free-form text only while a matching customer inbound WhatsApp
+message is less than 24 hours old. The dispatch check reads inbound `Message`
+evidence scoped to tenant, owner, channel identity and sender; it does not use
+`Conversation.last_message_at`, which outbound messages can also advance. Missing,
+future-dated, outbound, other-owner/recipient, and non-WhatsApp messages cannot open
+the window. Check again on retries and after quiet-hour/cooldown deferral.
+
+Outside that window, terminate the intent with
+`FLIGHT_ALERT_WHATSAPP_TEMPLATE_REQUIRED` and no adapter attempt. The current
+adapter has no approved-template support, so a supplied `whatsapp_template` marker
+fails with `FLIGHT_ALERT_WHATSAPP_TEMPLATE_UNVERIFIED`; it is never silently sent as
+text. This implements the safe eligibility gate, not template approval or delivery.
+The rule follows [Meta's messaging documentation](https://www.postman.com/meta/whatsapp-business-platform/folder/fuaee8l/statuses-object).
+
+Gate: the Postgres/Console matrix verifies the open window and rejects each invalid
+source of window evidence, the 24-hour boundary, and unverified template metadata.
+Ordinary conversational replies retain their existing outbox behavior.
+
+#### 6f. Remaining pilot dependencies
+
+Before out-of-window delivery, obtain a verified approved template and implement
+its explicit adapter mapping and approval/status checks. Run the controlled
+read-only provider pilot below before requesting authorization for external sends.
+No live provider or external send is enabled by stages 6a–6e.
 
 After the local harness passes, run one controlled provider-backed pilot
 fixture. Keep the external provider read-only and keep delivery in a reviewable
