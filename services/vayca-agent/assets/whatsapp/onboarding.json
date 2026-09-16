@@ -13,12 +13,37 @@
           { "type": "TextHeading", "text": "Hi, I'm Vayca." },
           {
             "type": "TextBody",
-            "text": "Send me booking photos to organize your trips. I'll ask before combining uncertain flights. Your trips stay private unless you explicitly choose to share."
+            "text": "I can recommend places, plan trips, save ideas for future trips, and organize booking photos into your itinerary. Your trips stay private unless you explicitly choose to share."
           },
           {
             "type": "Form",
             "name": "preferences",
             "children": [
+              {
+                "type": "TextInput",
+                "name": "travel_interests",
+                "label": "What do you enjoy when traveling?",
+                "input-type": "text",
+                "required": true
+              },
+              {
+                "type": "RadioButtonsGroup",
+                "name": "travel_pace",
+                "label": "Your usual travel pace",
+                "required": true,
+                "data-source": [
+                  { "id": "relaxed", "title": "Take it slow" },
+                  { "id": "balanced", "title": "A balanced mix" },
+                  { "id": "packed", "title": "See a lot" }
+                ]
+              },
+              {
+                "type": "TextInput",
+                "name": "food_preferences",
+                "label": "Food preferences (optional)",
+                "input-type": "text",
+                "required": false
+              },
               {
                 "type": "TextInput",
                 "name": "home_airport",
@@ -47,6 +72,9 @@
                   "name": "complete",
                   "payload": {
                     "form": "vayca_onboarding_v1",
+                    "travel_interests": "${form.travel_interests}",
+                    "travel_pace": "${form.travel_pace}",
+                    "food_preferences": "${form.food_preferences}",
                     "home_airport": "${form.home_airport}",
                     "reminders": "${form.reminders}"
                   }

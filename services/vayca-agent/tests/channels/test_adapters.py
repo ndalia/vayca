@@ -264,6 +264,42 @@ async def test_whatsapp_draft_flow_send_and_completion():
 
 
 @pytest.mark.asyncio
+async def test_whatsapp_typing_indicator_and_reaction_payloads():
+    sent = []
+
+    def handler(request):
+        sent.append(json.loads(request.content))
+        return httpx.Response(200, json={"success": True})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+        adapter = WhatsAppChannelAdapter(
+            access_token="token",
+            phone_number_id="123",
+            app_secret="secret",
+            verify_token="verify",
+            client=client,
+        )
+        await adapter.send_typing_indicator("wamid-inbound")
+        await adapter.send_reaction("15555550123", "wamid-inbound")
+
+    assert sent == [
+        {
+            "messaging_product": "whatsapp",
+            "status": "read",
+            "message_id": "wamid-inbound",
+            "typing_indicator": {"type": "text"},
+        },
+        {
+            "messaging_product": "whatsapp",
+            "recipient_type": "individual",
+            "to": "15555550123",
+            "type": "reaction",
+            "reaction": {"message_id": "wamid-inbound", "emoji": "👍"},
+        },
+    ]
+
+
+@pytest.mark.asyncio
 async def test_whatsapp_image_send_supports_public_link_and_media_id():
     sent = []
 

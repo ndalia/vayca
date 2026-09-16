@@ -394,10 +394,18 @@ class Runtime:
         """Answer safe read-only WhatsApp queries without invoking the disruption graph."""
 
         from .booking_evidence import evidence_query
-        from .conversation_intent import INTENT_CHOICES, clarify, classify
+        from .conversation_intent import (
+            INTENT_CHOICES,
+            ONBOARDING_ACTION_CHOICES,
+            clarify,
+            classify,
+        )
         from .conversation_state import decide_turn
 
-        choice = INTENT_CHOICES.get(str(envelope.metadata.get("interactive_reply_id") or ""))
+        choice = {
+            **INTENT_CHOICES,
+            **ONBOARDING_ACTION_CHOICES,
+        }.get(str(envelope.metadata.get("interactive_reply_id") or ""))
         if choice:
             envelope = envelope.model_copy(update={"text": choice})
 

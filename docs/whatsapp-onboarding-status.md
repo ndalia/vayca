@@ -5,8 +5,9 @@
 - Native interactive reply buttons now handle small trip lists and photo grouping choices; four to ten choices use WhatsApp's list picker. Long messages or larger lists retain a text fallback. Button IDs bind exact owned trips and pending photos; stale photo choices are rejected. Flow forms are not needed for these in-chat choices.
 - Trip questions match explicit airport codes, airport cities and flight numbers against only the sender's owned trips. A unique explicit match takes precedence over the previously selected trip; ambiguous or conflicting clues require clarification.
 - “What time is my Seattle flight?” uses the saved schedule, not the flight-status API. Verified against the local SEA–SFO record: DL2635, September 10, 5:51 PM PDT.
-- “Hi Vayca” introduces the assistant and asks for a home airport if it has not already been asked.
-- Draft Flow completions validate a short-lived, sender-conversation-bound token. Preference consent is recorded; delivery remains disabled. STOP revokes consent.
+- New “Hi Vayca” conversations explain recommendations, trip planning, future idea saving and booking-photo organization, then collect travel interests and pace before offering the existing actions.
+- WhatsApp inbound messages receive a best-effort read/typing signal after durable receipt and a thumbs-up reaction after the reply intent commits; these signals never affect inbox recovery.
+- Draft Flow completions validate a short-lived, sender-conversation-bound token and save travel interests, pace, optional food preferences and existing home/reminder preferences. Preference consent is recorded; delivery remains disabled. STOP revokes consent.
 
 ## Meta account artifacts
 
