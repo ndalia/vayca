@@ -550,12 +550,14 @@
   async function compareRun() {
     const baselineId = $('baseline-run').value;
     if (!baselineId || !state.run?.id) throw new Error('Select an accessible baseline first.');
+    const candidateId = state.run.id;
     state.comparisonBusy = true;
     renderBaselineOptions();
     try {
       const data = await request(
         `${runPath()}/compare?baseline_id=${encodeURIComponent(baselineId)}`,
       );
+      if (state.run?.id !== candidateId) return;
       state.comparison = data.comparison || null;
       renderComparison();
       notice(
@@ -772,7 +774,10 @@
     const { run } = await request(`/runs/${encodeURIComponent(id)}`);
     if (selection !== state.selection) return;
     if (!run?.id) throw new Error('Run data is unavailable.');
-    if (state.run?.id !== run.id) state.caseId = '';
+    if (state.run?.id !== run.id) {
+      state.caseId = '';
+      state.comparison = null;
+    }
     state.run = run;
     if (scroll) {
       const url = new URL(location.href);
@@ -898,7 +903,6 @@
       run.kind !== 'planning' ||
       !run.session_id ||
       ['queued', 'running', 'pending'].includes(run.status);
-    state.comparison = null;
     renderComparison();
     state.recommendations = null;
     state.adviceError = null;

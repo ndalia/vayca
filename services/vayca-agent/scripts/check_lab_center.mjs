@@ -738,6 +738,12 @@ try {
     document.querySelector('#run-comparison').textContent.includes('Not comparable'),
   );
   assert.match(await page.locator('#run-comparison').innerText(), /no outcome is inferred/i);
+  await page.click('#refresh-runs');
+  await page.waitForFunction(() =>
+    document.querySelector('#page-status').textContent.includes('Runs refreshed.'),
+  );
+  assert.equal(await page.locator('#run-comparison').isVisible(), true);
+  assert.match(await page.locator('#run-comparison').innerText(), /Not comparable/);
   await page.fill('#regression-title', 'Review saved cascading case');
   const regression = await postClick('#save-regression');
   assert.equal(regression.path, '/v1/admin/lab/runs/run-1/regression');
