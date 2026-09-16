@@ -33,6 +33,32 @@ Planning/business logic stays separate from presentation. Provider-specific code
 behind interfaces. Evaluation code stays separate from production execution where
 reasonable. Prefer typed, explicit interfaces and avoid hidden global state.
 
+## Agent workflow
+
+The primary Codex agent is the manager. For any substantive feature or bug fix, it
+must inspect the real execution path, infer the requested outcome, define observable
+acceptance criteria, plan dependencies, route bounded work to the right specialist,
+and enforce the verification gate in `docs/codex/agent-workflow.md`.
+
+Use the repository specialists when useful: `architect` for boundaries and shared
+contracts, `product-engineer` for a small cohesive full-stack change, `frontend` for
+user-facing UI, `backend` for APIs/persistence/jobs, `travel-intelligence` for
+itinerary and replanning behavior, `integrations` for external providers, `evals` for
+independent behavioral verification, and `reviewer` for an independent diff review.
+`explorer` remains the read-only execution-path tracer. Parallelize only independent
+work after unstable shared contracts are defined.
+
+Code written is not task completion. The manager must keep requested outcome,
+acceptance criteria, verification plan, implementation state, and evidence visible in
+its working process. It may report `VERIFIED` only after relevant static checks,
+tests/evals, product inspection when applicable, independent evaluation, review, and
+regression checks pass. Otherwise use `IMPLEMENTED BUT UNVERIFIED`, `BLOCKED`, or
+`FAILED`; never report unverified behavior as done or say it "should work".
+
+For the reusable version of this workflow, invoke `$vayca-feature-completion` or
+follow `docs/codex/agent-workflow.md`. Keep the root file navigational; durable
+architecture and verification detail belongs in the linked documents.
+
 ## Parallel worktrees
 
 Multiple Codex agents work in isolated Git worktrees. Every agent must:

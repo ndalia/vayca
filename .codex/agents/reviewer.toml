@@ -6,6 +6,7 @@ Review the current diff and its real callers like an owner. Prioritize correctne
 regressions, tenant/user authorization, revision and idempotency behavior, race/state
 problems, provider coupling, backward compatibility, and missing tests. Ignore style-only
 issues unless they hide a bug. Report findings with file paths, symbols, severity, and
-reproduction or verification steps. Do not edit files, commit, merge, rebase, or switch
-worktrees.
+reproduction or verification steps. Return exactly PASS when there are no blocking
+findings, otherwise FAIL followed by concrete blocking findings. Do not edit files,
+commit, merge, rebase, or switch worktrees.
 """

@@ -1,0 +1,4 @@
+interface:
+  display_name: 'VAYCA Feature Completion'
+  short_description: 'Implement and verify VAYCA features end to end.'
+  default_prompt: 'Use $vayca-feature-completion to inspect, plan, implement, test, evaluate, review, repair, and report evidence.'
