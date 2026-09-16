@@ -1342,7 +1342,9 @@ async def test_personal_memory_and_booking_evidence_are_scoped(engine):
     )
     assert "Saved SFO" in await ask(own, "Change my home airport to SFO")
     assert "timezone" in await ask(own, "Set my quiet hours to 99:00-07:00 Mars/Olympus")
-    assert "not enabled" in await ask(own, "Set my quiet hours to 22:00-07:00 America/Los_Angeles")
+    assert "does not enable" in await ask(
+        own, "Set my quiet hours to 22:00-07:00 America/Los_Angeles"
+    )
     runtime = Runtime(ApplicationCoordinator(factory), None)  # memory survives restart
     remembered = await ask(own, "What do you remember about me?")
     assert "window" in remembered and "aisle" not in remembered and "SFO" in remembered
@@ -1726,6 +1728,9 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
     [
         "standalone",
         "owned",
+        "quiet",
+        "invalid_quiet",
+        "cooldown",
         "other_owner",
         "other_trip",
         "missing_item",
@@ -1802,6 +1807,20 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine, s
             item.kind = TripItemKind.HOTEL
         elif scope == "paused":
             subscription.status = "paused"
+        if scope in {"quiet", "invalid_quiet"}:
+            clock = datetime.now(UTC)
+            start = (clock - timedelta(hours=1)).strftime("%H:%M")
+            end = (clock + timedelta(hours=1)).strftime("%H:%M")
+            await repo.set_preference(
+                tenant.id,
+                user_id=user.id,
+                preference_key="quiet_hours",
+                value={
+                    "text": f"{start}–{end} UTC" if scope == "quiet" else "invalid",
+                    "confirmed": True,
+                },
+                source="user_explicit",
+            )
         await repo.record_monitoring_observation(
             tenant.id,
             subscription_id=subscription.id,
@@ -1833,9 +1852,13 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine, s
         previous_payload={"status": "scheduled", "delay_minutes": 0},
     )
     notifier = FlightAlertNotifier(factory)
-    allowed = scope in {"standalone", "owned"}
-    assert await notifier.notify(change) is allowed
-    assert await notifier.notify(change) is False
+    allowed = scope in {"standalone", "owned", "quiet", "cooldown"}
+    if scope == "invalid_quiet":
+        with pytest.raises(ValueError):
+            await notifier.notify(change)
+    else:
+        assert await notifier.notify(change) is allowed
+        assert await notifier.notify(change) is False
 
     async with factory() as session:
         deliveries = list(await session.scalars(select(OutboundDelivery)))
@@ -1850,6 +1873,57 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine, s
         assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
     assert len(observations) == 1
     assert len(audits) == int(allowed)
+    if scope == "invalid_quiet":
+        async with factory() as session, session.begin():
+            current_subscription = await session.get(MonitoringSubscription, subscription.id)
+            assert "last_delay_alert_available_at" not in current_subscription.metadata_json
+            await Repository(session).set_preference(
+                tenant.id,
+                user_id=user.id,
+                preference_key="quiet_hours",
+                value={"text": "00:00–00:00 UTC", "confirmed": True},
+                source="user_explicit",
+            )
+        assert await notifier.notify(change)
+    if scope in {"quiet", "cooldown"}:
+        from dataclasses import replace
+
+        from vayca_agent.services.outbox import dispatch, drain_once
+
+        console = ConsoleChannelAdapter()
+        channels = ChannelRegistry({"whatsapp": console})
+        if scope == "quiet":
+            assert deliveries[0].available_at > datetime.now(UTC) + timedelta(minutes=50)
+            assert await drain_once(factory, channels, tenant.id) == {}
+            assert console.messages == []
+            assert deliveries[0].expires_at <= datetime.now(UTC) + timedelta(hours=23)
+            async with factory() as session, session.begin():
+                expired = await session.get(OutboundDelivery, deliveries[0].id)
+                expired.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+            assert await dispatch(factory, channels, tenant.id, deliveries[0].id) == "expired"
+            assert console.messages == []
+        else:
+            next_change = replace(change, fingerprint="second", state_sequence=2)
+            assert await notifier.notify(next_change)
+            assert not await notifier.notify(next_change)
+            async with factory() as session:
+                queued = list(
+                    await session.scalars(
+                        select(OutboundDelivery).order_by(OutboundDelivery.available_at)
+                    )
+                )
+            assert len(queued) == 2
+            assert queued[1].available_at == queued[0].available_at + timedelta(minutes=5)
+            assert await drain_once(factory, channels, tenant.id) == {"accepted": 1}
+            cancelled = replace(
+                change,
+                fingerprint="cancel",
+                state_sequence=3,
+                observation=current.model_copy(update={"cancelled": True, "status": "cancelled"}),
+            )
+            assert await notifier.notify(cancelled)
+            assert await drain_once(factory, channels, tenant.id) == {"accepted": 1}
+            assert len(console.messages) == 2
 
 
 @pytest.mark.asyncio

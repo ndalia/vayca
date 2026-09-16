@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
 
@@ -15,6 +16,7 @@ from vayca_agent.db.session import UnitOfWork
 from vayca_agent.domain.enums import Channel, TripItemKind
 from vayca_agent.domain.messages import OutboundMessage
 from vayca_agent.domain.providers import FlightObservation
+from vayca_agent.services.alert_timing import schedule_alert_available_at
 from vayca_agent.services.outbox import enqueue
 from vayca_agent.workers.monitor import MonitorChange
 
@@ -179,9 +181,29 @@ class FlightAlertNotifier:
         )
         if identity is None:
             return False
+        preference = await repo.get_preference(
+            change.tenant_id, user_id=subscription.user_id, preference_key="quiet_hours"
+        )
+        quiet_hours_text = None
+        if preference is not None:
+            if not isinstance(preference.value, Mapping) or not isinstance(
+                preference.value.get("text"), str
+            ):
+                raise ValueError("quiet_hours preference must contain text")
+            quiet_hours_text = preference.value["text"]
+        available_at = schedule_alert_available_at(
+            event_type=alert.event_type,
+            quiet_hours_text=quiet_hours_text,
+            last_delay_alert_available_at=(
+                subscription.metadata_json.get("last_delay_alert_available_at")
+                if alert.event_type == "delay"
+                else None
+            ),
+            now=datetime.now(UTC),
+        )
         transition = change.state_sequence or change.fingerprint
         key = f"flight-alert:{change.subscription_id}:{transition}"
-        _, inserted = await enqueue(
+        delivery, inserted = await enqueue(
             repo,
             "whatsapp",
             OutboundMessage(
@@ -200,6 +222,12 @@ class FlightAlertNotifier:
             user_id=subscription.user_id,
         )
         if inserted:
+            delivery.available_at = available_at
+            if alert.event_type == "delay":
+                subscription.metadata_json = {
+                    **subscription.metadata_json,
+                    "last_delay_alert_available_at": available_at.isoformat(),
+                }
             await repo.create_audit_log(
                 change.tenant_id,
                 event_type="agent.flight_alert_queued",

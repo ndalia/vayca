@@ -201,9 +201,29 @@ Gate: owned and standalone subscriptions queue exactly once; each invalid scope
 queues no message or alert audit. Covered by the parametrized
 `test_opted_in_flight_alert_is_outbox_idempotent` Postgres test.
 
-#### 6c. Remaining pilot dependencies
+#### 6c. Quiet hours and delay cooldown
 
-Build quiet hours and cooldown next, followed by
+Reuse the user's explicit `quiet_hours` preference (local start/end and IANA
+timezone). All flight alerts wait until quiet hours end. Equal start/end disables
+the quiet window; no preference means no quiet window. Invalid stored values fail
+closed and roll back the transition for retry after correction.
+
+Repeated delay alerts for one subscription are scheduled at least five minutes
+apart. Gate, terminal, cancellation, and diversion alerts bypass this additional
+cooldown but still respect quiet hours. Store availability on the existing durable
+outbox row, keeping its original expiry (enqueue time plus 23 hours). Duplicate
+transitions must not change the schedule. Alerts deferred beyond expiry are expired
+by the outbox, never sent late.
+This schedules individual transition messages; consolidation and send-time
+freshness/relevance checks remain prerequisites for external delivery.
+
+Gate: timezone/DST tests pass; real Postgres proves deferred messages are not
+drained early, duplicate queue attempts preserve availability, and cancellation
+bypasses the delay cooldown. No new queue service or database migration is needed.
+
+#### 6d. Remaining pilot dependencies
+
+Add send-time freshness/relevance checks and
 channel template/window eligibility. Verify each policy through the same durable
 outbox path before enabling the provider pilot below.
 
