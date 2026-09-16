@@ -182,9 +182,28 @@ Gate: both entry paths reject each invalid time case without a state change or
 callback, then accept a fresh change exactly once. The real-Postgres regression is
 `test_monitor_rejects_stale_evidence_and_recovers`.
 
-#### 6b. Remaining pilot dependencies
+#### 6b. Traveler and trip relevance (implemented)
 
-Build participant/trip relevance next, then quiet hours and cooldown, followed by
+Before queueing, lock and revalidate the active subscription. For a trip-linked
+subscription, require its user to still own that tenant's trip and its recorded
+`trip_item_id` to identify a flight still in that trip with the same flight number.
+Missing/malformed item links, moved/deleted flights, changed owners, different
+flight numbers, and paused subscriptions suppress delivery. Locks are held through
+the outbox commit so concurrent edits serialize with the decision.
+
+Standalone subscriptions preserve the existing tenant/user/consent policy. This
+pilot only alerts the subscribing owner; named passengers and shared-trip members
+do not gain notification eligibility automatically. This is a queue-time check;
+revalidating already queued messages before external dispatch remains a live-send
+gate.
+
+Gate: owned and standalone subscriptions queue exactly once; each invalid scope
+queues no message or alert audit. Covered by the parametrized
+`test_opted_in_flight_alert_is_outbox_idempotent` Postgres test.
+
+#### 6c. Remaining pilot dependencies
+
+Build quiet hours and cooldown next, followed by
 channel template/window eligibility. Verify each policy through the same durable
 outbox path before enabling the provider pilot below.
 

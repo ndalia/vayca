@@ -5,13 +5,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
+from uuid import UUID
 
 from sqlalchemy import select
 
-from vayca_agent.db.models import Conversation, MonitoringSubscription
+from vayca_agent.db.models import Conversation, MonitoringSubscription, Trip, TripItem
 from vayca_agent.db.repositories import Repository
 from vayca_agent.db.session import UnitOfWork
-from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.enums import Channel, TripItemKind
 from vayca_agent.domain.messages import OutboundMessage
 from vayca_agent.domain.providers import FlightObservation
 from vayca_agent.services.outbox import enqueue
@@ -116,13 +117,44 @@ class FlightAlertNotifier:
     async def _notify(self, repo: Repository, change: MonitorChange, alert: FlightAlert) -> bool:
         session = repo.session
         subscription = await session.scalar(
-            select(MonitoringSubscription).where(
+            select(MonitoringSubscription)
+            .where(
                 MonitoringSubscription.tenant_id == change.tenant_id,
                 MonitoringSubscription.id == change.subscription_id,
             )
+            .with_for_update()
         )
-        if subscription is None or subscription.user_id is None:
+        if subscription is None or subscription.user_id is None or subscription.status != "active":
             return False
+        if subscription.trip_id is not None:
+            trip = await session.scalar(
+                select(Trip)
+                .where(
+                    Trip.tenant_id == change.tenant_id,
+                    Trip.id == subscription.trip_id,
+                    Trip.owner_user_id == subscription.user_id,
+                )
+                .with_for_update()
+            )
+            if trip is None:
+                return False
+            try:
+                item_id = UUID(str(subscription.metadata_json.get("trip_item_id", "")))
+            except ValueError:
+                return False
+            item = await session.scalar(
+                select(TripItem)
+                .where(
+                    TripItem.tenant_id == change.tenant_id,
+                    TripItem.trip_id == trip.id,
+                    TripItem.id == item_id,
+                    TripItem.kind == TripItemKind.FLIGHT,
+                )
+                .with_for_update()
+            )
+            flight_number = subscription.subject.partition("#")[0]
+            if item is None or _flight_number(item.external_id) != _flight_number(flight_number):
+                return False
         conversation = await session.scalar(
             select(Conversation)
             .where(
@@ -210,6 +242,10 @@ def _delay(value: FlightObservation | Mapping[str, Any]) -> int | None:
 
 def _text(value: Any) -> str:
     return str(value).strip() if value is not None else ""
+
+
+def _flight_number(value: str | None) -> str:
+    return "".join((value or "").upper().split())
 
 
 __all__ = ["FlightAlert", "FlightAlertNotifier", "flight_alert_for_change"]

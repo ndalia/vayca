@@ -1721,13 +1721,49 @@ async def test_whatsapp_photos_collate_into_one_trip_with_local_dates(
 
 
 @pytest.mark.asyncio
-async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -> None:
+@pytest.mark.parametrize(
+    "scope",
+    [
+        "standalone",
+        "owned",
+        "other_owner",
+        "other_trip",
+        "missing_item",
+        "malformed_item",
+        "different_flight",
+        "not_flight",
+        "paused",
+    ],
+)
+async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine, scope) -> None:
     factory = create_session_factory(engine)
     now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
     async with factory() as session:
         repo = Repository(session)
         tenant = await repo.create_tenant("flight-alerts", "Flight alerts")
         user = await repo.create_user(tenant.id, display_name="Traveler")
+        other = await repo.create_user(tenant.id, display_name="Other traveler")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="Monitored trip",
+            starts_on=date(2026, 9, 2),
+            ends_on=date(2026, 9, 3),
+        )
+        other_trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="Other trip",
+            starts_on=date(2026, 9, 2),
+            ends_on=date(2026, 9, 3),
+        )
+        item = await repo.create_trip_item(
+            tenant.id,
+            trip_id=trip.id,
+            kind=TripItemKind.FLIGHT,
+            title="UA218",
+            external_id="UA 218",
+        )
         identity = await repo.create_channel_identity(
             tenant.id,
             provider="whatsapp",
@@ -1749,7 +1785,23 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
             provider="aerodatabox",
             subject="UA218#2026-09-02",
             user_id=user.id,
+            trip_id=None if scope == "standalone" else trip.id,
+            metadata={"trip_item_id": str(item.id)},
         )
+        if scope == "other_owner":
+            trip.owner_user_id = other.id
+        elif scope == "other_trip":
+            item.trip_id = other_trip.id
+        elif scope == "missing_item":
+            await session.delete(item)
+        elif scope == "malformed_item":
+            subscription.metadata_json = {"trip_item_id": "invalid"}
+        elif scope == "different_flight":
+            item.external_id = "UA999"
+        elif scope == "not_flight":
+            item.kind = TripItemKind.HOTEL
+        elif scope == "paused":
+            subscription.status = "paused"
         await repo.record_monitoring_observation(
             tenant.id,
             subscription_id=subscription.id,
@@ -1781,7 +1833,8 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
         previous_payload={"status": "scheduled", "delay_minutes": 0},
     )
     notifier = FlightAlertNotifier(factory)
-    assert await notifier.notify(change) is True
+    allowed = scope in {"standalone", "owned"}
+    assert await notifier.notify(change) is allowed
     assert await notifier.notify(change) is False
 
     async with factory() as session:
@@ -1792,10 +1845,11 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
                 select(AuditLog).where(AuditLog.event_type == "agent.flight_alert_queued")
             )
         )
-    assert len(deliveries) == 1
-    assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
+    assert len(deliveries) == int(allowed)
+    if allowed:
+        assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
     assert len(observations) == 1
-    assert len(audits) == 1
+    assert len(audits) == int(allowed)
 
 
 @pytest.mark.asyncio
