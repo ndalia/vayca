@@ -8,11 +8,12 @@ IMAGE_TAG ?= $(shell git rev-parse --short HEAD 2>/dev/null || printf dev)
 REGISTRY := $(REGION)-docker.pkg.dev/$(PROJECT_ID)/$(ARTIFACT_REPOSITORY)
 TF_DIR := infra/terraform/environments/sandbox
 
-.PHONY: help dev dev-down docker-build build push gcp-bootstrap gcp-auth terraform-init terraform-plan terraform-apply gke-auth deploy status logs destroy destroy-sandbox k8s-validate test
+.PHONY: help dev dev-down flight-change-demo docker-build build push gcp-bootstrap gcp-auth terraform-init terraform-plan terraform-apply gke-auth deploy status logs destroy destroy-sandbox k8s-validate test
 
 help:
 	@printf '%s\n' \
 		'make dev             start Postgres, migrations, and the agent locally' \
+		'make flight-change-demo  run the synthetic monitor/outbox environment' \
 		'make docker-build    build the local agent image' \
 		'make build           build the tagged GCP image' \
 		'make push            push the tagged image to Artifact Registry' \
@@ -28,6 +29,9 @@ dev:
 
 dev-down:
 	docker compose down
+
+flight-change-demo:
+	docker compose -f docker-compose.flight-test.yml up --build --abort-on-container-exit --exit-code-from flight-change-demo
 
 docker-build:
 	docker compose build agent

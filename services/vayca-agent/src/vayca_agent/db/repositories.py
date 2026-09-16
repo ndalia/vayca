@@ -1652,16 +1652,10 @@ class Repository:
             "fingerprint": fingerprint,
             "observed_at": _utc(observed_at, "observed_at") or datetime.now(UTC),
         }
-        if fingerprint is None:
-            row = MonitoringObservation(**values)
-            self.session.add(row)
-            await self.session.flush()
-            return row, True
-        return await self._insert_idempotent(
-            MonitoringObservation,
-            values,
-            ("tenant_id", "subscription_id", "fingerprint"),
-        )
+        row = MonitoringObservation(**values)
+        self.session.add(row)
+        await self.session.flush()
+        return row, True
 
     async def add_record(self, tenant_id: UUID, record: Any) -> Any:
         """Persist an existing domain record after checking its tenant scope."""

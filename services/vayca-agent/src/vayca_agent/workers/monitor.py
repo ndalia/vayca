@@ -22,7 +22,34 @@ from vayca_agent.logging import get_logger, log_request
 from vayca_agent.providers.registry import ProviderRegistry
 from vayca_agent.services.readiness import record_poll
 
-MonitorCallback = Callable[["MonitorChange"], Awaitable[object] | None]
+MonitorCallback = Callable[["MonitorChange", Repository], Awaitable[object] | None]
+
+MATERIAL_FLIGHT_FIELDS = (
+    "flight_number",
+    "provider_flight_id",
+    "status",
+    "origin_airport",
+    "destination_airport",
+    "departure_at",
+    "arrival_at",
+    "scheduled_departure_at",
+    "estimated_departure_at",
+    "actual_departure_at",
+    "scheduled_arrival_at",
+    "estimated_arrival_at",
+    "actual_arrival_at",
+    "delay_minutes",
+    "departure_terminal",
+    "departure_gate",
+    "arrival_terminal",
+    "arrival_gate",
+    "departure_check_in_desk",
+    "arrival_baggage_belt",
+    "cancelled",
+    "diverted",
+    "provider",
+    "source",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -39,6 +66,7 @@ class MonitorChange:
     status: str
     observed_at: datetime
     previous_payload: Mapping[str, Any] | None = None
+    state_sequence: int | None = None
 
     @property
     def is_changed(self) -> bool:
@@ -124,10 +152,6 @@ class MonitorWorker:
                 at=now,
             )
             changes.append(change)
-            if change.changed and self.on_change is not None:
-                callback_result = self.on_change(change)
-                if inspect.isawaitable(callback_result):
-                    await callback_result
         await record_poll(self.session_factory, tenant_id, "monitor")
         log_request(
             get_logger(), "worker_poll", tenant_id=tenant_id, role="monitor", count=len(changes)
@@ -199,41 +223,76 @@ class MonitorWorker:
 
         async with UnitOfWork(self.session_factory) as uow:
             repo = _repo(uow)
-            previous = await _latest_observation(_session(uow), tenant_id, subscription_id)
-            recorded, inserted = await repo.record_monitoring_observation(
-                tenant_id,
-                subscription_id=subscription_id,
-                status=status,
-                source=provider,
-                payload=payload,
-                fingerprint=fingerprint,
-                observed_at=now,
-            )
             session = _session(uow)
-            result = await session.execute(
-                select(MonitoringSubscription).where(
+            subscription = await session.scalar(
+                select(MonitoringSubscription)
+                .where(
                     MonitoringSubscription.tenant_id == tenant_id,
                     MonitoringSubscription.id == subscription_id,
                 )
+                .with_for_update()
             )
-            subscription = result.scalar_one_or_none()
             if subscription is None:
                 raise ValueError(f"monitoring subscription {subscription_id} is not in scope")
+            provider = subscription.provider
+            subject = subscription.subject
+            bounded_interval = min(
+                max(subscription.interval_seconds, self.min_interval_seconds),
+                self.max_interval_seconds,
+            )
+            previous_fingerprint, previous = await _current_state(session, tenant_id, subscription)
+            changed = (
+                observation is not None
+                and previous_fingerprint is not None
+                and observation_changed(previous_fingerprint, observation, subject=subject)
+            )
+            state_sequence = subscription.last_state_sequence
+            if observation is not None and (previous_fingerprint is None or changed):
+                state_sequence += 1
+            if observation is None:
+                await repo.record_monitoring_observation(
+                    tenant_id,
+                    subscription_id=subscription_id,
+                    status=status,
+                    source=provider,
+                    payload=payload,
+                    observed_at=now,
+                )
+            elif previous_fingerprint is None or changed:
+                await repo.record_monitoring_observation(
+                    tenant_id,
+                    subscription_id=subscription_id,
+                    status=status,
+                    source=provider,
+                    payload=payload,
+                    fingerprint=fingerprint,
+                    observed_at=now,
+                )
+            if observation is not None:
+                subscription.last_state_fingerprint = fingerprint
+                subscription.last_state_payload = dict(payload)
+                subscription.last_state_observed_at = now
+                subscription.last_state_sequence = state_sequence
             subscription.last_checked_at = now
             subscription.next_check_at = now + timedelta(seconds=bounded_interval)
-            del recorded
-        return MonitorChange(
-            tenant_id=tenant_id,
-            subscription_id=subscription_id,
-            provider=provider,
-            subject=subject,
-            changed=inserted,
-            fingerprint=fingerprint,
-            observation=observation,
-            status=status,
-            observed_at=now,
-            previous_payload=previous,
-        )
+            change = MonitorChange(
+                tenant_id=tenant_id,
+                subscription_id=subscription_id,
+                provider=provider,
+                subject=subject,
+                changed=changed,
+                fingerprint=fingerprint,
+                observation=observation,
+                status=status,
+                observed_at=now,
+                previous_payload=previous,
+                state_sequence=state_sequence if changed else None,
+            )
+            if changed and self.on_change is not None:
+                callback_result = self.on_change(change, repo)
+                if inspect.isawaitable(callback_result):
+                    await callback_result
+        return change
 
     async def handle_provider_event(
         self,
@@ -251,13 +310,14 @@ class MonitorWorker:
             raise ValueError("provider event must contain a flight observation")
         async with UnitOfWork(self.session_factory) as uow:
             session = _session(uow)
-            result = await session.execute(
-                select(MonitoringSubscription).where(
+            subscription = await session.scalar(
+                select(MonitoringSubscription)
+                .where(
                     MonitoringSubscription.tenant_id == tenant_id,
                     MonitoringSubscription.id == subscription_id,
                 )
+                .with_for_update()
             )
-            subscription = result.scalar_one_or_none()
             if subscription is None:
                 raise ValueError(f"monitoring subscription {subscription_id} is not in scope")
             subject = subscription.subject
@@ -266,35 +326,47 @@ class MonitorWorker:
                 max(subscription.interval_seconds, self.min_interval_seconds),
                 self.max_interval_seconds,
             )
-            previous = await _latest_observation(session, tenant_id, subscription_id)
             fingerprint = fingerprint_for_observation(value, subject=subject)
-            _, inserted = await _repo(uow).record_monitoring_observation(
-                tenant_id,
-                subscription_id=subscription_id,
-                status=value.status,
-                source=provider,
-                payload=value.model_dump(mode="json"),
-                fingerprint=fingerprint,
-                observed_at=now,
+            previous_fingerprint, previous = await _current_state(session, tenant_id, subscription)
+            changed = previous_fingerprint is not None and observation_changed(
+                previous_fingerprint, value, subject=subject
             )
+            state_sequence = subscription.last_state_sequence
+            if previous_fingerprint is None or changed:
+                state_sequence += 1
+            if previous_fingerprint is None or changed:
+                await _repo(uow).record_monitoring_observation(
+                    tenant_id,
+                    subscription_id=subscription_id,
+                    status=value.status,
+                    source=provider,
+                    payload=value.model_dump(mode="json"),
+                    fingerprint=fingerprint,
+                    observed_at=now,
+                )
+            subscription.last_state_fingerprint = fingerprint
+            subscription.last_state_payload = value.model_dump(mode="json")
+            subscription.last_state_observed_at = now
+            subscription.last_state_sequence = state_sequence
             subscription.last_checked_at = now
             subscription.next_check_at = now + timedelta(seconds=bounded_interval)
-        change = MonitorChange(
-            tenant_id=tenant_id,
-            subscription_id=subscription_id,
-            provider=provider,
-            subject=subject,
-            changed=inserted,
-            fingerprint=fingerprint,
-            observation=value,
-            status=value.status,
-            observed_at=now,
-            previous_payload=previous,
-        )
-        if inserted and self.on_change is not None:
-            callback_result = self.on_change(change)
-            if inspect.isawaitable(callback_result):
-                await callback_result
+            change = MonitorChange(
+                tenant_id=tenant_id,
+                subscription_id=subscription_id,
+                provider=provider,
+                subject=subject,
+                changed=changed,
+                fingerprint=fingerprint,
+                observation=value,
+                status=value.status,
+                observed_at=now,
+                previous_payload=previous,
+                state_sequence=state_sequence if changed else None,
+            )
+            if changed and self.on_change is not None:
+                callback_result = self.on_change(change, _repo(uow))
+                if inspect.isawaitable(callback_result):
+                    await callback_result
         return change
 
     async def run(
@@ -338,15 +410,7 @@ def fingerprint_for_observation(
         value = observation.model_dump(mode="json")
     else:
         value = observation
-    material = {
-        "subject": subject,
-        "flight_number": value.get("flight_number"),
-        "status": value.get("status"),
-        "departure_at": value.get("departure_at"),
-        "arrival_at": value.get("arrival_at"),
-        "delay_minutes": value.get("delay_minutes"),
-        "source": value.get("source"),
-    }
+    material = {"subject": subject, **{field: value.get(field) for field in MATERIAL_FLIGHT_FIELDS}}
     encoded = json.dumps(material, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.sha256(encoded.encode()).hexdigest()
 
@@ -372,19 +436,27 @@ def _observation(value: Any) -> FlightObservation | None:
     raise TypeError("flight provider returned an unsupported observation")
 
 
-async def _latest_observation(
-    session: Any, tenant_id: UUID, subscription_id: UUID
-) -> Mapping[str, Any] | None:
+async def _current_state(
+    session: Any, tenant_id: UUID, subscription: MonitoringSubscription
+) -> tuple[str | None, Mapping[str, Any] | None]:
+    if (
+        subscription.last_state_fingerprint is not None
+        and subscription.last_state_payload is not None
+    ):
+        return subscription.last_state_fingerprint, dict(subscription.last_state_payload)
     row = await session.scalar(
         select(MonitoringObservation)
         .where(
             MonitoringObservation.tenant_id == tenant_id,
-            MonitoringObservation.subscription_id == subscription_id,
+            MonitoringObservation.subscription_id == subscription.id,
+            MonitoringObservation.fingerprint.is_not(None),
         )
-        .order_by(MonitoringObservation.observed_at.desc())
+        .order_by(MonitoringObservation.observed_at.desc(), MonitoringObservation.created_at.desc())
         .limit(1)
     )
-    return dict(row.payload or {}) if row is not None else None
+    if row is None:
+        return None, None
+    return row.fingerprint, dict(row.payload or {})
 
 
 def _aware(value: datetime | None) -> datetime | None:

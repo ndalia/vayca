@@ -1,0 +1,43 @@
+services:
+  flight-test-postgres:
+    image: postgis/postgis:16-3.4
+    environment:
+      POSTGRES_DB: vayca_test
+      POSTGRES_USER: vayca
+      POSTGRES_PASSWORD: vayca
+    ports:
+      - '${FLIGHT_TEST_PORT:-55439}:5432'
+    volumes:
+      - vayca-flight-test-postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U vayca -d vayca_test']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  flight-test-migrate:
+    build:
+      context: .
+      dockerfile: services/vayca-agent/Dockerfile
+    environment:
+      APP_ENV: test
+      DATABASE_URL: postgresql+psycopg://vayca:vayca@flight-test-postgres:5432/vayca_test
+    depends_on:
+      flight-test-postgres:
+        condition: service_healthy
+    command: ['alembic', 'upgrade', 'head']
+
+  flight-change-demo:
+    build:
+      context: .
+      dockerfile: services/vayca-agent/Dockerfile
+    environment:
+      APP_ENV: test
+      DATABASE_URL: postgresql+psycopg://vayca:vayca@flight-test-postgres:5432/vayca_test
+    depends_on:
+      flight-test-migrate:
+        condition: service_completed_successfully
+    command: ['python', 'scripts/run_flight_change_demo.py']
+
+volumes:
+  vayca-flight-test-postgres:

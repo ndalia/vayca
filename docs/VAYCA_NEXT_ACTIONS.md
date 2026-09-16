@@ -70,11 +70,12 @@ is historical and remains applicable to cloud deployment, not this local databas
 
 ## 6. Complete one real proactive flight-alert loop
 
+- **Status (2026-09-16):** the local synthetic monitor -> transition -> outbox -> Console delivery loop is implemented and passed against a fresh PostgreSQL cluster. It covers timestamp-insensitive fingerprints, operational flight fields, atomic state/alert commits, `A -> B -> A` replay, provider unavailability, concurrent polling, opt-in delivery, and no external sends. The complete delay/cancel/divert and second-tenant harness matrix remains an explicit next regression step. The detailed execution contract and remaining live gates are in [flight change detection build order](codex/flight-change-detection-build-order.md).
 - **Priority:** P1, required for the trustworthy single-trip milestone
 - **Goal:** detect a material gate/delay/cancellation change and deliver one useful alert to the right opted-in traveler.
 - **Why:** current monitor polls but shipped runner has no notification callback or complete delivery ledger.
 - **Affected systems:** monitor subscriptions/observations, flight normalization/cache, alert policy, outbox, WhatsApp adapter/status webhooks.
-- **Implementation approach:** lease due jobs; transition-based fingerprints including gate/terminal/estimates; source/retrieval/freshness envelope; participant relevance, quiet hours/cooldown, template/window eligibility; record sent/delivered/failed; replay-safe retries. Start with one provider and verified coverage.
+- **Implementation approach:** keep the local synthetic harness as the regression gate; then add lease due jobs, a provider freshness envelope, participant relevance, quiet hours/cooldown, template/window eligibility, and one verified provider. Transition-based fingerprints now include gate/terminal/estimates and separate successful state from provider health; alerts are queued transactionally through the durable outbox and delivered with replay-safe retries.
 - **Dependencies:** task 5 plus real flight API access, notification opt-in and approved channel configuration. No paid/new-recipient sends without explicit authorization.
 - **Acceptance criteria:** controlled flight update → canonical observation → alert → provider receipt; duplicate input yields one send; A→B→A change is not lost; stale outage reply admits uncertainty; correct local zone shown; record polling lag separately from delivery lag.
 

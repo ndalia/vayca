@@ -1,0 +1,237 @@
+# Flight change detection: build order and execution contract
+
+## Goal
+
+Build a local, synthetic environment that proves the real VAYCA flight-change
+path end to end:
+
+```text
+synthetic provider state
+  -> canonical flight observation
+  -> durable change decision
+  -> tenant/consent-scoped alert
+  -> durable outbox
+  -> no-send delivery adapter
+  -> delivery outcome
+  -> bounded, user-approved replan
+```
+
+The user-visible outcome is one accurate, relevant alert when a monitored
+flight meaningfully changes. The system must not alert on a polling timestamp,
+duplicate the same state, leak across tenants, or claim a change when the
+provider is unavailable.
+
+The canonical implementation remains `services/vayca-agent`. The mobile app is
+not part of the first change-detection proof, and the TypeScript demo API is
+not an alternate source of itinerary truth.
+
+## What already exists
+
+- `workers/monitor.py` polls subscriptions and persists observations.
+- `domain/providers.py` defines the `FlightObservation` contract.
+- `providers/fake.py` supplies deterministic local flight observations.
+- `services/flight_alerts.py` classifies relevant transitions and applies
+  reminder consent.
+- `services/outbox.py` provides durable, leased delivery and status handling.
+- `scripts/run_monitor_worker.py` and `scripts/run_delivery_worker.py` expose
+  the two worker processes.
+- itinerary revisions, protected items, proposal acceptance, and undo already
+  exist for the bounded replan step.
+
+## Missing work, in build order
+
+### 0. Local test environment
+
+Build only the environment needed to exercise the canonical path:
+
+1. Start a disposable PostGIS database and apply the existing Alembic schema.
+2. Seed stable synthetic tenant, traveler, trip, WhatsApp conversation,
+   channel identity, and monitored flight records.
+3. Use a scripted fake provider whose observations can be advanced by the test
+   or replay command.
+4. Use a no-send delivery adapter that records attempted messages locally.
+5. Run monitor, delivery, and assertions with no external credentials or paid
+   provider calls.
+
+Gate: a single local command can run a baseline -> changed -> repeated-state
+sequence and report persisted observations, queued deliveries, and delivery
+outcomes.
+
+Run it with:
+
+```sh
+make flight-change-demo
+```
+
+The command uses `docker-compose.flight-test.yml`, applies the full Alembic
+schema to a PostGIS database named `vayca_test`, and exits with the demo result.
+The demo only accepts that database name and only uses `FakeFlightProvider` and
+`ConsoleChannelAdapter`. The compose database is synthetic-only; remove its
+named volume when a clean replay is needed.
+
+### 1. One canonical flight-state comparison
+
+Define the comparison boundary once and reuse it for polling and provider
+events.
+
+The state fingerprint includes user-relevant fields:
+
+- flight identity and status;
+- scheduled, estimated, and actual departure/arrival times;
+- delay minutes;
+- departure and arrival terminal and gate;
+- baggage belt when supplied;
+- cancellation and diversion flags;
+- provider/source identity where it affects interpretation.
+
+It excludes `observed_at`, `fetched_at`, and other retrieval timestamps. A
+provider failure is a separate unavailable result, not a flight state.
+
+Gate: same flight state at a later polling time is unchanged; each listed
+user-relevant field can produce a changed state; unavailable produces no flight
+alert.
+
+### 2. Durable current state plus observation history
+
+Keep the latest successfully observed state on the subscription and retain
+change observations as history. Do not use a global unique fingerprint as the
+definition of change: `A -> B -> A` is two real transitions.
+
+The persistence transaction must:
+
+1. lock the subscription;
+2. compare the successful current state with the new successful state;
+3. append the observation only when the state changes (or record an explicit
+   provider-unavailable result without treating it as a change);
+4. update the current-state snapshot;
+5. queue the relevant alert in the same transaction.
+
+Gate: replay is idempotent, `A -> B -> A` creates two transitions, and a
+callback/process failure rolls back both the observation transition and its
+outbox entry so a retry cannot lose the alert.
+
+### 3. Worker ownership and replay safety
+
+Make due-subscription work safe when a worker is restarted or two workers run at
+once. The current slice re-checks the row under lock and makes the commit the
+authority; an explicit short-lived due-job lease is the next hardening step
+before live polling at scale. Provider I/O must remain outside the database
+transaction.
+
+Gate: concurrent polling produces at most one committed transition and one
+alert for a state change; the future lease test proves an expired claim is
+recoverable; a failed provider poll advances no successful flight state.
+
+### 4. Alert policy and outbox handoff
+
+Keep alert relevance deterministic and conservative:
+
+- cancellation or diversion;
+- newly delayed or materially increased delay;
+- gate or terminal change;
+- other explicitly supported operational changes only when the old and new
+  values are known.
+
+Before queueing, enforce tenant ownership, authenticated owner, conversation
+scope, and explicit reminder consent. Use a stable transition key so a retry
+cannot create another delivery. The delivery worker remains responsible for
+leasing, sending, retrying, and recording accepted/failed/unknown outcomes.
+
+Gate: opted-in synthetic traveler receives one queued message per transition;
+opted-out traveler receives none; a second notifier attempt does not duplicate
+the outbox row; no-send mode never calls WhatsApp or another paid provider.
+
+### 5. Synthetic regression harness
+
+The harness must cover the full state machine, not just the comparator:
+
+```text
+baseline
+  -> same state with new observed_at       = no change
+  -> delay/gate/terminal/cancel/divert     = one relevant alert
+  -> repeat changed state                  = no duplicate
+  -> A -> B -> A                           = two transitions
+  -> provider unavailable                  = observation health only
+  -> restart/retry                         = recoverable and idempotent
+  -> second tenant                         = no cross-tenant reads or sends
+```
+
+Gate: the harness fails on a lost alert, false alert, duplicate delivery,
+tenant leak, consent violation, or paid-send attempt.
+
+### 6. Execute the next product slice: controlled flight alert
+
+After the local harness passes, run one controlled provider-backed pilot
+fixture. Keep the external provider read-only and keep delivery in a reviewable
+or no-send mode until live credentials, recipient scope, and status callbacks
+are separately verified.
+
+The pilot success measure is not provider connectivity. It is:
+
+```text
+one monitored trip item
+  -> one real normalized change
+  -> one evidence-bound alert
+  -> one durable audit/outbox record
+  -> a visible delivery outcome
+```
+
+### 7. Connect alert to bounded replan
+
+Only after change detection is trusted, attach the alert to the existing
+revision-safe replan path:
+
+1. load the affected trip and current revision by tenant and owner;
+2. preserve protected/booked itinerary items;
+3. generate a proposal grounded in the flight change and available evidence;
+4. let the traveler accept, change, or dismiss it;
+5. write the accepted result as the next durable itinerary revision;
+6. support undo without mutating historical revisions.
+
+No automatic booking, cancellation, payment, or message beyond the explicit
+approved flow belongs in this step.
+
+### 8. Native continuity and sharing
+
+Expose the trusted alert and resulting revision in the native Today/Trip
+surface, with explicit loading/error/unavailable states. Add durable recipient-
+linked sharing and offline snapshots only after the canonical revision path is
+stable. Do not build a web product as part of this slice.
+
+### 9. External actions last
+
+Booking, airline changes, payments, live location, social features, rankings,
+and learned preference/SCG expansion remain deferred until the evidence,
+approval, recovery, and audit gates above are green.
+
+## Verification ledger
+
+For every stage, report one of these states:
+
+- `PASSED`: the command/test produced evidence in the real execution path;
+- `IMPLEMENTED BUT UNVERIFIED`: code exists but an environment or gate is
+  unavailable;
+- `BLOCKED`: the same external blocker has been exhausted and needs a state
+  change or user decision;
+- `FAILED`: a check ran and found a defect.
+
+The full completion gate is:
+
+```text
+focused regression tests
+  + disposable Postgres integration tests
+  + tools/check-ci.sh all with a dedicated TEST_DATABASE_URL
+  + independent falsification/review
+  + no unrelated diff or credential/raw-media changes
+```
+
+Current slice status: stages 0–2 and 4 are `PASSED` on an isolated local
+PostgreSQL 17 cluster, including the runnable demo and the full agent gate (846
+Python tests and 23 editor tests). Stage 3's locked commit/replay behavior is
+passed; its explicit due-job lease is still a next build step. Stage 5's first
+synthetic replay path is passed, while its complete delay/cancel/divert and
+second-tenant matrix remains `IMPLEMENTED BUT UNVERIFIED`. The workspace gate
+also passed under Node 24 and pnpm 12.0.0. Live provider reads, WhatsApp
+delivery/status callbacks, native device inspection, and the bounded replan
+connection remain `IMPLEMENTED BUT UNVERIFIED` or future gates; they have not
+been substituted with mocks and are not claimed as complete here.

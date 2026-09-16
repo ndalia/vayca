@@ -32,6 +32,51 @@ def test_monitor_fingerprint_only_changes_for_material_provider_updates() -> Non
     assert observation_changed(fingerprint, changed, subject="UA218") is True
 
 
+def test_monitor_fingerprint_covers_operational_state_not_poll_timestamps() -> None:
+    first = FlightObservation(
+        flight_number="UA218",
+        observed_at=datetime(2026, 9, 2, 12, 0, tzinfo=UTC),
+        status="scheduled",
+        scheduled_departure_at=datetime(2026, 9, 2, 18, 0, tzinfo=UTC),
+        estimated_departure_at=datetime(2026, 9, 2, 18, 0, tzinfo=UTC),
+        departure_terminal="1",
+        departure_gate="A4",
+        arrival_baggage_belt="6",
+        source="fake",
+    )
+    fingerprint = fingerprint_for_observation(first, subject="UA218#2026-09-02")
+
+    assert (
+        fingerprint_for_observation(
+            first.model_copy(
+                update={
+                    "observed_at": datetime(2026, 9, 2, 12, 15, tzinfo=UTC),
+                    "last_updated": datetime(2026, 9, 2, 12, 15, tzinfo=UTC),
+                    "fetched_at": datetime(2026, 9, 2, 12, 15, tzinfo=UTC),
+                }
+            ),
+            subject="UA218#2026-09-02",
+        )
+        == fingerprint
+    )
+    for field, value in (
+        ("estimated_departure_at", datetime(2026, 9, 2, 18, 30, tzinfo=UTC)),
+        ("departure_gate", "B12"),
+        ("departure_terminal", "2"),
+        ("arrival_baggage_belt", "7"),
+        ("cancelled", True),
+        ("diverted", True),
+    ):
+        assert (
+            observation_changed(
+                fingerprint,
+                first.model_copy(update={field: value}),
+                subject="UA218#2026-09-02",
+            )
+            is True
+        )
+
+
 def test_flight_alerts_only_cover_material_transitions() -> None:
     now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
     current = FlightObservation(
@@ -83,3 +128,14 @@ def test_flight_alerts_only_cover_material_transitions() -> None:
     cancelled_alert = flight_alert_for_change(cancelled)
     assert cancelled_alert is not None
     assert cancelled_alert.event_type == "cancelled"
+
+    diverted = replace(
+        change,
+        previous_payload={"status": "scheduled", "diverted": False},
+        observation=current.model_copy(
+            update={"status": "diverted", "delay_minutes": 0, "diverted": True}
+        ),
+    )
+    diverted_alert = flight_alert_for_change(diverted)
+    assert diverted_alert is not None
+    assert diverted_alert.event_type == "diverted"

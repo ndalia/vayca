@@ -9,6 +9,7 @@ from typing import Any
 from sqlalchemy import select
 
 from vayca_agent.db.models import Conversation, MonitoringSubscription
+from vayca_agent.db.repositories import Repository
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.domain.enums import Channel
 from vayca_agent.domain.messages import OutboundMessage
@@ -37,9 +38,13 @@ def flight_alert_for_change(change: MonitorChange) -> FlightAlert | None:
     label = current.flight_number
     previous_cancelled = _cancelled(previous)
     current_cancelled = _cancelled(current)
-    if current_cancelled and not previous_cancelled:
-        event_type = "diverted" if _diverted(current) else "cancelled"
-        verb = "diverted" if event_type == "diverted" else "cancelled"
+    previous_diverted = _diverted(previous)
+    current_diverted = _diverted(current)
+    if (current_cancelled and not previous_cancelled) or (
+        current_diverted and not previous_diverted
+    ):
+        event_type = "diverted" if current_diverted else "cancelled"
+        verb = "diverted" if current_diverted else "cancelled"
         return FlightAlert(
             event_type=event_type,
             text=(
@@ -94,81 +99,88 @@ class FlightAlertNotifier:
     def __init__(self, session_factory: Any) -> None:
         self.session_factory = session_factory
 
-    async def notify(self, change: MonitorChange) -> bool:
+    async def notify(self, change: MonitorChange, repo: Repository | None = None) -> bool:
+        """Queue an alert, reusing the monitor transaction when one is active."""
+
         alert = flight_alert_for_change(change)
         if alert is None:
             return False
 
+        if repo is not None:
+            return await self._notify(repo, change, alert)
         async with UnitOfWork(self.session_factory) as uow:
-            session = uow.session
-            repo = uow.repository
-            if session is None or repo is None:
+            if uow.repository is None:
                 raise RuntimeError("unit of work has not been entered")
-            subscription = await session.scalar(
-                select(MonitoringSubscription).where(
-                    MonitoringSubscription.tenant_id == change.tenant_id,
-                    MonitoringSubscription.id == change.subscription_id,
-                )
+            return await self._notify(uow.repository, change, alert)
+
+    async def _notify(self, repo: Repository, change: MonitorChange, alert: FlightAlert) -> bool:
+        session = repo.session
+        subscription = await session.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == change.tenant_id,
+                MonitoringSubscription.id == change.subscription_id,
             )
-            if subscription is None or subscription.user_id is None:
-                return False
-            conversation = await session.scalar(
-                select(Conversation)
-                .where(
-                    Conversation.tenant_id == change.tenant_id,
-                    Conversation.owner_user_id == subscription.user_id,
-                    Conversation.provider == "whatsapp",
-                    Conversation.channel == Channel.WHATSAPP,
-                )
-                .order_by(Conversation.updated_at.desc())
-                .limit(1)
+        )
+        if subscription is None or subscription.user_id is None:
+            return False
+        conversation = await session.scalar(
+            select(Conversation)
+            .where(
+                Conversation.tenant_id == change.tenant_id,
+                Conversation.owner_user_id == subscription.user_id,
+                Conversation.provider == "whatsapp",
+                Conversation.channel == Channel.WHATSAPP,
             )
-            if (
-                conversation is None
-                or conversation.metadata_json.get("reminder_delivery_enabled") is not True
-            ):
-                return False
-            identity = await repo.find_channel_identity_for_user(
-                change.tenant_id,
-                provider="whatsapp",
+            .order_by(Conversation.updated_at.desc())
+            .limit(1)
+        )
+        if (
+            conversation is None
+            or conversation.metadata_json.get("reminder_delivery_enabled") is not True
+        ):
+            return False
+        identity = await repo.find_channel_identity_for_user(
+            change.tenant_id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            user_id=subscription.user_id,
+        )
+        if identity is None:
+            return False
+        transition = change.state_sequence or change.fingerprint
+        key = f"flight-alert:{change.subscription_id}:{transition}"
+        _, inserted = await enqueue(
+            repo,
+            "whatsapp",
+            OutboundMessage(
+                tenant_id=change.tenant_id,
                 channel=Channel.WHATSAPP,
-                user_id=subscription.user_id,
+                recipient=identity.external_identity,
+                text=alert.text,
+                metadata={
+                    "idempotency_key": key,
+                    "alert_type": alert.event_type,
+                    "subscription_id": str(change.subscription_id),
+                    "fingerprint": change.fingerprint,
+                },
+            ),
+            key=key,
+            user_id=subscription.user_id,
+        )
+        if inserted:
+            await repo.create_audit_log(
+                change.tenant_id,
+                event_type="agent.flight_alert_queued",
+                entity_type="monitoring_subscription",
+                entity_id=change.subscription_id,
+                actor_user_id=subscription.user_id,
+                details={
+                    "alert_type": alert.event_type,
+                    "fingerprint": change.fingerprint,
+                    "status": change.status,
+                },
             )
-            if identity is None:
-                return False
-            key = f"flight-alert:{change.subscription_id}:{change.fingerprint}"
-            _, inserted = await enqueue(
-                repo,
-                "whatsapp",
-                OutboundMessage(
-                    tenant_id=change.tenant_id,
-                    channel=Channel.WHATSAPP,
-                    recipient=identity.external_identity,
-                    text=alert.text,
-                    metadata={
-                        "idempotency_key": key,
-                        "alert_type": alert.event_type,
-                        "subscription_id": str(change.subscription_id),
-                        "fingerprint": change.fingerprint,
-                    },
-                ),
-                key=key,
-                user_id=subscription.user_id,
-            )
-            if inserted:
-                await repo.create_audit_log(
-                    change.tenant_id,
-                    event_type="agent.flight_alert_queued",
-                    entity_type="monitoring_subscription",
-                    entity_id=change.subscription_id,
-                    actor_user_id=subscription.user_id,
-                    details={
-                        "alert_type": alert.event_type,
-                        "fingerprint": change.fingerprint,
-                        "status": change.status,
-                    },
-                )
-            return inserted
+        return inserted
 
 
 def _status(value: FlightObservation | Mapping[str, Any]) -> str:

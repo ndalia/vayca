@@ -1618,6 +1618,14 @@ class MonitoringSubscription(UUIDMixin, TenantMixin, Base):
     interval_seconds: Mapped[int] = mapped_column(Integer, nullable=False, default=900)
     next_check_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_state_fingerprint: Mapped[str | None] = mapped_column(String(300), nullable=True)
+    last_state_payload: Mapped[dict[str, Any] | None] = mapped_column(JSON_TYPE, nullable=True)
+    last_state_observed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    last_state_sequence: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
     metadata_json: Mapped[dict[str, Any]] = mapped_column(
         "metadata", JSON_TYPE, default=dict, nullable=False
     )
@@ -1626,12 +1634,6 @@ class MonitoringSubscription(UUIDMixin, TenantMixin, Base):
 class MonitoringObservation(UUIDMixin, TenantMixin, Base):
     __tablename__ = "monitoring_observations"
     __table_args__ = (
-        UniqueConstraint(
-            "tenant_id",
-            "subscription_id",
-            "fingerprint",
-            name="uq_monitoring_observations_fingerprint",
-        ),
         ForeignKeyConstraint(
             ["tenant_id", "subscription_id"],
             ["monitoring_subscriptions.tenant_id", "monitoring_subscriptions.id"],

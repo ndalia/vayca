@@ -60,6 +60,7 @@ key after local mock evidence passes.
 
 - **Objective:** close observation → material change → useful delivered alert.
 - **User outcome:** knows the changed gate or connection risk, what it affects, and what to do next; stale data is clearly labeled.
+- **Build order:** the executable local contract is [flight change detection build order](codex/flight-change-detection-build-order.md): synthetic provider → canonical comparison → durable state/history → worker replay safety → consent-scoped outbox → no-send delivery → controlled provider pilot → bounded replan.
 - **Engineering:** due-job lease/retry, provider freshness contract, normalize gate/terminal/cancellation/estimates, transition-based dedupe, alert relevance/cooldown, opt-in/quiet hours, channel eligibility/template handling, notification receipts, on-call diagnostics; first check-in reminder configurable from verified carrier rules.
 - **Dependencies:** Phase 1 flight occurrence identity, real provider entitlement and Phase 0 outbox. Account/template approval and delivery evidence are external release gates.
 - **Success:** internal change-to-enqueue p95 <30 seconds; provider-observation-to-delivery p95 <2 minutes where provider/channel permit; 100% time-sensitive statements carry source/retrieval time; zero duplicate alerts on replay; ≥90% pilot alerts rated useful. Separately report provider polling lag and missing receipts.

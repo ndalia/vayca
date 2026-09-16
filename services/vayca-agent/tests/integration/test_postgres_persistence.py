@@ -1,3 +1,4 @@
+import asyncio
 import os
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -1758,6 +1759,145 @@ async def test_opted_in_flight_alert_is_outbox_idempotent(engine: AsyncEngine) -
     assert deliveries[0].message["text"].startswith("Vayca alert: flight UA218")
     assert len(observations) == 1
     assert len(audits) == 1
+
+
+@pytest.mark.asyncio
+async def test_synthetic_flight_monitor_replay_is_atomic_and_no_send(engine: AsyncEngine) -> None:
+    from vayca_agent.providers.fake import FakeFlightProvider
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.services.outbox import drain_once
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    factory = create_session_factory(engine)
+    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("synthetic-flight-monitor", "Synthetic flight monitor")
+        user = await repo.create_user(tenant.id, display_name="Synthetic traveler")
+        identity = await repo.create_channel_identity(
+            tenant.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15555550124",
+            user_id=user.id,
+        )
+        await repo.create_conversation(
+            tenant.id,
+            owner_user_id=user.id,
+            channel_identity_id=identity.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_thread_id="synthetic-flight-monitor",
+            metadata={"reminder_delivery_enabled": True},
+        )
+        subscription = await repo.create_monitoring_subscription(
+            tenant.id,
+            provider="fake",
+            subject="UA218#2026-09-02",
+            user_id=user.id,
+            interval_seconds=1,
+            next_check_at=now,
+        )
+        await session.commit()
+
+    def flight(gate: str, observed_at: datetime) -> FlightObservation:
+        return FlightObservation(
+            flight_number="UA218",
+            observed_at=observed_at,
+            status="scheduled",
+            departure_at=datetime(2026, 9, 2, 18, 0, tzinfo=UTC),
+            departure_gate=gate,
+            source="synthetic-flight",
+        )
+
+    provider = FakeFlightProvider({"UA218": flight("A4", now)})
+    registry = ProviderRegistry()
+    registry.register("flight", "fake", provider)
+    notifier = FlightAlertNotifier(factory)
+    worker = MonitorWorker(factory, registry, on_change=notifier.notify)
+
+    assert (await worker.poll_once(tenant.id, at=now))[0].changed is False
+    provider.observations["UA218"] = flight("A4", now + timedelta(minutes=1))
+    assert (await worker.poll_once(tenant.id, at=now + timedelta(seconds=1)))[0].changed is False
+
+    provider.observations["UA218"] = flight("B12", now + timedelta(minutes=2))
+
+    async def fail_callback(change, repo):
+        del change, repo
+        raise RuntimeError("synthetic callback failure")
+
+    with pytest.raises(RuntimeError, match="synthetic callback failure"):
+        await MonitorWorker(factory, registry, on_change=fail_callback).poll_subscription(
+            tenant.id, subscription.id, at=now + timedelta(seconds=2)
+        )
+
+    async with factory() as session:
+        assert len(list(await session.scalars(select(MonitoringObservation)))) == 1
+        assert len(list(await session.scalars(select(OutboundDelivery)))) == 0
+        rolled_back = await session.scalar(
+            select(type(subscription)).where(
+                type(subscription).tenant_id == tenant.id,
+                type(subscription).id == subscription.id,
+            )
+        )
+        assert rolled_back.last_state_payload["departure_gate"] == "A4"
+
+    assert (
+        await worker.poll_subscription(tenant.id, subscription.id, at=now + timedelta(seconds=2))
+    ).changed is True
+    provider.observations["UA218"] = flight("B12", now + timedelta(minutes=3))
+    assert (
+        await worker.poll_subscription(tenant.id, subscription.id, at=now + timedelta(seconds=3))
+    ).changed is False
+    provider.observations["UA218"] = flight("A4", now + timedelta(minutes=4))
+    assert (
+        await worker.poll_subscription(tenant.id, subscription.id, at=now + timedelta(seconds=4))
+    ).changed is True
+    provider.observations.pop("UA218")
+    unavailable = await worker.poll_subscription(
+        tenant.id, subscription.id, at=now + timedelta(seconds=5)
+    )
+    assert unavailable.changed is False and unavailable.observation is None
+
+    provider.observations["UA218"] = flight("B12", now + timedelta(minutes=6))
+    concurrent = await asyncio.gather(
+        MonitorWorker(factory, registry, on_change=notifier.notify).poll_subscription(
+            tenant.id, subscription.id, at=now + timedelta(seconds=6)
+        ),
+        MonitorWorker(factory, registry, on_change=notifier.notify).poll_subscription(
+            tenant.id, subscription.id, at=now + timedelta(seconds=6)
+        ),
+    )
+    assert sorted(change.changed for change in concurrent) == [False, True]
+
+    console = ConsoleChannelAdapter()
+    assert await drain_once(factory, ChannelRegistry({"whatsapp": console}), tenant.id) == {
+        "accepted": 3
+    }
+    assert len(console.messages) == 3
+
+    async with factory() as session:
+        observations = list(
+            await session.scalars(
+                select(MonitoringObservation)
+                .where(MonitoringObservation.tenant_id == tenant.id)
+                .order_by(MonitoringObservation.observed_at)
+            )
+        )
+        deliveries = list(
+            await session.scalars(
+                select(OutboundDelivery).where(OutboundDelivery.tenant_id == tenant.id)
+            )
+        )
+        current = await session.scalar(
+            select(type(subscription)).where(
+                type(subscription).tenant_id == tenant.id,
+                type(subscription).id == subscription.id,
+            )
+        )
+    assert [row.fingerprint is not None for row in observations] == [True, True, True, False, True]
+    assert len(deliveries) == 3
+    assert current.last_state_payload["departure_gate"] == "B12"
 
 
 @pytest.mark.asyncio
