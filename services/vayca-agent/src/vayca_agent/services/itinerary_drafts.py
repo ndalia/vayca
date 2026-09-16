@@ -39,6 +39,10 @@ def _string(value: Any) -> str | None:
     return value.strip() if isinstance(value, str) and value.strip() else None
 
 
+def _same_stop_text(value: Any) -> str:
+    return " ".join(str(value or "").casefold().split())
+
+
 def _draft_identifier(tenant_id: UUID, trip_id: UUID, candidate: Mapping[str, Any]) -> str:
     recommendation = candidate.get("recommendation")
     recommendation = recommendation if isinstance(recommendation, Mapping) else {}
@@ -400,6 +404,36 @@ def _overlap(left_start: datetime, left_end: datetime, right_start: datetime, ri
     return left_start < right_end and right_start < left_end
 
 
+def _same_saved_stop(item: Mapping[str, Any], plan, start: datetime, end: datetime) -> bool:
+    """Recognize a saved stop already represented by a stale frozen draft."""
+
+    if item.get("status") == "cancelled" or item.get("kind") != plan.kind:
+        return False
+    if _same_stop_text(item.get("title")) != _same_stop_text(plan.title):
+        return False
+    same_place = (
+        (
+            bool(plan.place_id)
+            and bool(item.get("place_id"))
+            and _same_stop_text(item.get("place_id")) == _same_stop_text(plan.place_id)
+        )
+        or (
+            bool(plan.location)
+            and bool(item.get("location"))
+            and _same_stop_text(item.get("location")) == _same_stop_text(plan.location)
+        )
+        or not any((plan.place_id, item.get("place_id"), plan.location, item.get("location")))
+    )
+    if not same_place:
+        return False
+    try:
+        item_start = datetime.fromisoformat(item["starts_at"])
+        item_end = datetime.fromisoformat(item["ends_at"])
+    except (KeyError, TypeError, ValueError):
+        return False
+    return _overlap(start, end, item_start, item_end)
+
+
 def _build_plan(
     option: Mapping[str, Any],
     stop: Mapping[str, Any],
@@ -585,6 +619,7 @@ async def approve_day(
         raise ValueError("The draft day has an invalid schedule.")
     current = await agenda(repo, tenant_id, user_id, trip_id)
     plans = []
+    already_saved_ids = []
     for stop in schedule:
         if not isinstance(stop, Mapping):
             raise ValueError("The draft day has an invalid schedule.")
@@ -594,18 +629,26 @@ async def approve_day(
         option = options[index]
         if not isinstance(option, Mapping):
             raise ValueError("The draft day references an invalid source option.")
-        plans.append(
-            _build_plan(
-                option,
-                stop,
-                day=day,
-                draft=draft,
-                data=data,
-                trip_id=trip_id,
-                user_id=user_id,
-                timezone=current["trip"]["timezone"],
-            )
+        plan = _build_plan(
+            option,
+            stop,
+            day=day,
+            draft=draft,
+            data=data,
+            trip_id=trip_id,
+            user_id=user_id,
+            timezone=current["trip"]["timezone"],
         )
+        start = plan.starts_local.replace(tzinfo=ZoneInfo(plan.timezone)).astimezone(UTC)
+        end = start + timedelta(minutes=plan.duration_minutes)
+        existing = next(
+            (item for item in current["items"] if _same_saved_stop(item, plan, start, end)),
+            None,
+        )
+        if existing is not None:
+            already_saved_ids.append(existing["id"])
+            continue
+        plans.append((plan, start, end))
     existing_intervals = []
     for item in current["items"]:
         if (
@@ -622,16 +665,14 @@ async def approve_day(
             )
         )
     proposed_intervals = []
-    for plan in plans:
-        start = plan.starts_local.replace(tzinfo=ZoneInfo(plan.timezone)).astimezone(UTC)
-        end = start + timedelta(minutes=plan.duration_minutes)
+    for plan, start, end in plans:
         if any(_overlap(start, end, left, right) for left, right, _ in existing_intervals):
             raise PlanConflict("The saved itinerary changed and this day no longer fits.")
         if any(_overlap(start, end, left, right) for left, right in proposed_intervals):
             raise PlanConflict("The draft contains overlapping stops.")
         proposed_intervals.append((start, end))
     saved = []
-    for plan in plans:
+    for plan, _, _ in plans:
         saved.append(
             await save_plan(
                 repo,
@@ -650,7 +691,7 @@ async def approve_day(
         "day": day.isoformat(),
         "actor_user_id": str(user_id),
         "access_id": str(data.access_id) if data.access_id else None,
-        "item_ids": [item["id"] for item in saved],
+        "item_ids": list(dict.fromkeys(already_saved_ids + [item["id"] for item in saved])),
         "approved_at": datetime.now(UTC).isoformat(),
     }
     approvals[key] = approval

@@ -222,6 +222,8 @@ async def agenda(repo, tenant_id, user_id, trip_id):
                 left["ends_at"]
             ):
                 break
+            if _same_view_stop(left, right):
+                continue
             warnings.append(f"Overlap: {left['title']} and {right['title']}")
     return {
         "trip": {
@@ -316,6 +318,22 @@ def _row_duplicate_key(row):
         starts_at=row.starts_at,
         ends_at=row.ends_at,
     )
+
+
+def _same_view_stop(left, right):
+    """Do not call the same venue an itinerary overlap; duplicate review handles copies."""
+
+    if left.get("kind") != right.get("kind") or _fingerprint_text(
+        left.get("title")
+    ) != _fingerprint_text(right.get("title")):
+        return False
+    left_place, right_place = left.get("place_id"), right.get("place_id")
+    if left_place and right_place:
+        if _fingerprint_text(left_place) == _fingerprint_text(right_place):
+            return True
+    if left.get("location") and right.get("location"):
+        return _fingerprint_text(left.get("location")) == _fingerprint_text(right.get("location"))
+    return not any((left_place, right_place, left.get("location"), right.get("location")))
 
 
 def _row_created_key(row):

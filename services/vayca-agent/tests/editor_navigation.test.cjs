@@ -145,6 +145,20 @@ test('compact date and time labels preserve local clocks across midnight', () =>
   );
 });
 
+test('saved proposals overlapping the same sourced stop are treated as already saved', () => {
+  const b = browser();
+  const duplicate = vm.runInContext(
+    `isSavedProposalDuplicate(
+      { title: 'Hortus Botanicus', kind: 'activity', place_id: 'hortus' },
+      { starts_local: '2026-09-25T09:00', ends_local: '2026-09-25T11:00' },
+      [{ title: 'Hortus Botanicus', kind: 'activity', place_id: 'hortus',
+        starts_local: '2026-09-25T10:00', ends_local: '2026-09-25T12:00', status: 'planned' }]
+    )`,
+    b.context,
+  );
+  assert.equal(duplicate, true);
+});
+
 test('shared itinerary fragments use a separate view-only authorization prefix', () => {
   const b = browser('?trip=shared', '#share:share-token');
   assert.equal(vm.runInContext('token', b.context), 'share-token');

@@ -167,6 +167,7 @@ async def test_owner_can_hide_exact_duplicates_without_touching_protected_items(
             metadata={"plan_managed": True, "plan_status": "planned"},
         )
         before = await agenda(uow.repo, tenant, owner, trip.id)
+        assert before["warnings"] == []
         revision = before["trip"]["revision"]
     response = await itinerary_api.get_agenda((coordinator, (tenant, owner, trip.id), token))
     review = json.loads(response.body)["duplicate_review"]
@@ -289,6 +290,42 @@ async def test_day_approval_rejects_overlap_before_any_item_write(engine):  # no
     assert failure.value.status_code == 409
     async with UnitOfWork(factory) as uow:
         assert not await uow.repo.list_trip_items(tenant, trip.id)
+
+
+@pytest.mark.asyncio
+async def test_day_approval_reuses_a_saved_matching_stop(engine):  # noqa: F811
+    factory, coordinator, _, tenant, owner, _, trip, token = await owner_context(engine)
+    async with UnitOfWork(factory) as uow:
+        existing = await save_plan(
+            uow.repo,
+            tenant,
+            owner,
+            trip.id,
+            PlanInput(
+                title="Museum",
+                kind="activity",
+                location="Paris",
+                starts_local="2026-10-01T09:00",
+                duration_minutes=60,
+                timezone="Europe/Paris",
+            ),
+        )
+    auth = (coordinator, (tenant, owner, trip.id), token)
+    frozen = json.loads((await itinerary_api.get_agenda(auth)).body)["recommendations"]
+
+    response = await itinerary_api.approve_day(
+        UUID(frozen["draft_id"]),
+        date(2026, 10, 1),
+        DraftDayApproval(draft_version=frozen["version"], request_id=uuid4()),
+        auth,
+    )
+
+    assert response.status_code == 200
+    payload = json.loads(response.body)
+    assert payload["approval"]["item_ids"][0] == existing["id"]
+    assert {item["title"] for item in payload["items"]} == {"Museum", "Cafe"}
+    async with UnitOfWork(factory) as uow:
+        assert len(await uow.repo.list_trip_items(tenant, trip.id)) == 2
 
 
 @pytest.mark.asyncio

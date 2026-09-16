@@ -2122,19 +2122,24 @@ function comparableStopValue(value) {
 function isSavedProposalDuplicate(option, scheduled, savedItems) {
   const title = comparableStopValue(option?.title);
   const start = comparableStopValue(scheduled?.starts_local).slice(0, 16);
+  const end = comparableStopValue(scheduled?.ends_local).slice(0, 16);
   if (!title || !start) return false;
   const optionPlace = comparableStopValue(option?.place_id || option?.google_place_id);
   const optionLocation = comparableStopValue(option?.location);
   return savedItems.some((item) => {
     if (item.status === 'cancelled') return false;
     if (comparableStopValue(item.title) !== title) return false;
-    if (comparableStopValue(item.starts_local).slice(0, 16) !== start) return false;
+    if (option?.kind && item.kind && item.kind !== option.kind) return false;
     const itemPlace = comparableStopValue(item.place_id);
     const itemLocation = comparableStopValue(item.location);
-    return Boolean(
+    const samePlace = Boolean(
       (optionPlace && itemPlace && optionPlace === itemPlace) ||
         (optionLocation && itemLocation && optionLocation === itemLocation),
     );
+    if (!samePlace) return false;
+    const itemStart = comparableStopValue(item.starts_local).slice(0, 16);
+    const itemEnd = comparableStopValue(item.ends_local).slice(0, 16);
+    return end && itemEnd ? itemStart < end && start < itemEnd : itemStart === start;
   });
 }
 function renderRecommendations(result) {
@@ -2461,7 +2466,7 @@ function renderRecommendations(result) {
               'hint',
             ),
           );
-        if ((day.schedule || []).length) {
+        if ((day.schedule || []).length && visibleOptionIndices.length) {
           const approvalRequestId = crypto.randomUUID();
           const approval = element('div', null, 'day-approval');
           const approve = element('button', 'Approve this day', 'primary');

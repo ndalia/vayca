@@ -78,6 +78,40 @@ def test_geographic_groups_preserve_existing_plans_and_report_shortfalls():
     assert sum(day["unfilled_stops"] for day in short["days"]) == 4
 
 
+def test_provider_aliases_for_one_venue_are_not_scheduled_twice():
+    view = example_view()
+    view["trip"]["ends_on"] = "2026-10-01"
+    options = [
+        {
+            "title": "Hortus Botanicus",
+            "place_id": "provider-a",
+            "source_url": "https://example.com/hortus-a",
+            "latitude": 52.3667,
+            "longitude": 4.9071,
+        },
+        {
+            "title": "Hortus Botanicus",
+            "place_id": "provider-b",
+            "source_url": "https://example.com/hortus-b",
+            "latitude": 52.3669,
+            "longitude": 4.9073,
+        },
+        {
+            "title": "Rijksmuseum",
+            "place_id": "rijksmuseum",
+            "source_url": "https://example.com/rijksmuseum",
+            "latitude": 52.3600,
+            "longitude": 4.8852,
+        },
+    ]
+
+    draft = build_day_draft(options, view, SightseeingPreferences(famous_share=1, stops_per_day=2))
+
+    selected = draft["days"][0]["option_indices"]
+    assert len(selected) == 2
+    assert sum(options[index]["title"] == "Hortus Botanicus" for index in selected) == 1
+
+
 def test_walking_limit_can_switch_long_legs_to_transit():
     view = example_view()
     view["trip"]["ends_on"] = "2026-10-01"

@@ -634,6 +634,28 @@ def _distance(a, b):
     return 6371 * 2 * math.asin(min(1, math.sqrt(h)))
 
 
+def _option_identity_keys(option, leg_index):
+    """Return provider and title/coordinate identities for one sourced option."""
+
+    keys = set()
+    source_url = normalized(str(option.get("source_url") or ""))
+    if source_url:
+        keys.add(("source", leg_index, source_url))
+    place_id = normalized(str(option.get("place_id") or option.get("google_place_id") or ""))
+    if place_id:
+        keys.add(("place", leg_index, place_id))
+    title = normalized(str(option.get("title") or ""))
+    try:
+        latitude = round(float(option["latitude"]), 3)
+        longitude = round(float(option["longitude"]), 3)
+    except (KeyError, TypeError, ValueError):
+        latitude = longitude = None
+    if title and latitude is not None and longitude is not None:
+        # ponytail: rounded coordinates catch the same venue under provider aliases.
+        keys.add(("title-point", leg_index, title, latitude, longitude))
+    return keys
+
+
 def _opening_windows(option, day):
     """Regular weekly hours, not a promise about holidays or ticket availability."""
     hours = option.get("regular_opening_hours")
@@ -1089,12 +1111,12 @@ def build_day_draft(
     candidates, meals, seen = [], [], set()
     option_leg_indices = {}
     for index, option in enumerate(options):
-        identity = option.get("place_id") or option["source_url"]
-        if identity in seen or option["title"].casefold().strip() in known_titles:
+        if option["title"].casefold().strip() in known_titles:
             continue
         if option.get("latitude") is None or option.get("longitude") is None:
             continue
         destination = view["trip"].get("destination")
+        leg_index = None
         if multi_destination:
             leg_index = _option_leg_index(
                 option,
@@ -1110,7 +1132,10 @@ def build_day_draft(
             allow_day_trips=preferences.day_trip_preference == "include_day_trips",
         ):
             continue
-        seen.add(identity)
+        identities = _option_identity_keys(option, leg_index)
+        if seen.intersection(identities):
+            continue
+        seen.update(identities)
         (meals if option.get("kind") == "dining" else candidates).append(index)
     famous = [i for i in candidates if options[i].get("discovery_lane") == "famous"]
     local = [i for i in candidates if i not in famous]
