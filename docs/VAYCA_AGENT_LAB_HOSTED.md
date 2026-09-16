@@ -83,10 +83,39 @@ alternatives, and transfer durations. Previewing never creates a run or calls
 a model. The server resolves the selected preset, independently validates every
 fixture before admission, and stores the complete generation configuration.
 Use the same preset, seed, and count to reproduce fixtures, not model responses.
-The hand-authored reference remains unchanged. These variations share one family
-and do not establish broad travel-replanning quality or independent holdout evidence.
+The hand-authored reference remains unchanged. Variations within each family
+are related cases, not independent holdout evidence. The cascading-disruption
+family adds multiple affected activities and alternatives; it does not establish
+general travel-replanning quality.
 
 ## Durable execution and evidence
+
+### Saved scenarios, comparisons, and next evaluations
+
+The Run Center's scenario-family selector separates distinct situations from
+parameter presets. Preview a generated case, save its immutable scenario version,
+then run that version using the normal offline/live controls. Version records
+are workspace-scoped and permission checked; a run links to the saved version.
+The fixed reference and existing CLI commands remain available.
+
+For a completed single-case repair run, **Save regression** preserves the exact
+fixture with a source-run link. Saving does not declare the agent correct or
+overwrite expected results. **Compare** uses accessible runs with matching
+scenario fingerprints; different inputs and missing evaluation evidence must
+not be presented as meaningful agent improvements. Batch and conversational
+comparisons are not silently coerced into single-case repair comparisons.
+
+**Next evals** gives evidence-linked, review-required suggestions. The initial
+advisor is explicitly rule-based and does not consume model budget. The typed
+advice contract also accepts future agent proposals after validation, but this
+release does not execute an autonomous advisory model or change graders/code.
+See [Lab extensions](../services/vayca-agent/docs/LAB_EXTENSIONS.md).
+
+Repair artifacts distinguish `planner_evaluation` from
+`planner_evaluation_with_model_selection`. The harness performs controlled MCP
+reads; a real-model repair run selects an existing production proposal. This is
+not evidence that the model independently chose the tools. Raw planner output
+is retained, and missing decisions must not be filled in by the adapter.
 
 The API commits a `lab_runs` row before invoking the existing worker job.
 Planning reuses `AgentLab` and its durable synthetic inbox. Replanning reuses
@@ -127,7 +156,8 @@ TEST_DATABASE_URL=postgresql+psycopg://vayca_test@127.0.0.1:55439/vayca_test \
   sh tools/check-ci.sh all
 ```
 
-Migration `0027_lab_accounts_runs` creates only Lab-owned tables. Run
+Migration `0027_lab_accounts_runs` creates Lab accounts/runs;
+`0031_lab_scenario_versions` adds saved scenarios and nullable run linkage. Run
 `uv run alembic upgrade head` using the approved Cloud SQL migration job before
 deploying the tested image. Source deploys do not migrate or seed automatically;
 the existing schema gate remains enabled.

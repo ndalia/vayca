@@ -76,6 +76,32 @@ async def create(
     )
 
 
+async def test_worker_records_execution_version_separately_from_admission(factory, monkeypatch):
+    monkeypatch.setattr(
+        "vayca_agent.services.lab_runs.release_versions", lambda: {"commit": "admission"}
+    )
+    runs = service(factory)
+    queued = await create(runs)
+    monkeypatch.setattr(
+        "vayca_agent.services.lab_runs.release_versions", lambda: {"commit": "execution"}
+    )
+
+    async def execute(runtime, row):
+        persisted = await runs.get_run(
+            workspace_id=UUID(queued["workspace_id"]), run_id=UUID(queued["id"])
+        )
+        assert persisted["artifacts"]["execution_versions"]["commit"] == "execution"
+        return "completed", row.artifacts
+
+    runs._execute = execute
+    assert await runs.drain_once(None) == {"completed": 1}
+    result = await runs.get_run(
+        workspace_id=UUID(queued["workspace_id"]), run_id=UUID(queued["id"])
+    )
+    assert result["artifacts"]["versions"]["commit"] == "admission"
+    assert result["artifacts"]["execution_versions"]["commit"] == "execution"
+
+
 async def test_admission_is_global_atomic_and_retained_after_failure(factory):
     runs = service(factory, daily_limit_usd="0.10", reservation_usd="0.10")
     results = await asyncio.gather(

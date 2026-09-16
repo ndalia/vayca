@@ -8,6 +8,7 @@ from uuid import UUID
 from sqlalchemy import CheckConstraint, Date, DateTime, ForeignKey, Index, Numeric, String, Uuid
 from sqlalchemy.orm import Mapped, mapped_column
 
+from . import lab_scenarios as _lab_scenarios  # noqa: F401  # register the FK target in metadata
 from .models import JSON_TYPE, Base, UUIDMixin
 
 
@@ -27,12 +28,23 @@ class LabRun(UUIDMixin, Base):
         Index("ix_lab_runs_workspace_owner", "workspace_id", "owner_id", "created_at"),
         Index("ix_lab_runs_admission_date", "admission_date"),
         Index("ix_lab_runs_session", "session_id", "status"),
+        Index("ix_lab_runs_scenario_version", "scenario_version_id"),
     )
 
     workspace_id: Mapped[UUID] = mapped_column(
         Uuid, ForeignKey("lab_workspaces.id"), nullable=False
     )
     owner_id: Mapped[UUID] = mapped_column(Uuid, ForeignKey("lab_members.id"), nullable=False)
+    scenario_version_id: Mapped[UUID | None] = mapped_column(
+        Uuid,
+        ForeignKey(
+            "lab_scenario_versions.id",
+            name="fk_lab_runs_scenario_version",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
+        nullable=True,
+    )
     visibility: Mapped[str] = mapped_column(String(16), nullable=False)
     kind: Mapped[str] = mapped_column(String(16), nullable=False)
     mode: Mapped[str] = mapped_column(String(16), nullable=False)

@@ -5,6 +5,8 @@ behavior, inspecting evidence, and saving reviewable regression candidates.
 The hosted Run Center unifies planning and the isolated fictional arrival-delay
 experiment, preserving the existing runtime and evaluator boundaries.
 See [hosted accounts and durable runs](../../../docs/VAYCA_AGENT_LAB_HOSTED.md).
+See [extension and advisory contracts](LAB_EXTENSIONS.md) for adding families,
+independent checks, and review-only agent recommendations.
 
 ## Commands
 
@@ -101,6 +103,7 @@ One run writes:
 run.json          configuration, status, counts, latency, and artifact links
 trace.jsonl       timestamped messages, MCP discovery/calls, and planner event
 proposal.json     validated proposal or raw output plus parse failure
+planner_output.json raw production replanner output, including invalid output
 evaluation.json   deterministic findings and evidence IDs
 report.md         readable proposal differences and findings
 ```

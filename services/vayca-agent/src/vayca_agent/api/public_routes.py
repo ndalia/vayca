@@ -19,6 +19,7 @@ def allowed(method: str, path: str) -> bool:
         "/v1/admin/lab/status",
         "/v1/admin/lab/simulations",
         "/v1/admin/lab/simulations/preview",
+        "/v1/admin/lab/scenario-versions",
         "/v1/admin/lab/runs",
         "/v1/admin/lab/members",
     }:
@@ -30,6 +31,7 @@ def allowed(method: str, path: str) -> bool:
         "/v1/admin/lab/auth/reset",
         "/v1/admin/lab/auth/bootstrap",
         "/v1/admin/lab/runs",
+        "/v1/admin/lab/scenario-versions",
         "/v1/admin/lab/members",
         "/v1/admin/lab/settings",
     }:
@@ -37,15 +39,21 @@ def allowed(method: str, path: str) -> bool:
     if method == "GET" and re.fullmatch(
         r"/v1/admin/lab/runs/"
         + UUID_PATH
-        + r"(?:/artifacts/(?:run\.json|trace\.jsonl|proposal\.json|evaluation\.json|report\.md|"
-        r"session\.json|manifest\.json|summary\.json|artifacts\.json|generator\.json))?",
+        + r"(?:/compare|/recommendations|/artifacts/(?:run\.json|trace\.jsonl|proposal\.json|"
+        r"planner_output\.json|evaluation\.json|report\.md|session\.json|manifest\.json|"
+        r"summary\.json|artifacts\.json|generator\.json))?",
+        path,
+    ):
+        return True
+    if method == "GET" and re.fullmatch(
+        r"/v1/admin/lab/scenario-versions/" + UUID_PATH,
         path,
     ):
         return True
     if method == "POST" and re.fullmatch(
         r"/v1/admin/lab/(?:runs/"
         + UUID_PATH
-        + r"/(?:visibility|retry)|members/"
+        + r"/(?:visibility|retry|regression)|members/"
         + UUID_PATH
         + r"/revoke)",
         path,

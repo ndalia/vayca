@@ -51,6 +51,8 @@ const run = {
   created_at: '2026-09-15T12:00:00Z',
   session_id: 'session-1',
   configuration: {},
+  family_id: 'delayed_arrival_family_v1',
+  evaluation_scope: { planner: 'evaluated', model_selection: 'not evaluated' },
   artifacts: {
     cost: null,
     view: {
@@ -84,6 +86,19 @@ const run = {
     },
   },
 };
+const baselineRun = {
+  id: 'baseline-1',
+  kind: 'replanning',
+  mode: 'offline',
+  model: null,
+  status: 'completed',
+  owner_id: member.id,
+  visibility: 'personal',
+  created_at: '2026-09-14T12:00:00Z',
+  family_id: 'delayed_arrival_family_v1',
+};
+const versions = [];
+let versionSequence = 0;
 await context.route('**/*', async (route) => {
   const request = route.request();
   const url = new URL(request.url());
@@ -98,6 +113,32 @@ await context.route('**/*', async (route) => {
       if (rejected) return reply({ detail: 'Fixture rejection' }, 403);
       if (url.pathname.endsWith('/visibility')) run.visibility = body.visibility;
       if (url.pathname.endsWith('/settings')) status.model = body.model;
+      if (url.pathname.endsWith('/scenario-versions')) {
+        const version = {
+          id: `version-${++versionSequence}`,
+          title: body.title,
+          scenario: body.scenario,
+          fingerprint: `sha256:test-${versionSequence}`,
+        };
+        versions.unshift(version);
+        return reply({ version });
+      }
+      if (url.pathname.endsWith('/regression')) {
+        const version = {
+          id: `regression-${++versionSequence}`,
+          title: body.title,
+          scenario: referenceScenario,
+          fingerprint: `sha256:regression-${versionSequence}`,
+        };
+        versions.unshift(version);
+        return reply({ version });
+      }
+      if (url.pathname.endsWith('/runs')) {
+        run.kind = body.kind;
+        run.mode = body.mode;
+        if (body.scenario_version_id) run.scenario_version_id = body.scenario_version_id;
+        if (body.family_id) run.family_id = body.family_id;
+      }
       return reply(
         url.pathname.endsWith('/runs') ? { run } : url.pathname.includes('/auth/') ? auth : {},
       );
@@ -107,28 +148,29 @@ await context.route('**/*', async (route) => {
     if (url.pathname.endsWith('/auth/me'))
       return reply(unauthorized ? { detail: 'Sign in' } : auth, unauthorized ? 401 : 200);
     if (url.pathname.endsWith('/status')) return reply(status);
+    if (url.pathname.endsWith('/scenario-versions')) return reply({ versions });
+    if (/\/scenario-versions\/[^/]+$/.test(url.pathname)) {
+      const version = versions.find((item) => item.id === url.pathname.split('/').at(-1));
+      return version ? reply({ version }) : reply({ detail: 'Version not found' }, 404);
+    }
     if (url.pathname.endsWith('/simulations'))
       return reply({
-        presets: [
+        families: [
           {
-            id: 'baseline',
-            title: 'Baseline',
-            description: 'The existing delayed-arrival mix across all three outcome categories.',
-            coverage: ['original_feasible', 'repair_available', 'no_replacement'],
-            limits: { max_count: 10 },
+            id: 'delayed_arrival_family_v1',
+            title: 'Delayed arrival',
+            description: 'A delayed-arrival family with protected commitments.',
           },
           {
-            id: 'no_replacement',
-            title: 'No replacement',
-            description: 'No available alternative, covering feasible and no-replacement outcomes.',
-            coverage: ['original_feasible', 'no_replacement'],
-            limits: { max_count: 10 },
+            id: 'cascading_disruption_family_v1',
+            title: 'Cascading disruption',
+            description: 'A disruption that affects more than one downstream activity.',
           },
         ],
         reference: { scenario: referenceScenario },
       });
     if (url.pathname.endsWith('/simulations/preview')) {
-      assert.equal(url.searchParams.get('preset_id'), 'no_replacement');
+      assert.equal(url.searchParams.get('family_id'), 'cascading_disruption_family_v1');
       assert.equal(url.searchParams.get('seed'), '91');
       assert.equal(url.searchParams.get('count'), '3');
       return reply({
@@ -138,15 +180,47 @@ await context.route('**/*', async (route) => {
           arrival_delay_minutes: [1, 5, 10],
           transfer_minutes: [40],
           required_buffer_minutes: [10],
-          alternative_available: false,
+          family_id: 'cascading_disruption_family_v1',
         },
         cases: [0, 1, 2].map((index) => ({
-          scenario: { ...referenceScenario, case_id: `preview-case-${index + 1}` },
-          condition: 'no_replacement',
+          scenario: {
+            ...referenceScenario,
+            case_id: `preview-case-${index + 1}`,
+            family_id: 'cascading_disruption_family_v1',
+          },
+          condition: { affected_activities: index + 2 },
           checks: ['Timing and transfer buffers', 'Protected dinner unchanged'],
         })),
       });
     }
+    if (/\/runs\/[^/]+\/compare$/.test(url.pathname))
+      return reply({
+        comparison: {
+          comparable: false,
+          reason: 'The selected baseline uses a different scenario version.',
+          baseline_run_id: url.searchParams.get('baseline_id'),
+          candidate_run_id: 'run-1',
+          findings: [],
+        },
+      });
+    if (/\/runs\/[^/]+\/recommendations$/.test(url.pathname))
+      return reply({
+        schema: 'vayca-lab-advice.v1',
+        source: 'deterministic_rules',
+        run_id: 'run-1',
+        recommendations: [
+          {
+            id: 'coverage-cascading',
+            title: 'Exercise the cascading disruption family',
+            rationale: 'The stored finding needs broader family coverage.',
+            suggested_action: 'Preview and review the next family before changing code.',
+            evidence_refs: ['files/evaluation.json/findings/0'],
+            target_family_id: 'cascading_disruption_family_v1',
+            review_required: true,
+          },
+        ],
+        limitations: ['Rule-based advice; no advisory model was called.'],
+      });
     if (url.pathname.endsWith('/members'))
       return reply({
         members: [
@@ -160,7 +234,7 @@ await context.route('**/*', async (route) => {
           },
         ],
       });
-    if (url.pathname.endsWith('/runs')) return reply({ runs: [run] });
+    if (url.pathname.endsWith('/runs')) return reply({ runs: [run, baselineRun] });
     if (
       url.pathname.endsWith('/artifacts/artifacts.json') ||
       url.pathname.endsWith('/artifacts/generator.json')
@@ -403,6 +477,11 @@ try {
           assistant_message: 'Dinner remains unchanged.',
         },
       },
+      'planner_output.json': {
+        source: 'deterministic planner',
+        proposal_id: 'planner-proposal-1',
+        selected_option_id: null,
+      },
     },
   };
   await page.click('#refresh-runs');
@@ -411,6 +490,27 @@ try {
   );
   assert.match(await page.locator('#run-summary').innerText(), /Agent checks: failed/);
   assert.match(await page.locator('#run-metrics').innerText(), /Model calls: 0.*Tool calls: 7/);
+  assert.match(
+    await page.locator('#run-scope-summary').innerText(),
+    /planner: evaluated.*model selection: not evaluated/,
+  );
+  const recordedScope = run.evaluation_scope;
+  delete run.evaluation_scope;
+  await page.click('#refresh-runs');
+  await page.waitForFunction(() =>
+    document.querySelector('#run-scope-summary').textContent.includes('planner: unknown'),
+  );
+  run.execution_scope = 'planner_evaluation';
+  await page.click('#refresh-runs');
+  await page.waitForFunction(() =>
+    document.querySelector('#run-scope-summary').textContent.includes('harness-controlled tools'),
+  );
+  assert.match(
+    await page.locator('#run-scope-summary').innerText(),
+    /model selection: not configured/,
+  );
+  delete run.execution_scope;
+  run.evaluation_scope = recordedScope;
   await page.click('#tab-outcome');
   assert.match(await page.locator('#artifact-panel').innerText(), /Before \/ starting fixture/);
   assert.match(await page.locator('#artifact-panel').innerText(), /not an agent observation/);
@@ -452,6 +552,8 @@ try {
     await page.locator('#artifact-panel').innerText(),
     /Recorded pass.*protected_commitment/s,
   );
+  await page.click('#tab-raw');
+  assert.ok((await page.locator('a[download="planner_output.json"]').count()) >= 1);
   await page
     .locator('#debugger')
     .screenshot({ path: join(screenshots, 'lab-center-fixed-debugger.png') });
@@ -470,7 +572,9 @@ try {
           { case_id: 'case-c' },
         ],
       },
-      'generator.json': { config: { preset_id: 'no_replacement', seed: 91, count: 3 } },
+      'generator.json': {
+        config: { family_id: 'cascading_disruption_family_v1', seed: 91, count: 3 },
+      },
       'summary.json': {
         schema: 'vayca-lab-batch-summary.v1',
         seed: 91,
@@ -577,7 +681,7 @@ try {
   await page.locator('a[href$="/artifacts/generator.json"]').click();
   const generatorDownload = await generatorDownloadEvent;
   assert.deepEqual(JSON.parse(await readFile(await generatorDownload.path(), 'utf8')), {
-    config: { preset_id: 'no_replacement', seed: 91, count: 3 },
+    config: { family_id: 'cascading_disruption_family_v1', seed: 91, count: 3 },
   });
   run.artifacts = originalArtifacts;
   run.kind = 'planning';
@@ -592,7 +696,7 @@ try {
   await page.waitForFunction(() => !document.querySelector('#execution-mode').disabled);
   await page.click('#new-session');
   await page.check('[name="repair-source"][value="generated"]');
-  await page.selectOption('#simulation-preset', 'no_replacement');
+  await page.selectOption('#simulation-family', 'cascading_disruption_family_v1');
   await page.fill('#case-count', '3');
   await page.fill('#case-seed', '91');
   await page.click('#preview-cases');
@@ -603,18 +707,53 @@ try {
   );
   await page.locator('#simulation-preview details').first().click();
   await page.locator('#simulation-preview details').last().click();
-  assert.match(await page.locator('#simulation-preview').innerText(), /Condition: no replacement/);
+  assert.match(await page.locator('#simulation-preview').innerText(), /affected activities: 2/);
   assert.match(
     await page.locator('#simulation-preview').innerText(),
     /Operator-provided availability \(not agent-observed\)/i,
   );
   assert.doesNotMatch(await page.locator('#simulation-preview').innerText(), /Recorded checks/);
   assert.match(await page.locator('#simulation-preview').innerText(), /seed.*91/s);
+  await page.fill('#version-title', 'Saved cascading case');
+  const saved = await postClick('#save-version');
+  assert.equal(saved.path, '/v1/admin/lab/scenario-versions');
+  assert.equal(saved.body.title, 'Saved cascading case');
+  assert.equal(saved.body.scenario.family_id, 'cascading_disruption_family_v1');
+  assert.equal(saved.body.scenario.case_id, 'preview-case-1');
+  await page.waitForFunction(
+    () => document.querySelector('[name="repair-source"][value="version"]').checked,
+  );
+  await page.click('#inspect-version');
+  await page.waitForFunction(() =>
+    document.querySelector('#scenario-version-detail').textContent.includes('Saved cascading case'),
+  );
+  const savedRun = await postClick('#run-repair');
+  assert.equal(savedRun.body.kind, 'replanning');
+  assert.equal(savedRun.body.scenario_version_id, 'version-1');
+  assert.equal(savedRun.body.family_id, undefined);
+  await page.waitForFunction(() => !document.querySelector('#execution-mode').disabled);
+  await page.selectOption('#baseline-run', 'baseline-1');
+  await page.click('#compare-run');
+  await page.waitForFunction(() =>
+    document.querySelector('#run-comparison').textContent.includes('Not comparable'),
+  );
+  assert.match(await page.locator('#run-comparison').innerText(), /no outcome is inferred/i);
+  await page.fill('#regression-title', 'Review saved cascading case');
+  const regression = await postClick('#save-regression');
+  assert.equal(regression.path, '/v1/admin/lab/runs/run-1/regression');
+  assert.equal(regression.body.title, 'Review saved cascading case');
+  assert.match(await page.locator('#advice-panel').innerText(), /rule-based advice/i);
+  assert.match(
+    await page.locator('#advice-panel').innerText(),
+    /files\/evaluation\.json\/findings\/0/,
+  );
+  await page.check('[name="repair-source"][value="generated"]');
   const batch = await postClick('#run-repair');
   assert.equal(batch.body.kind, 'batch');
   assert.equal(batch.body.count, 3);
   assert.equal(batch.body.seed, 91);
-  assert.equal(batch.body.preset_id, 'no_replacement');
+  assert.equal(batch.body.family_id, 'cascading_disruption_family_v1');
+  assert.equal(batch.body.preset_id, undefined);
   assert.ok(batch.body.message.length);
   await page.waitForFunction(() => !document.querySelector('#execution-mode').disabled);
   await page.check('[name="repair-source"][value="fixed"]');

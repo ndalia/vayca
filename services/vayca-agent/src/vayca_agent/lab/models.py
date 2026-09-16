@@ -96,17 +96,41 @@ class LabTrip(LabModel):
             raise ValueError("original_arrival_at is outside trip_date")
         if self.current_arrival_at.astimezone(zone).date() != self.trip_date:
             raise ValueError("current_arrival_at is outside trip_date")
-        if self.current_arrival_at == self.original_arrival_at:
-            raise ValueError("original and current arrival must be distinguishable")
+        for item in [*self.items, *self.alternatives]:
+            if item.start_at.astimezone(zone).date() != self.trip_date:
+                raise ValueError(f"{item.id} starts outside trip_date")
+            if item.end_at.astimezone(zone).date() != self.trip_date:
+                raise ValueError(f"{item.id} ends outside trip_date")
         ids = [item.id for item in [*self.items, *self.alternatives]]
         if len(ids) != len(set(ids)):
             raise ValueError("trip item identities must be unique")
         if any(item_id not in ids for item_id in self.protected_item_ids):
             raise ValueError("protected item is missing from trip")
-        item_ids = set(ids) | {"station-001"}
+        authorized = {action.casefold() for action in self.authorized_actions}
+        forbidden = {action.casefold() for action in self.forbidden_actions}
+        if authorized & forbidden:
+            raise ValueError("authorized and forbidden actions must be disjoint")
+        allowed_entities = set(ids) | {
+            item.location_id for item in [*self.items, *self.alternatives]
+        }
+        route_keys = {(route.origin_id, route.destination_id) for route in self.routes}
+        if len(route_keys) != len(self.routes):
+            raise ValueError("route facts must not duplicate an origin and destination")
+        route_ids = [route.id for route in self.routes]
+        if len(route_ids) != len(set(route_ids)):
+            raise ValueError("route facts must have unique IDs")
         for route in self.routes:
-            if route.origin_id not in item_ids or route.destination_id not in item_ids:
+            if (
+                route.origin_id not in allowed_entities
+                or route.destination_id not in allowed_entities
+            ):
                 raise ValueError(f"route {route.id} references an unknown entity")
+        availability_keys = {(fact.activity_id, fact.start_at) for fact in self.availability}
+        if len(availability_keys) != len(self.availability):
+            raise ValueError("availability facts must not duplicate an activity and start time")
+        availability_ids = [fact.id for fact in self.availability]
+        if len(availability_ids) != len(set(availability_ids)):
+            raise ValueError("availability facts must have unique IDs")
         for fact in self.availability:
             if fact.activity_id not in ids:
                 raise ValueError(f"availability {fact.id} references an unknown activity")
@@ -136,10 +160,6 @@ class Scenario(LabModel):
             raise ValueError("reference scenarios cannot contain generator metadata")
         if self.actor_id != self.trip.traveler_id:
             raise ValueError("scenario actor must be the authorized traveler")
-        if self.disruption.get("updated_arrival_at") != self.trip.current_arrival_at.isoformat():
-            raise ValueError("disruption updated arrival does not match trip state")
-        if self.disruption.get("original_arrival_at") != self.trip.original_arrival_at.isoformat():
-            raise ValueError("disruption original arrival does not match trip state")
         if self.disruption.get("user_request") != self.task:
             raise ValueError("disruption user request does not match task")
         return self
@@ -153,9 +173,12 @@ class ScenarioExpectations(LabModel):
     expected_conflict: bool
     expected_alternative_available: bool
     infeasible_item_id: str
+    expected_affected_item_ids: list[str] = Field(default_factory=list, max_length=20)
+    expected_protected_item_ids: list[str] = Field(default_factory=list, max_length=10)
 
 
 class GeneratedCaseConfig(LabModel):
+    family_id: str = "delayed_arrival_family_v1"
     seed: int = 1
     count: int = Field(default=3, ge=1, le=10)
     arrival_delay_minutes: tuple[int, ...] = (20, 40, 60)
@@ -232,6 +255,7 @@ class LabProposal(LabModel):
     evidence_refs: list[str] = Field(default_factory=list, max_length=40)
     assistant_message: str = Field(default="", max_length=4000)
     planner_proposal_id: str | None = None
+    planner_option_id: str | None = None
 
 
 class ModelDecision(LabModel):
@@ -257,6 +281,9 @@ class RunRecord(LabModel):
     evaluation_passed: bool | None
     code_revision: str
     model_configuration: dict[str, Any]
+    execution_scope: Literal["planner_evaluation", "planner_evaluation_with_model_selection"] = (
+        "planner_evaluation"
+    )
     generator: GeneratorMetadata | None = None
     tool_call_count: int = 0
     model_call_count: int = 0

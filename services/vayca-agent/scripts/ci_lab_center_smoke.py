@@ -125,15 +125,100 @@ def main() -> int:
             )
             assert "Agent checks: failed" in page.locator("#run-summary").inner_text()
             page.locator('[name="repair-source"][value="generated"]').check()
-            page.locator("#simulation-preset").select_option("no_replacement")
+            page.locator("#simulation-family").select_option("cascading_disruption_family_v1")
             page.locator("#case-seed").fill("91")
             page.locator("#case-count").fill("3")
             with page.expect_response("**/simulations/preview?*") as previewed:
                 page.locator("#preview-cases").click()
             preview = previewed.value.json()
             assert len(preview["cases"]) == 3
-            assert preview["configuration"]["alternative_available"] is False
+            assert preview["configuration"]["family_id"] == "cascading_disruption_family_v1"
             page.locator("#simulation-preview").wait_for(state="visible")
+            page.locator("#version-title").fill("Saved cascading case")
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "POST"
+                    and response.url.endswith("/v1/admin/lab/scenario-versions")
+                )
+            ) as saved:
+                page.locator("#save-version").click()
+            saved_payload = saved.value.json()
+            assert saved_payload["version"]["scenario"] == preview["cases"][0]["scenario"]
+            page.locator("#scenario-version-detail").wait_for(state="visible")
+            assert "Saved cascading case" in page.locator("#scenario-version-detail").inner_text()
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "POST"
+                    and response.url.endswith("/v1/admin/lab/runs")
+                )
+            ) as version_run:
+                page.locator("#run-repair").click()
+            version_body = version_run.value.request.post_data_json
+            assert version_body["kind"] == "replanning"
+            assert version_body["scenario_version_id"] == saved_payload["version"]["id"]
+            assert "scenario" not in version_body
+            first_version_run = version_run.value.json()["run"]
+            page.wait_for_function(
+                "() => document.querySelector('#run-summary').textContent.includes('completed')",
+                timeout=90000,
+            )
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "POST"
+                    and response.url.endswith("/v1/admin/lab/runs")
+                )
+            ) as second_version_run_response:
+                page.locator("#run-repair").click()
+            second_version_body = second_version_run_response.value.request.post_data_json
+            second_version_run = second_version_run_response.value.json()["run"]
+            assert second_version_body["kind"] == "replanning"
+            assert second_version_body["scenario_version_id"] == saved_payload["version"]["id"]
+            assert "scenario" not in second_version_body
+            assert second_version_run["id"] != first_version_run["id"]
+            page.wait_for_function(
+                "() => document.querySelector('#run-summary').textContent.includes('completed')",
+                timeout=90000,
+            )
+            page.locator("#refresh-runs").click()
+            page.wait_for_function(
+                "(runId) => Array.from(document.querySelector('#baseline-run').options)"
+                ".some((option) => option.value === runId)",
+                arg=first_version_run["id"],
+            )
+            page.locator("#baseline-run").select_option(first_version_run["id"])
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "GET" and "/compare?baseline_id=" in response.url
+                )
+            ) as compared:
+                page.locator("#compare-run").click()
+            comparison = compared.value.json()["comparison"]
+            assert comparison["comparable"] is True
+            assert comparison["reason"] == "exact_scenario_match"
+            assert comparison["baseline_run_id"] == first_version_run["id"]
+            assert comparison["candidate_run_id"] == second_version_run["id"]
+            assert comparison["findings"]
+            assert "failed" in json.dumps(comparison["findings"]).lower()
+            page.wait_for_function(
+                "() => document.querySelector('#run-comparison').textContent"
+                ".includes('Comparable runs')"
+            )
+            comparison_text = page.locator("#run-comparison").inner_text()
+            assert "exact_scenario_match" in comparison_text
+            assert "failed" in comparison_text.lower()
+            page.locator("#advice-panel").wait_for(state="visible")
+            advice_text = page.locator("#advice-panel").inner_text()
+            assert "Review required" in advice_text
+            assert "rule-based advice" in advice_text
+            page.locator("#regression-title").fill("Review saved cascading case")
+            with page.expect_response(
+                lambda response: (
+                    response.request.method == "POST" and response.url.endswith("/regression")
+                )
+            ) as regression:
+                page.locator("#save-regression").click()
+            assert regression.value.json()["version"]["title"] == "Review saved cascading case"
+            page.locator('[name="repair-source"][value="generated"]').check()
             with page.expect_response(
                 lambda response: (
                     response.request.method == "POST"

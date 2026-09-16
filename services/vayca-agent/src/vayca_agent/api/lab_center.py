@@ -45,6 +45,7 @@ ARTIFACT_NAMES = frozenset(
         "session.json",
         "trace.jsonl",
         "proposal.json",
+        "planner_output.json",
         "evaluation.json",
         "report.md",
         "manifest.json",
@@ -84,7 +85,19 @@ class RunInput(Input):
     seed: int = 7
     count: int = Field(default=3, ge=1, le=10)
     preset_id: str = Field(default="baseline", min_length=1, max_length=80)
+    family_id: str = Field(default="delayed_arrival_family_v1", min_length=1, max_length=160)
     session_id: UUID | None = None
+    scenario_version_id: UUID | None = None
+
+
+class ScenarioVersionInput(Input):
+    title: str = Field(min_length=1, max_length=200)
+    scenario: dict[str, Any]
+    source_run_id: UUID | None = None
+
+
+class RegressionInput(Input):
+    title: str = Field(min_length=1, max_length=200)
 
 
 class Visibility(Input):
@@ -162,6 +175,7 @@ def install_lab_center(app: Any, settings: Any) -> None:
         "/v1/admin/lab/status",
         "/v1/admin/lab/simulations",
         "/v1/admin/lab/simulations/preview",
+        "/v1/admin/lab/scenario-versions",
         "/v1/admin/lab/auth/me",
         "/v1/admin/lab/auth/logout",
     }
@@ -184,7 +198,9 @@ def install_lab_center(app: Any, settings: Any) -> None:
                     member, session = await auth_service(request).resolve(request)
                     request.state.lab_member = member
                     request.state.lab_login_session = session
-                    if path not in member_paths and not path.startswith("/v1/admin/lab/runs"):
+                    if path not in member_paths and not path.startswith(
+                        ("/v1/admin/lab/runs", "/v1/admin/lab/scenario-versions")
+                    ):
                         owner(request)
                     if request.method == "POST" and (
                         path
@@ -387,6 +403,11 @@ def install_lab_center(app: Any, settings: Any) -> None:
             daily_limit_usd=settings.agent_lab_daily_model_budget_usd,
         )
 
+    def scenario_versions_service(request: Request) -> Any:
+        from vayca_agent.services.lab_scenarios import LabScenarioVersions
+
+        return LabScenarioVersions(auth_service(request).factory)
+
     async def visible_run(request: Request, run_id: UUID, *, write: bool = False) -> dict[str, Any]:
         member = request.state.lab_member
         run = await runs_service(request).get_run(workspace_id=member.workspace_id, run_id=run_id)
@@ -396,6 +417,18 @@ def install_lab_center(app: Any, settings: Any) -> None:
         ):
             raise HTTPException(404, "Run not found")
         return run
+
+    async def visible_version(request: Request, version_id: UUID) -> dict[str, Any]:
+        member = request.state.lab_member
+        version = await scenario_versions_service(request).get_version(
+            workspace_id=member.workspace_id,
+            member_id=member.id,
+            role=member.role,
+            version_id=version_id,
+        )
+        if version is None:
+            raise HTTPException(404, "Scenario version not found")
+        return version
 
     async def launch(request: Request, run: dict[str, Any]) -> dict[str, Any]:
         from vayca_agent.services.cloud_run_jobs import CloudRunJobLauncher, WorkerTriggerError
@@ -473,10 +506,15 @@ def install_lab_center(app: Any, settings: Any) -> None:
 
     @router.get("/v1/admin/lab/simulations")
     async def simulations() -> dict[str, Any]:
-        from vayca_agent.lab.scenario import list_simulation_presets, load_reference_bundle
+        from vayca_agent.lab.scenario import (
+            list_simulation_families,
+            list_simulation_presets,
+            load_reference_bundle,
+        )
 
         return {
             "presets": list_simulation_presets(),
+            "families": list_simulation_families(),
             "reference": {"scenario": load_reference_bundle().scenario.model_dump(mode="json")},
         }
 
@@ -485,12 +523,16 @@ def install_lab_center(app: Any, settings: Any) -> None:
         preset_id: str = Query("baseline", max_length=80),
         seed: int = 7,
         count: int = Query(3, ge=1, le=10),
+        family_id: str = Query("delayed_arrival_family_v1", max_length=160),
     ) -> dict[str, Any]:
-        from vayca_agent.lab.scenario import generate_cases, simulation_config
+        from vayca_agent.lab.scenario import generate_cases, simulation_config, validate_scenario
 
         try:
             config = simulation_config(preset_id, seed=seed, count=count)
+            config = config.model_copy(update={"family_id": family_id})
             bundles = generate_cases(config)
+            for bundle in bundles:
+                validate_scenario(bundle.scenario)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
         # Operator-only preview. Neither this payload nor grader expectations are
@@ -513,6 +555,49 @@ def install_lab_center(app: Any, settings: Any) -> None:
                 for bundle in bundles
             ],
         }
+
+    @router.get("/v1/admin/lab/scenario-versions")
+    async def list_scenario_versions(request: Request) -> dict[str, list[dict[str, Any]]]:
+        member = request.state.lab_member
+        return {
+            "versions": await scenario_versions_service(request).list_versions(
+                workspace_id=member.workspace_id,
+                member_id=member.id,
+                role=member.role,
+            )
+        }
+
+    @router.post("/v1/admin/lab/scenario-versions", status_code=201)
+    async def create_scenario_version(
+        body: ScenarioVersionInput, request: Request
+    ) -> dict[str, dict[str, Any]]:
+        member = request.state.lab_member
+        source_run = (
+            await visible_run(request, body.source_run_id)
+            if body.source_run_id is not None
+            else None
+        )
+        try:
+            version = await scenario_versions_service(request).create_version(
+                workspace_id=member.workspace_id,
+                owner_id=member.id,
+                role=member.role,
+                title=body.title,
+                scenario=body.scenario,
+                source_run_id=body.source_run_id,
+                visibility=source_run["visibility"] if source_run else "personal",
+            )
+        except PermissionError as exc:
+            raise HTTPException(404, "Source run not found") from exc
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {"version": version}
+
+    @router.get("/v1/admin/lab/scenario-versions/{version_id}")
+    async def scenario_version_detail(
+        version_id: UUID, request: Request
+    ) -> dict[str, dict[str, Any]]:
+        return {"version": await visible_version(request, version_id)}
 
     @router.get("/v1/admin/lab/runs")
     async def list_runs(
@@ -541,6 +626,8 @@ def install_lab_center(app: Any, settings: Any) -> None:
         from vayca_agent.services.evaluation_budget import EvaluationBudgetExceeded
 
         member = request.state.lab_member
+        if body.scenario_version_id is not None and body.kind != "replanning":
+            raise HTTPException(422, "scenario_version_id is only valid for replanning runs")
         async with auth_service(request).factory() as db:
             workspace = await db.get(LabWorkspace, member.workspace_id)
             if workspace is None:
@@ -565,12 +652,18 @@ def install_lab_center(app: Any, settings: Any) -> None:
 
             try:
                 config = simulation_config(body.preset_id, seed=body.seed, count=body.count)
+                config = config.model_copy(update={"family_id": body.family_id})
                 generate_cases(config)  # Reject invalid worlds before admission or worker dispatch.
             except ValueError as exc:
                 raise HTTPException(422, str(exc)) from exc
             configuration = config.model_dump(mode="json")
         else:
-            configuration = {"case_id": "delayed_arrival_001"}
+            if body.scenario_version_id is not None:
+                version = await visible_version(request, body.scenario_version_id)
+                scenario = version["scenario"]
+                configuration = {"case_id": scenario["case_id"]}
+            else:
+                configuration = {"case_id": "delayed_arrival_001"}
         try:
             run = await runs_service(request).create_run(
                 workspace_id=member.workspace_id,
@@ -579,6 +672,8 @@ def install_lab_center(app: Any, settings: Any) -> None:
                 mode=body.mode,
                 model=model,
                 configuration=configuration,
+                scenario_version_id=body.scenario_version_id,
+                member_role=member.role,
             )
         except EvaluationBudgetExceeded as exc:
             raise HTTPException(429, str(exc)) from exc
@@ -589,6 +684,45 @@ def install_lab_center(app: Any, settings: Any) -> None:
     @router.get("/v1/admin/lab/runs/{run_id}")
     async def run_detail(run_id: UUID, request: Request) -> dict[str, dict[str, Any]]:
         return {"run": await visible_run(request, run_id)}
+
+    @router.get("/v1/admin/lab/runs/{run_id}/compare")
+    async def compare_runs(
+        run_id: UUID, baseline_id: UUID, request: Request
+    ) -> dict[str, dict[str, Any]]:
+        from vayca_agent.services.lab_runs import compare_run_views
+
+        candidate = await visible_run(request, run_id)
+        baseline = await visible_run(request, baseline_id)
+        return {"comparison": compare_run_views(baseline, candidate)}
+
+    @router.post("/v1/admin/lab/runs/{run_id}/regression", status_code=201)
+    async def save_regression(
+        run_id: UUID, body: RegressionInput, request: Request
+    ) -> dict[str, dict[str, Any]]:
+        member = request.state.lab_member
+        run = await visible_run(request, run_id)
+        if run["kind"] != "replanning":
+            raise HTTPException(409, "Only a single replanning run can be saved as a regression")
+        try:
+            version = await scenario_versions_service(request).create_from_run(
+                workspace_id=member.workspace_id,
+                owner_id=member.id,
+                role=member.role,
+                run_id=run_id,
+                title=body.title,
+            )
+        except PermissionError as exc:
+            raise HTTPException(404, "Run not found") from exc
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return {"version": version}
+
+    @router.get("/v1/admin/lab/runs/{run_id}/recommendations")
+    async def run_recommendations(run_id: UUID, request: Request) -> dict[str, Any]:
+        run = await visible_run(request, run_id)
+        from vayca_agent.lab.advisor import recommend_evals
+
+        return recommend_evals(run)
 
     @router.post("/v1/admin/lab/runs/{run_id}/retry", status_code=202)
     async def retry(run_id: UUID, request: Request) -> dict[str, Any]:

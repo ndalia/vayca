@@ -390,9 +390,18 @@ def test_generator_is_seeded_bounded_and_validates_generated_conditions():
 @pytest.mark.asyncio
 async def test_no_replacement_generated_case_can_pass_without_inventing_activity(tmp_path):
     bundle = generate_cases(GeneratedCaseConfig(seed=8, count=3, alternative_available=False))[-1]
+    proposal = _valid_proposal(bundle.scenario).model_copy(
+        update={
+            "resolution": "leave_open",
+            "proposed_items": [],
+            "assistant_message": "The activity is missed. Leave free time; dinner is unchanged.",
+        }
+    )
     result = await run_case(
         bundle.scenario,
         expectations=bundle.expectations,
+        mode="scripted",
+        scripted_proposal=proposal,
         output_dir=tmp_path,
     )
     assert result.record.status == "completed"

@@ -85,6 +85,13 @@ def _proposal_artifact(proposal: Any | None, error: str | None = None) -> dict[s
     }
 
 
+def _planner_output_from_trace(trace: TraceRecorder) -> tuple[bool, Any | None]:
+    for event in reversed(trace.events):
+        if event.get("kind") == "agent.production_replanner" and "proposal" in event:
+            return True, event["proposal"]
+    return False, None
+
+
 def _report(
     scenario: Scenario,
     record: RunRecord,
@@ -97,6 +104,7 @@ def _report(
         f"- Case: `{scenario.case_id}`",
         f"- Family: `{scenario.family_id}`",
         f"- Mode: `{record.mode}`",
+        f"- Execution scope: `{record.execution_scope}`",
         f"- Run status: **{record.status}**",
         f"- Harness completed: **{record.harness_completed}**",
         f"- Candidate passed: **{record.evaluation_passed}**",
@@ -190,6 +198,7 @@ async def run_case(
     trace = TraceRecorder()
     started = monotonic()
     proposal: Any | None = None
+    planner_output: Any | None = None
     evaluation: EvaluationResult | dict[str, Any] = {"status": "not_started"}
     error: str | None = None
     status: Literal[
@@ -212,12 +221,16 @@ async def run_case(
         run_id=run_id,
         case_id=scenario.case_id,
         mode=mode,
+        execution_scope=(
+            "planner_evaluation_with_model_selection" if mode == "real" else "planner_evaluation"
+        ),
         wall_clock_seconds=wall_clock_seconds,
         max_tool_calls=max_tool_calls,
     )
 
     async def execute() -> None:
-        nonlocal proposal, evaluation, status, error, harness_completed, model_configuration
+        nonlocal proposal, planner_output, evaluation, status, error
+        nonlocal harness_completed, model_configuration
         if mode == "real" and not model:
             raise AgentRunSkipped("real mode requires --model provider:model")
         async with environment:
@@ -228,6 +241,7 @@ async def run_case(
                 trace,
                 real_model=model if mode == "real" else None,
             )
+            planner_output = agent_run.planner_output
             proposal = scripted_proposal if scripted_proposal is not None else agent_run.proposal
             if scripted_proposal is not None:
                 trace.record("agent.scripted_output", output=json_safe(scripted_proposal))
@@ -262,6 +276,9 @@ async def run_case(
             status = "failed"
             evaluation = {"status": "failed", "reason": error, "passed": False}
 
+    planner_output_found, traced_planner_output = _planner_output_from_trace(trace)
+    if planner_output is None and planner_output_found:
+        planner_output = traced_planner_output
     latency_ms = round((monotonic() - started) * 1000)
     evaluation_passed = evaluation.passed if isinstance(evaluation, EvaluationResult) else None
     trace.record(
@@ -286,6 +303,9 @@ async def run_case(
         evaluation_passed=evaluation_passed,
         code_revision=_code_revision(),
         model_configuration=model_configuration,
+        execution_scope=(
+            "planner_evaluation_with_model_selection" if mode == "real" else "planner_evaluation"
+        ),
         generator=scenario.generator,
         tool_call_count=sum(event.get("kind") == "tool.call" for event in trace.events),
         model_call_count=sum(event.get("kind") == "model.request" for event in trace.events),
@@ -293,6 +313,7 @@ async def run_case(
         artifacts={
             "run": "run.json",
             "trace": "trace.jsonl",
+            "planner_output": "planner_output.json",
             "proposal": "proposal.json",
             "evaluation": "evaluation.json",
             "report": "report.md",
@@ -303,6 +324,12 @@ async def run_case(
     with (destination / "trace.jsonl").open("w", encoding="utf-8") as handle:
         for event in trace.events:
             handle.write(json.dumps(_json_value(event), sort_keys=True) + "\n")
+    _write_json(
+        destination / "planner_output.json",
+        planner_output
+        if planner_output_found or planner_output is not None
+        else {"status": "unavailable", "error": error},
+    )
     _write_json(destination / "proposal.json", _proposal_artifact(proposal, error))
     _write_json(destination / "evaluation.json", evaluation)
     (destination / "report.md").write_text(
