@@ -1252,7 +1252,20 @@ async def test_reminder_reply_wins_over_pending_trip_assignment(engine):
     first_greeting = await coordinator.intake_reply(
         envelope.model_copy(update={"text": "Hi Vayca", "external_message_id": "greeting-one"})
     )
-    assert "What's your home airport" in first_greeting
+    assert "What do you enjoy" in first_greeting
+    pace_prompt = await coordinator.intake_reply(
+        envelope.model_copy(
+            update={
+                "text": "Food, museums, and hiking",
+                "external_message_id": "onboarding-interests",
+            }
+        )
+    )
+    assert "What pace" in pace_prompt
+    completed_onboarding = await coordinator.intake_reply(
+        envelope.model_copy(update={"text": "balanced", "external_message_id": "onboarding-pace"})
+    )
+    assert "What's your home airport" in completed_onboarding
 
     result = await coordinator.record_attachment_extraction(
         envelope,
