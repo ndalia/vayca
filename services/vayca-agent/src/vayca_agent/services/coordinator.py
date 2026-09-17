@@ -281,6 +281,7 @@ class ApplicationCoordinator:
             evaluate_policy=self.evaluate_policy,
             ensure_approval=self.ensure_approval,
             record_approval_response=self.record_approval_response,
+            record_failure=self.record_graph_failure,
             execute=self.execute,
             verify=self.verify,
             persist=self.persist,
@@ -1387,6 +1388,33 @@ class ApplicationCoordinator:
             message.metadata_json = metadata
             await _reconcile_trip_connections(repo, tenant_id, trip)
             return finish({"stored": True, "trip_id": str(trip.id), "trip_item_id": str(item.id)})
+
+    async def record_graph_failure(self, state: Mapping[str, object]) -> None:
+        packet = state.get("failure_observation")
+        tenant_id = _maybe_uuid(state.get("tenant_id"))
+        if not isinstance(packet, Mapping) or tenant_id is None:
+            return
+        try:
+            from vayca_agent.recommendation.failures import FailureObservation
+            from vayca_agent.services.failure_recorder import record_failure
+
+            observation = FailureObservation.model_validate(packet)
+            payload = state.get("payload")
+            payload = payload if isinstance(payload, Mapping) else {}
+            await record_failure(
+                self,
+                tenant_id=tenant_id,
+                user_id=_maybe_uuid(state.get("user_id")),
+                trip_id=_maybe_uuid(state.get("trip_id")),
+                run_id=payload.get("agent_run_id"),
+                request_id=state.get("request_id"),
+                observation=observation,
+            )
+        except Exception:
+            logging.getLogger(__name__).warning(
+                "graph failure record unavailable",
+                extra={"vayca_event": "failure_recording_failed"},
+            )
 
     async def record_telemetry(self, envelope, event, **details):
         # Operational telemetry must not turn a successful user reply into a retry.

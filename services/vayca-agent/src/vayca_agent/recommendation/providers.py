@@ -16,6 +16,12 @@ import httpx
 from vayca_agent.domain.providers import SearchResult
 from vayca_agent.providers.base import SearchProvider
 
+from .failures import (
+    FailureAttributionError,
+    FailureObservation,
+    destination_observation,
+    observation_from_exception,
+)
 from .freshness import evidence_expires_at
 from .geography import destination_name, expanded_bounds, inside_bounds, normalized
 from .intent import is_broad_sightseeing_request
@@ -154,30 +160,47 @@ class OverturePlaceProvider:
         self._base_url = base_url.rstrip("/")
         self._client = client or httpx.AsyncClient(timeout=15)
         self._owns_client = client is None
+        self.last_failure_observations: list[FailureObservation] = []
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
-        response = await self._client.get(
-            self._base_url,
-            params={
-                "q": _provider_query(request),
-                "limit": min(max(limit, 1), 100),
-            },
-        )
-        response.raise_for_status()
-        payload = response.json()
-        values = payload.get("features") if isinstance(payload, dict) else None
-        if values is None and isinstance(payload, dict):
-            values = payload.get("places") or payload.get("results")
-        if not isinstance(values, list):
-            raise ValueError("Overture response did not include places")
-        entity_type = "restaurant" if request.entity_type == "restaurant" else request.entity_type
-        return [
-            place
-            for place in (
-                self._normalize(value, entity_type, index) for index, value in enumerate(values, 1)
+        self.last_failure_observations = []
+        try:
+            response = await self._client.get(
+                self._base_url,
+                params={
+                    "q": _provider_query(request),
+                    "limit": min(max(limit, 1), 100),
+                },
             )
-            if place is not None
-        ]
+            response.raise_for_status()
+            payload = response.json()
+            values = payload.get("features") if isinstance(payload, dict) else None
+            if values is None and isinstance(payload, dict):
+                values = payload.get("places") or payload.get("results")
+            if not isinstance(values, list):
+                raise ValueError("Overture response did not include places")
+            entity_type = (
+                "restaurant" if request.entity_type == "restaurant" else request.entity_type
+            )
+            return [
+                place
+                for place in (
+                    self._normalize(value, entity_type, index)
+                    for index, value in enumerate(values, 1)
+                )
+                if place is not None
+            ]
+        except Exception as exc:
+            self.last_failure_observations.append(
+                observation_from_exception(
+                    exc,
+                    provider=self.name,
+                    operation="places_discovery",
+                    stage="provider",
+                    safe_context={"input_shape": "place_search"},
+                )
+            )
+            raise
 
     async def details(self, place: Place) -> Place:
         return place
@@ -271,14 +294,22 @@ class OvertureGooglePlaceProvider:
         self.discovery = discovery
         self.enrichment = enrichment
         self.shortlist_multiplier = max(1, shortlist_multiplier)
+        self.last_failure_observations: list[FailureObservation] = []
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
+        self.last_failure_observations = []
         if request.sightseeing:
             places = await self.enrichment.search(request, limit=limit)
             self.last_search_provider_calls = self.enrichment.last_search_provider_calls
             self.last_search_provider_failures = self.enrichment.last_search_provider_failures
+            self.last_failure_observations = list(
+                getattr(self.enrichment, "last_failure_observations", ())
+            )
             return places
         discovered = await self.discovery.search(request, limit=min(100, max(limit * 5, 20)))
+        self.last_failure_observations = list(
+            getattr(self.discovery, "last_failure_observations", ())
+        )
         shortlist = [
             place
             for place in discovered
@@ -295,7 +326,20 @@ class OvertureGooglePlaceProvider:
             self.last_search_provider_calls += 1
             try:
                 google = await self.enrichment.enrich(place)
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, ValueError) as exc:
+                self.last_failure_observations.extend(
+                    getattr(self.enrichment, "last_failure_observations", ())
+                )
+                if not getattr(self.enrichment, "last_failure_observations", None):
+                    self.last_failure_observations.append(
+                        observation_from_exception(
+                            exc,
+                            provider=self.enrichment.name,
+                            operation="places_enrichment",
+                            stage="provider",
+                            safe_context={"input_shape": "place_enrichment"},
+                        )
+                    )
                 continue
             if google.provider != self.enrichment.name or not google.provider_id:
                 continue
@@ -371,37 +415,67 @@ class GooglePlacesProvider:
         self._client = client or httpx.AsyncClient(timeout=15)
         self._owns_client = client is None
         self.last_search_provider_calls = 0
+        self.last_search_provider_failures = 0
+        self.last_failure_observations: list[FailureObservation] = []
+
+    def _record_failure(self, observation: FailureObservation) -> None:
+        if not any(
+            item.fingerprint == observation.fingerprint and item.code == observation.code
+            for item in self.last_failure_observations
+        ):
+            self.last_failure_observations.append(observation)
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
         self.last_search_provider_failures = 0
-        if request.sightseeing is not None:
-            return await self._sightseeing_search(request)
-        query = _provider_query(request)
-        if request.context.destination and request.provider_call_budget < 2:
-            raise ValueError("Destination-scoped search needs a budget of at least two calls")
-        bounds = (
-            await self._destination_bounds(request.context.destination)
-            if request.context.destination
-            else None
-        )
-        places = await self._search_values(
-            query,
-            limit=limit,
-            bounds=bounds,
-            price=request.entity_type == "restaurant" or request.constraints.price_max is not None,
-            dietary="vegetarian" in request.constraints.dietary_required,
-            opening_hours=request.constraints.open_at is not None,
-        )
-        self.last_search_provider_calls = 2 if bounds else 1
-        entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
-        return [
-            place
-            for place in (
-                self._normalize(item, entity_type, index) for index, item in enumerate(places, 1)
+        self.last_failure_observations = []
+        try:
+            if request.sightseeing is not None:
+                return await self._sightseeing_search(request)
+            query = _provider_query(request)
+            if request.context.destination and request.provider_call_budget < 2:
+                raise ValueError("Destination-scoped search needs a budget of at least two calls")
+            bounds = (
+                await self._destination_bounds(request.context.destination)
+                if request.context.destination
+                else None
             )
-            if place is not None
-            and (not bounds or inside_bounds(place.latitude, place.longitude, bounds))
-        ]
+            places = await self._search_values(
+                query,
+                limit=limit,
+                bounds=bounds,
+                price=request.entity_type == "restaurant"
+                or request.constraints.price_max is not None,
+                dietary="vegetarian" in request.constraints.dietary_required,
+                opening_hours=request.constraints.open_at is not None,
+            )
+            self.last_search_provider_calls = 2 if bounds else 1
+            entity_type = "restaurant" if request.entity_type == "restaurant" else "activity"
+            return [
+                place
+                for place in (
+                    self._normalize(item, entity_type, index)
+                    for index, item in enumerate(places, 1)
+                )
+                if place is not None
+                and (not bounds or inside_bounds(place.latitude, place.longitude, bounds))
+            ]
+        except Exception as exc:
+            self._record_failure(
+                observation_from_exception(
+                    exc,
+                    provider=self.name,
+                    operation="places_search",
+                    stage="provider",
+                    safe_context={
+                        "input_shape": (
+                            "sightseeing_request"
+                            if request.sightseeing is not None
+                            else "place_search"
+                        )
+                    },
+                )
+            )
+            raise
 
     async def _sightseeing_search(self, request):
         destination = request.context.destination
@@ -549,7 +623,16 @@ class GooglePlacesProvider:
                     dietary=interest == "dining"
                     and "vegetarian" in food_constraints.dietary_required,
                 )
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, ValueError) as exc:
+                self._record_failure(
+                    observation_from_exception(
+                        exc,
+                        provider=self.name,
+                        operation="places_search_text",
+                        stage="provider",
+                        safe_context={"input_shape": "sightseeing_query"},
+                    )
+                )
                 return None
 
         completed = []
@@ -592,7 +675,17 @@ class GooglePlacesProvider:
         self.last_search_provider_calls = 1 + len(completed)
         self.last_search_provider_failures = failures
         if not places and failures:
-            raise ValueError("Sightseeing searches failed")
+            raise FailureAttributionError(
+                "Sightseeing searches failed",
+                self.last_failure_observations[0]
+                if self.last_failure_observations
+                else observation_from_exception(
+                    ValueError("Sightseeing searches failed"),
+                    provider=self.name,
+                    operation="places_search",
+                    stage="provider",
+                ),
+            )
         return list({place.id: place for place in places}.values())[:200]
 
     async def _multi_destination_sightseeing_search(self, request, legs):
@@ -617,7 +710,17 @@ class GooglePlacesProvider:
             )
             try:
                 found = await self._sightseeing_search(leg_request)
-            except ValueError:
+            except ValueError as exc:
+                observation = getattr(exc, "observation", None)
+                if not isinstance(observation, FailureObservation):
+                    observation = observation_from_exception(
+                        exc,
+                        provider=self.name,
+                        operation="destination_bounds",
+                        stage="provider",
+                        safe_context={"input_shape": "destination_text"},
+                    )
+                self._record_failure(observation)
                 failures += max(1, self.last_search_provider_failures)
                 remaining_budget -= leg_budget
                 continue
@@ -634,7 +737,17 @@ class GooglePlacesProvider:
         self.last_search_provider_calls = request.provider_call_budget - max(remaining_budget, 0)
         self.last_search_provider_failures = failures
         if not places and failures:
-            raise ValueError("Combined sightseeing searches failed")
+            raise FailureAttributionError(
+                "Combined sightseeing searches failed",
+                self.last_failure_observations[0]
+                if self.last_failure_observations
+                else observation_from_exception(
+                    ValueError("Combined sightseeing searches failed"),
+                    provider=self.name,
+                    operation="places_search",
+                    stage="provider",
+                ),
+            )
         return list(
             {(place.metadata.get("destination_leg"), place.id): place for place in places}.values()
         )[:200]
@@ -717,8 +830,12 @@ class GooglePlacesProvider:
                 location = value.get("location") or {}
                 if inside_bounds(location.get("latitude"), location.get("longitude"), bounds):
                     return bounds
-        raise ValueError(
-            "Could not verify the destination boundary. Please specify city and country."
+        input_shape = (
+            "airport_code" if re.fullmatch(r"[A-Z]{3}", destination.strip()) else "destination_text"
+        )
+        raise FailureAttributionError(
+            "Could not verify the destination boundary. Please specify city and country.",
+            destination_observation(input_shape=input_shape),
         )
 
     async def _search_values(
@@ -912,48 +1029,67 @@ class GoogleRoutesProvider:
         self._base_url = base_url.rstrip("/")
         self._client = client or httpx.AsyncClient(timeout=15)
         self._owns_client = client is None
+        self.last_failure_observations: list[FailureObservation] = []
+
+    def _record_failure(self, observation: FailureObservation) -> None:
+        if not any(
+            item.fingerprint == observation.fingerprint for item in self.last_failure_observations
+        ):
+            self.last_failure_observations.append(observation)
 
     async def route(self, origin: str, destination: str, *, travel_mode: str) -> RouteEstimate:
-        mode = {
-            "walking": "WALK",
-            "driving": "DRIVE",
-            "bicycling": "BICYCLE",
-            "transit": "TRANSIT",
-        }.get(travel_mode.casefold(), "WALK")
-        payload = {
-            "origin": _route_location(origin),
-            "destination": _route_location(destination),
-            "travelMode": mode,
-        }
-        if mode == "DRIVE":
-            payload["routingPreference"] = "TRAFFIC_AWARE"
-        response = await self._client.post(
-            f"{self._base_url}/directions/v2:computeRoutes",
-            headers={
-                "X-Goog-Api-Key": self._api_key,
-                "X-Goog-FieldMask": self.field_mask,
-            },
-            json=payload,
-        )
-        response.raise_for_status()
-        payload = response.json()
-        routes = payload.get("routes") if isinstance(payload, dict) else None
-        route = routes[0] if isinstance(routes, list) and routes else None
-        if not isinstance(route, dict):
-            raise ValueError("Google Routes response did not include a route")
-        duration = _duration_seconds(route.get("duration"))
-        distance = route.get("distanceMeters")
-        if duration is None or not isinstance(distance, (int, float)):
-            raise ValueError("Google Routes response omitted duration or distance")
-        return RouteEstimate(
-            origin=origin,
-            destination=destination,
-            travel_mode=travel_mode,
-            duration_minutes=duration / 60,
-            distance_km=float(distance) / 1000,
-            source=self.name,
-            verified=self.verified,
-        )
+        try:
+            mode = {
+                "walking": "WALK",
+                "driving": "DRIVE",
+                "bicycling": "BICYCLE",
+                "transit": "TRANSIT",
+            }.get(travel_mode.casefold(), "WALK")
+            payload = {
+                "origin": _route_location(origin),
+                "destination": _route_location(destination),
+                "travelMode": mode,
+            }
+            if mode == "DRIVE":
+                payload["routingPreference"] = "TRAFFIC_AWARE"
+            response = await self._client.post(
+                f"{self._base_url}/directions/v2:computeRoutes",
+                headers={
+                    "X-Goog-Api-Key": self._api_key,
+                    "X-Goog-FieldMask": self.field_mask,
+                },
+                json=payload,
+            )
+            response.raise_for_status()
+            payload = response.json()
+            routes = payload.get("routes") if isinstance(payload, dict) else None
+            route = routes[0] if isinstance(routes, list) and routes else None
+            if not isinstance(route, dict):
+                raise ValueError("Google Routes response did not include a route")
+            duration = _duration_seconds(route.get("duration"))
+            distance = route.get("distanceMeters")
+            if duration is None or not isinstance(distance, (int, float)):
+                raise ValueError("Google Routes response omitted duration or distance")
+            return RouteEstimate(
+                origin=origin,
+                destination=destination,
+                travel_mode=travel_mode,
+                duration_minutes=duration / 60,
+                distance_km=float(distance) / 1000,
+                source=self.name,
+                verified=self.verified,
+            )
+        except Exception as exc:
+            self._record_failure(
+                observation_from_exception(
+                    exc,
+                    provider=self.name,
+                    operation="route",
+                    stage="routing",
+                    safe_context={"route_kind": "point_to_point"},
+                )
+            )
+            raise
 
     async def route_via(
         self,
@@ -1004,6 +1140,8 @@ class CachedPlaceProvider:
         self._details_cache: dict[str, tuple[float, Place]] = {}
         self.last_search_cache_hit = False
         self.last_search_provider_calls = 0
+        self.last_search_provider_failures = 0
+        self.last_failure_observations: list[FailureObservation] = []
 
     async def search(self, request: RecommendationRequest, *, limit: int) -> list[Place]:
         key = _request_cache_key(request, limit)
@@ -1013,14 +1151,24 @@ class CachedPlaceProvider:
             self.last_search_cache_hit = True
             self.last_search_provider_calls = 0
             self.last_search_provider_failures = 0
+            self.last_failure_observations = []
             return list(cached[1])
         self.last_search_cache_hit = False
-        places = tuple(await self.provider.search(request, limit=limit))
+        try:
+            places = tuple(await self.provider.search(request, limit=limit))
+        except Exception:
+            self.last_failure_observations = list(
+                getattr(self.provider, "last_failure_observations", ())
+            )
+            raise
         self.last_search_provider_calls = int(
             getattr(self.provider, "last_search_provider_calls", 1)
         )
         self.last_search_provider_failures = int(
             getattr(self.provider, "last_search_provider_failures", 0)
+        )
+        self.last_failure_observations = list(
+            getattr(self.provider, "last_failure_observations", ())
         )
         if not self.last_search_provider_failures:
             self._put(self._search_cache, key, places, now)

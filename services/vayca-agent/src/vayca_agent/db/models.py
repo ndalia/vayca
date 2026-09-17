@@ -1584,6 +1584,92 @@ class RecommendationEventRecord(UUIDMixin, TenantMixin, Base):
     data_provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
 
 
+class AgentFailure(UUIDMixin, TenantMixin, Base):
+    """One redacted, tenant-scoped failure occurrence at an agent boundary."""
+
+    __tablename__ = "agent_failures"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "id", name="uq_agent_failures_tenant_id_id"),
+        ForeignKeyConstraint(
+            ["tenant_id", "user_id"],
+            ["users.tenant_id", "users.id"],
+            ondelete="SET NULL",
+            name="fk_agent_failures_user_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "trip_id"],
+            ["trips.tenant_id", "trips.id"],
+            ondelete="SET NULL",
+            name="fk_agent_failures_trip_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "agent_run_id"],
+            ["agent_runs.tenant_id", "agent_runs.id"],
+            ondelete="SET NULL",
+            name="fk_agent_failures_run_tenant",
+        ),
+        ForeignKeyConstraint(
+            ["tenant_id", "recommendation_request_id"],
+            ["recommendation_requests.tenant_id", "recommendation_requests.id"],
+            ondelete="SET NULL",
+            name="fk_agent_failures_recommendation_request_tenant",
+        ),
+        CheckConstraint(
+            "occurrence_status IN ('observed','terminal')",
+            name="ck_agent_failures_occurrence_status",
+        ),
+        CheckConstraint(
+            "github_sync_status IN ('pending','processing','synced','failed')",
+            name="ck_agent_failures_github_sync_status",
+        ),
+        Index("ix_agent_failures_tenant_created", "tenant_id", "created_at", "id"),
+        Index("ix_agent_failures_fingerprint_created", "fingerprint", "created_at", "id"),
+        Index("ix_agent_failures_github_sync", "github_sync_status", "created_at", "id"),
+    )
+
+    fingerprint: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(50), nullable=False)
+    code: Mapped[str] = mapped_column(String(100), nullable=False)
+    stage: Mapped[str] = mapped_column(String(80), nullable=False)
+    operation: Mapped[str] = mapped_column(String(120), nullable=False)
+    provider: Mapped[str] = mapped_column(String(100), nullable=False)
+    retryable: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    status_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    provider_request_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    safe_context: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    occurrence_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="observed", server_default=text("'observed'")
+    )
+    request_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    agent_run_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    recommendation_request_id: Mapped[UUID | None] = mapped_column(
+        PGUUID(as_uuid=True), nullable=True
+    )
+    trip_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    user_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    correlation_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    causation_id: Mapped[UUID | None] = mapped_column(PGUUID(as_uuid=True), nullable=True)
+    provenance: Mapped[dict[str, Any]] = mapped_column(JSON_TYPE, default=dict, nullable=False)
+    redaction_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="redacted", server_default=text("'redacted'")
+    )
+    consent_version: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    raw_trace_ref: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    lab_case_id: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    github_sync_status: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="pending", server_default=text("'pending'")
+    )
+    github_issue_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    github_issue_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    github_sync_attempts: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default=text("0")
+    )
+    github_sync_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    github_synced_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+
+
 class MonitoringSubscription(UUIDMixin, TenantMixin, Base):
     __tablename__ = "monitoring_subscriptions"
     __table_args__ = (
@@ -2458,6 +2544,7 @@ for _model in (
 
 
 __all__ = [
+    "AgentFailure",
     "Approval",
     "AgentEvaluation",
     "AuditLog",

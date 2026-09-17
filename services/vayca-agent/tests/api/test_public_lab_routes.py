@@ -10,6 +10,8 @@ IDENTIFIER = "11111111-1111-4111-8111-111111111111"
     [
         ("GET", "/v1/admin/lab/suites"),
         ("GET", "/v1/admin/lab/history"),
+        ("GET", "/v1/admin/lab/failures"),
+        ("GET", f"/v1/admin/lab/failures/{IDENTIFIER}"),
         ("GET", "/v1/admin/lab/replanning/scenarios"),
         ("GET", "/v1/admin/lab/scenario-versions"),
         ("GET", f"/v1/admin/lab/scenario-versions/{IDENTIFIER}"),
@@ -25,6 +27,7 @@ IDENTIFIER = "11111111-1111-4111-8111-111111111111"
         ("POST", "/v1/admin/lab/regression"),
         ("POST", "/v1/admin/lab/scenario-versions"),
         ("POST", f"/v1/admin/lab/runs/{IDENTIFIER}/regression"),
+        ("POST", f"/v1/admin/lab/failures/{IDENTIFIER}/regression"),
         ("POST", "/v1/admin/lab/replanning/run"),
         ("POST", "/v1/admin/lab/replanning/batch"),
         ("POST", f"/v1/admin/lab/candidates/{IDENTIFIER}/approve"),

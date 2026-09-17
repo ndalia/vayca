@@ -244,6 +244,16 @@ class AgentLabExportRequest(APIRequestModel):
     reviewed: bool = False
 
 
+class AgentLabFailureRegressionRequest(APIRequestModel):
+    tenant_id: UUID
+    fixture_id: str | None = Field(
+        default=None, min_length=1, max_length=120, pattern=r"^[a-z0-9_.-]+$"
+    )
+    expected: dict[str, Any]
+    note: str = Field(default="", max_length=1000)
+    reviewed: bool = False
+
+
 class VaycaLabReplanningRunRequest(APIRequestModel):
     case_id: str = Field(default="delayed_arrival_001", min_length=1, max_length=160)
     mode: Literal["offline", "real"] = "offline"
@@ -276,6 +286,7 @@ __all__ = [
     "AgentLabComparisonRequest",
     "AgentLabEvaluationRequest",
     "AgentLabExportRequest",
+    "AgentLabFailureRegressionRequest",
     "AgentLabFeedbackRequest",
     "AgentLabMessageRequest",
     "AgentLabReleaseRequest",

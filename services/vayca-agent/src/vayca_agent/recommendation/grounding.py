@@ -8,6 +8,7 @@ from urllib.parse import quote, urlparse
 
 import httpx
 
+from .failures import FailureObservation, merge_observations, observation_from_exception
 from .freshness import evidence_expires_at
 from .geography import expanded_bounds, inside_bounds
 from .intent import parse_recommendation_query
@@ -27,13 +28,36 @@ class GoogleGroundingProvider:
         self.verification_budget = verification_budget
         self._client = client or httpx.AsyncClient(timeout=45)
         self._owns_client = client is None
+        self.last_search_provider_calls = 0
+        self.last_search_provider_failures = 0
+        self.last_failure_observations: list[FailureObservation] = []
+
+    def _record_failure(self, observation: FailureObservation) -> None:
+        self.last_failure_observations = merge_observations(
+            self.last_failure_observations, [observation]
+        )
 
     async def search(self, request, *, limit):
-        preferences = request.sightseeing
-        legs = list(preferences.destination_legs) if preferences else []
-        if len(legs) > 1:
-            return await self._search_multi_destination(request, limit, legs)
-        return await self._search_single(request, limit=limit)
+        self.last_failure_observations = []
+        try:
+            preferences = request.sightseeing
+            legs = list(preferences.destination_legs) if preferences else []
+            if len(legs) > 1:
+                return await self._search_multi_destination(request, limit, legs)
+            return await self._search_single(request, limit=limit)
+        except Exception as exc:
+            self.last_failure_observations = merge_observations(
+                self.last_failure_observations,
+                getattr(self.places, "last_failure_observations", ()),
+                getattr(exc, "observation", None),
+                observation_from_exception(
+                    exc,
+                    provider=self.name,
+                    operation="grounding_search",
+                    stage="provider",
+                ),
+            )
+            raise
 
     async def _search_multi_destination(self, request, limit, legs):
         """Ground each ordered leg independently so a city cannot borrow another leg's facts."""
@@ -59,7 +83,12 @@ class GoogleGroundingProvider:
                 places = await self._search_single(
                     leg_request, limit=max(1, min(limit, 40) // len(legs))
                 )
-            except ValueError:
+            except ValueError as exc:
+                self.last_failure_observations = merge_observations(
+                    self.last_failure_observations,
+                    getattr(exc, "observation", None),
+                    getattr(self.places, "last_failure_observations", ()),
+                )
                 failures += max(1, self.last_search_provider_failures)
                 remaining_budget -= leg_budget
                 continue
@@ -90,6 +119,10 @@ class GoogleGroundingProvider:
         self.last_search_provider_calls = 1
         self.last_search_provider_failures = 0
         bounds = await self.places._destination_bounds(destination)
+        self.last_failure_observations = merge_observations(
+            self.last_failure_observations,
+            getattr(self.places, "last_failure_observations", ()),
+        )
         preferences = request.sightseeing
         include_day_trips = bool(
             preferences and preferences.day_trip_preference == "include_day_trips"
@@ -167,7 +200,12 @@ class GoogleGroundingProvider:
                     },
                 )
                 response.raise_for_status()
-                payload = response.json().get("result", {})
+                payload = response.json()
+                if not isinstance(payload, dict):
+                    raise ValueError("Grounding response was not an object")
+                payload = payload.get("result", {})
+                if not isinstance(payload, dict):
+                    raise ValueError("Grounding result was not an object")
                 if payload.get("isError"):
                     raise ValueError("Grounding search failed")
                 data = payload.get("structuredContent", {})
@@ -180,7 +218,16 @@ class GoogleGroundingProvider:
                     allow_day_trips=include_day_trips,
                 ):
                     found.setdefault(place.provider_id, place)
-            except (httpx.HTTPError, ValueError, TypeError):
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
+                self._record_failure(
+                    observation_from_exception(
+                        exc,
+                        provider=self.name,
+                        operation="grounding_search",
+                        stage="provider",
+                        safe_context={"input_shape": "grounding_query"},
+                    )
+                )
                 self.last_search_provider_failures += 1
         if not found and self.last_search_provider_failures:
             raise ValueError("Grounding Lite is unavailable; no paid search fallback was run")
@@ -220,7 +267,16 @@ class GoogleGroundingProvider:
                     found[identity] = verified
                 else:
                     del found[identity]
-            except (httpx.HTTPError, ValueError):
+            except (httpx.HTTPError, ValueError, TypeError) as exc:
+                self._record_failure(
+                    observation_from_exception(
+                        exc,
+                        provider=self.name,
+                        operation="grounding_verify",
+                        stage="provider",
+                        safe_context={"input_shape": "place_verification"},
+                    )
+                )
                 self.last_search_provider_failures += 1
                 # Unknown dietary facts still fail the existing dietary filter.
         return list(found.values())[: min(limit, 40)]

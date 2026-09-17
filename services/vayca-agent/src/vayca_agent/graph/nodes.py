@@ -8,6 +8,10 @@ from langgraph.types import interrupt
 
 from vayca_agent.agents.disruption import classify_request
 from vayca_agent.domain.enums import PolicyDecisionType
+from vayca_agent.recommendation.failures import (
+    FailureCategory,
+    observation_from_exception,
+)
 
 from .dependencies import ResolvedGraphDependencies
 from .state import (
@@ -235,6 +239,10 @@ def make_nodes(dependencies: ResolvedGraphDependencies) -> dict[str, Node]:
 
     async def error(state: GraphState) -> dict[str, object]:
         code = bounded_string(state.get("error_code", "graph_failed"), limit=100)
+        try:
+            await dependencies.record_failure(state)
+        except Exception:
+            pass
         return {
             "status": "failed",
             "response_text": f"I couldn't complete this request ({code}).",
@@ -427,9 +435,24 @@ def _optional_string(value: object, limit: int) -> str | None:
 
 
 def _error(code: str, exc: Exception, **extra: object) -> dict[str, object]:
+    observation = observation_from_exception(
+        exc,
+        provider="agent",
+        operation=code,
+        stage="agent",
+        safe_context={"boundary": code},
+    )
+    if observation.category is FailureCategory.PROVIDER_CONTRACT:
+        observation = observation.model_copy(
+            update={
+                "category": FailureCategory.INTERNAL,
+                "code": "agent_boundary_error",
+            }
+        )
     return {
         "error_code": bounded_string(code, limit=100),
         "error_message": bounded_string(str(exc), limit=MAX_ERROR_LENGTH),
+        "failure_observation": observation.packet(),
         "status": "failed",
         **extra,
     }

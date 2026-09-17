@@ -68,12 +68,18 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         assert "WHATSAPP_USER_ID=" not in secrets_arg
         assert "GOOGLE_PLACES_API_KEY=vayca-google-places-api-key:1" in secrets_arg
         assert "GOOGLE_MAPS_EMBED_API_KEY=vayca-google-places-api-key:1" in secrets_arg
+        assert (
+            "FAILURE_GITHUB_INSTALLATION_TOKEN=vayca-failure-github-installation-token:1"
+            in secrets_arg
+        )
         assert "INTERNAL_PRINCIPAL_SECRET=vayca-internal-principal-secret:1" in secrets_arg
         assert "ADMIN_USERNAME=vayca-admin-username:1" in secrets_arg
         assert "ADMIN_PASSWORD=vayca-admin-password:1" in secrets_arg
         assert "ATTACHMENT_ALLOWED_HOSTS=localhost" in env_arg
         assert "RECOMMENDATION_PROVIDER=google_places" in env_arg
         assert "RECOMMENDATION_PROVIDER_CALL_BUDGET=10" in env_arg
+        assert "FAILURE_ISSUE_SYNC_ENABLED=false" in env_arg
+        assert "FAILURE_ISSUE_SYNC_DRY_RUN=true" in env_arg
 
 
 def test_deploy_requires_server_owned_whatsapp_scope(tmp_path):

@@ -6,6 +6,7 @@ from . import lab_runs as lab_runs
 from . import lab_scenarios as lab_scenarios
 from .models import (
     AgentEvaluation,
+    AgentFailure,
     Approval,
     AuditLog,
     Base,
@@ -66,6 +67,7 @@ from .session import (
 )
 
 __all__ = [
+    "AgentFailure",
     "AgentEvaluation",
     "Approval",
     "ApprovalAlreadyResolvedError",

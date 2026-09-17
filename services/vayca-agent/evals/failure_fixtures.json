@@ -1,0 +1,36 @@
+[
+  {
+    "case_id": "traveler.circular-flight-destination",
+    "title": "A circular PHL itinerary keeps Chicago as the planning destination",
+    "tags": ["agent-failure", "destination-reconstruction", "provider-attribution"],
+    "initial_state": {
+      "seed": "stale_flight_assignment",
+      "trip": {
+        "name": "Philadelphia to Philadelphia trip",
+        "destination": "PHL",
+        "starts_on": "2026-10-07",
+        "ends_on": "2026-10-13"
+      },
+      "flight": {
+        "external_id": "AA0865",
+        "departure_airport": "PHL",
+        "arrival_airport": "ORD",
+        "departure_date": "2026-10-07"
+      }
+    },
+    "turns": [
+      {
+        "text": "I want to see major highlights of the city like the bean and also try top coffee and bakeries",
+        "expect": {
+          "response_contains": ["Chicago"]
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_destinations": ["Chicago"]
+      },
+      "expected_reply_fragments": ["Chicago"]
+    }
+  }
+]

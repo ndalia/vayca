@@ -10,6 +10,7 @@ from time import perf_counter
 from typing import Protocol
 
 from .config import LoadedRecommendationPack
+from .failures import FailureObservation, merge_observations, observation_from_exception
 from .identity import PlaceResolver
 from .intent import is_broad_sightseeing_request
 from .models import (
@@ -642,18 +643,39 @@ class RecommendationEngine:
         routing_provider=None,
     ) -> RecommendationResult:
         started = perf_counter()
-        raw = await provider.search(
-            request,
-            limit=min(
-                180 if request.sightseeing else 100,
-                max(request.limit * 10, 20),
-            ),
+        observations = list(getattr(provider, "last_failure_observations", ()))
+        try:
+            raw = await provider.search(
+                request,
+                limit=min(
+                    180 if request.sightseeing else 100,
+                    max(request.limit * 10, 20),
+                ),
+            )
+        except Exception as exc:
+            observations = merge_observations(
+                observations,
+                getattr(provider, "last_failure_observations", ()),
+                getattr(exc, "observation", None),
+                observation_from_exception(
+                    exc,
+                    provider=getattr(provider, "name", "unknown"),
+                    operation="places_search",
+                    stage="provider",
+                ),
+            )
+            setattr(exc, "_vayca_failure_observations", observations)
+            raise
+        observations = merge_observations(
+            observations, getattr(provider, "last_failure_observations", ())
         )
         provider_calls = int(getattr(provider, "last_search_provider_calls", 1))
         provider_cache_hit = bool(getattr(provider, "last_search_cache_hit", False))
         provider_failures = int(getattr(provider, "last_search_provider_failures", 0))
         if routing_provider is not None:
-            raw, route_calls, route_failures = await _route_annotated_places(
+            if hasattr(routing_provider, "last_failure_observations"):
+                routing_provider.last_failure_observations = []
+            raw, route_calls, route_failures, route_observations = await _route_annotated_places(
                 raw,
                 request,
                 routing_provider,
@@ -661,6 +683,11 @@ class RecommendationEngine:
             )
             provider_calls += route_calls
             provider_failures += route_failures
+            observations = merge_observations(
+                observations,
+                route_observations,
+                getattr(routing_provider, "last_failure_observations", ()),
+            )
         candidates = [
             RecommendationCandidate(place=place, retrieval_position=index)
             for index, place in enumerate(raw, 1)
@@ -702,6 +729,7 @@ class RecommendationEngine:
                 "provider_estimated_cost": float(
                     getattr(provider, "estimated_cost_per_call", 0.0) * provider_calls
                 ),
+                "failure_observations": observations,
             }
         )
 
@@ -713,10 +741,11 @@ async def _route_annotated_places(
     origin = context.route_origin or context.current_location
     if request.constraints.max_travel_minutes is not None:
         if not origin or max_provider_calls < 1:
-            return places, 0, 0
+            return places, 0, 0, []
         travel_mode = context.travel_mode or "walking"
         provider_calls = 0
         provider_failures = 0
+        observations: list[FailureObservation] = []
         route_results = {}
         for place in places[: min(20, max_provider_calls)]:
             provider_calls += 1
@@ -726,8 +755,17 @@ async def _route_annotated_places(
                     place.address or place.name,
                     travel_mode=travel_mode,
                 )
-            except Exception:
+            except Exception as exc:
                 provider_failures += 1
+                observations.append(
+                    observation_from_exception(
+                        exc,
+                        provider=getattr(routing_provider, "name", "routing"),
+                        operation="route",
+                        stage="routing",
+                        safe_context={"route_kind": "point_to_point"},
+                    )
+                )
                 continue
             route_results[place.id] = route
         annotated = []
@@ -744,9 +782,9 @@ async def _route_annotated_places(
                 ),
             }
             annotated.append(place.model_copy(update={"metadata": metadata}))
-        return annotated, provider_calls, provider_failures
+        return annotated, provider_calls, provider_failures, merge_observations(observations)
     if not context.route_origin or not context.route_destination:
-        return places, 0, 0
+        return places, 0, 0, []
     route_intents = {
         LocationIntent.ALONG_ROUTE,
         LocationIntent.BETWEEN_STOPS,
@@ -757,20 +795,30 @@ async def _route_annotated_places(
         context.location_intent not in route_intents
         and context.detour_preference.value == "UNKNOWN"
     ):
-        return places, 0, 0
+        return places, 0, 0, []
     if max_provider_calls < 1:
-        return places, 0, 0
+        return places, 0, 0, []
     travel_mode = context.travel_mode or "walking"
     provider_calls = 1
     provider_failures = 0
+    observations: list[FailureObservation] = []
     try:
         baseline = await routing_provider.route(
             context.route_origin,
             context.route_destination,
             travel_mode=travel_mode,
         )
-    except Exception:
-        return places, provider_calls, 1
+    except Exception as exc:
+        observations.append(
+            observation_from_exception(
+                exc,
+                provider=getattr(routing_provider, "name", "routing"),
+                operation="route",
+                stage="routing",
+                safe_context={"route_kind": "baseline"},
+            )
+        )
+        return places, provider_calls, 1, merge_observations(observations)
     estimates: list[PlaceRouteEstimate] = []
     # ponytail: cap map calls to the first 20 candidates; add batching only when quotas require it.
     route_budget = min(20, max_provider_calls - 1)
@@ -783,8 +831,17 @@ async def _route_annotated_places(
                 context.route_destination,
                 travel_mode=travel_mode,
             )
-        except Exception:
+        except Exception as exc:
             provider_failures += 1
+            observations.append(
+                observation_from_exception(
+                    exc,
+                    provider=getattr(routing_provider, "name", "routing"),
+                    operation="route_via",
+                    stage="routing",
+                    safe_context={"route_kind": "via_place"},
+                )
+            )
             continue
         if estimate.with_place_minutes is not None:
             detour = max(0.0, estimate.with_place_minutes - baseline.duration_minutes)
@@ -802,7 +859,12 @@ async def _route_annotated_places(
                 }
             )
         estimates.append(estimate)
-    return annotate_route_context(places, estimates), provider_calls, provider_failures
+    return (
+        annotate_route_context(places, estimates),
+        provider_calls,
+        provider_failures,
+        merge_observations(observations),
+    )
 
 
 def _diversify(

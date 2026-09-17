@@ -3,6 +3,7 @@
 import ipaddress
 import json
 import re
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Literal
 from urllib.parse import parse_qsl, urlencode, urlparse
@@ -15,6 +16,9 @@ from vayca_agent.db.models import AuditLog, DomainEvent
 from vayca_agent.domain.context import CompiledContext, ContextFact
 from vayca_agent.recommendation import (
     DetourPreference,
+    FailureAttributionError,
+    FailureCategory,
+    FailureObservation,
     LocationIntent,
     Place,
     RecommendationCandidate,
@@ -25,13 +29,19 @@ from vayca_agent.recommendation import (
     default_engine,
     default_pack_loader,
     is_broad_sightseeing_request,
+    merge_observations,
+    observation_from_exception,
     parse_recommendation_query,
+    primary_observation,
+    terminal_observation,
+    traveler_message,
 )
 from vayca_agent.recommendation import (
     RecommendationRequest as PipelineRequest,
 )
 from vayca_agent.recommendation.models import SightseeingPreferences
 
+from .failure_recorder import record_failure, record_failure_observations
 from .planning_learning import derive_passive_planning_signals
 from .plans import agenda
 from .sightseeing import build_day_draft, trip_days
@@ -572,6 +582,40 @@ def _trip_recommendation_context(
     )
 
 
+def _failure_fixture_id(view: Mapping[str, object]) -> str | None:
+    """Attach a catalog fixture only for the known synthetic circular-flight case."""
+
+    trip = view.get("trip")
+    destination = str(trip.get("destination") or "").casefold() if isinstance(trip, Mapping) else ""
+    items = view.get("items")
+    flights = (
+        [item for item in items if isinstance(item, Mapping) and item.get("kind") == "flight"]
+        if isinstance(items, list)
+        else []
+    )
+    routes = []
+    for item in flights:
+        metadata = item.get("metadata")
+        metadata = metadata if isinstance(metadata, Mapping) else {}
+        departure = str(metadata.get("departure_airport") or item.get("location") or "").upper()
+        arrival = str(metadata.get("arrival_airport") or "").upper()
+        routes.append((departure, arrival))
+    if destination in {"phl", "philadelphia"} and routes[:2] == [("PHL", "ORD"), ("ORD", "PHL")]:
+        return "traveler.circular-flight-destination"
+    return None
+
+
+def _with_failure_fixture(
+    observations: Sequence[FailureObservation], fixture_id: str | None
+) -> list[FailureObservation]:
+    if not fixture_id:
+        return list(observations)
+    return [
+        item.model_copy(update={"safe_context": {**item.safe_context, "fixture_id": fixture_id}})
+        for item in observations
+    ]
+
+
 async def recommend(
     coordinator,
     scope,
@@ -583,17 +627,71 @@ async def recommend(
     mode=RecommendationMode.SAFE,
     sightseeing=None,
 ):
+    tenant_id, user_id, trip_id = scope
+    failure_fixture_id = None
     backend = getattr(coordinator, "recommendation_backend", "web")
     if backend in {"google_places", "overture_google", "google_grounding"}:
         if coordinator.place_provider is None:
-            raise ValueError("Google Places recommendations are not configured.")
+            observation = FailureObservation(
+                category=FailureCategory.CONFIGURATION,
+                code="provider_not_configured",
+                stage="configuration",
+                operation="recommendations",
+                provider=backend,
+                safe_context={"phase": "startup"},
+            )
+            await record_failure(
+                coordinator,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                trip_id=trip_id,
+                observation=observation,
+            )
+            error = FailureAttributionError(traveler_message(observation), observation)
+            error._vayca_failure_recorded = True
+            raise error from None
     elif coordinator.recommendation_client is None and coordinator.recommendation_provider is None:
-        raise ValueError("Web recommendations are not configured.")
-    tenant_id, user_id, trip_id = scope
+        observation = FailureObservation(
+            category=FailureCategory.CONFIGURATION,
+            code="provider_not_configured",
+            stage="configuration",
+            operation="recommendations",
+            provider="web",
+            safe_context={"phase": "startup"},
+        )
+        await record_failure(
+            coordinator,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            trip_id=trip_id,
+            observation=observation,
+        )
+        error = FailureAttributionError(
+            traveler_message(observation, place_search=False), observation
+        )
+        error._vayca_failure_recorded = True
+        raise error from None
     if sightseeing is not None:
         sightseeing = SightseeingPreferences.model_validate(sightseeing)
         if backend not in {"google_places", "overture_google", "google_grounding"}:
-            raise ValueError("Full trip planning needs Google Places configured.")
+            observation = FailureObservation(
+                category=FailureCategory.CONFIGURATION,
+                code="provider_not_configured",
+                stage="configuration",
+                operation="recommendations",
+                provider=backend,
+                safe_context={"phase": "sightseeing"},
+            )
+            await record_failure(
+                coordinator,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                trip_id=trip_id,
+                observation=observation,
+            )
+            error = FailureAttributionError(traveler_message(observation), observation)
+            error._vayca_failure_recorded = True
+            raise error from None
     recommendation_request_id = uuid4()
     pack = default_pack_loader().load("general") if sightseeing else _recommendation_pack(query)
     context_task = (
@@ -602,6 +700,7 @@ async def recommend(
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
         view = await agenda(repo, *scope)
+        failure_fixture_id = _failure_fixture_id(view)
         if sightseeing and len(sightseeing.destination_legs) > len(trip_days(view)):
             raise ValueError("Choose fewer cities or add dates: each city needs at least one day.")
         user = await repo.get_user(tenant_id, user_id)
@@ -766,6 +865,8 @@ async def recommend(
     )
     store = getattr(coordinator, "recommendation_store", None)
     store_started = False
+    ranking = None
+    result = None
     messages = [
         {
             "role": "system",
@@ -864,32 +965,94 @@ async def recommend(
             )
         if store is not None:
             await store.complete_request(tenant_id, user_id, pipeline_request, ranking)
-    except Exception:
+        await record_failure_observations(
+            coordinator,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            trip_id=trip_id,
+            run_id=run_id,
+            request_id=recommendation_request_id,
+            recommendation_request_id=recommendation_request_id,
+            observations=_with_failure_fixture(
+                getattr(ranking, "failure_observations", ()), failure_fixture_id
+            ),
+        )
+    except Exception as exc:
+        observations = merge_observations(
+            getattr(exc, "_vayca_failure_observations", ()),
+            getattr(exc, "observation", None),
+            getattr(getattr(coordinator, "place_provider", None), "last_failure_observations", ()),
+            observation_from_exception(
+                exc,
+                provider=backend
+                if backend in {"google_places", "overture_google", "google_grounding"}
+                else "agent",
+                operation="recommendations",
+                stage="provider"
+                if backend in {"google_places", "overture_google", "google_grounding"}
+                else "agent",
+            ),
+        )
+        observations = _with_failure_fixture(observations, failure_fixture_id)
+        primary = primary_observation(observations)
+        if primary is None:
+            primary = observation_from_exception(
+                exc, provider=backend, operation="recommendations", stage="agent"
+            )
+            observations = [primary]
+        terminal = terminal_observation(
+            primary,
+            provider=backend,
+            operation="recommendations",
+        )
+        observations = merge_observations(observations, terminal)
+        failure_ids = await record_failure_observations(
+            coordinator,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            trip_id=trip_id,
+            run_id=run_id,
+            request_id=recommendation_request_id,
+            recommendation_request_id=recommendation_request_id,
+            observations=observations,
+            terminal_fingerprint=terminal.fingerprint,
+        )
         if store is not None and store_started:
             try:
                 await store.fail_request(
                     tenant_id,
                     user_id,
                     recommendation_request_id,
-                    error_code="recommendation_pipeline_failed",
+                    error_code=primary.code,
                 )
             except Exception:
                 pass
-        async with coordinator._unit_of_work() as uow:
-            await uow.repository.create_audit_log(
-                tenant_id,
-                actor_user_id=user_id,
-                event_type="agent.recommendation_failed",
-                entity_type="trip",
-                entity_id=trip_id,
-                details={"status": "failed"},
-            )
-        message = (
-            "Google Places is unavailable right now. No plans were added."
-            if backend in {"google_places", "overture_google", "google_grounding"}
-            else "Web research is unavailable right now. No plans were added."
+        try:
+            async with coordinator._unit_of_work() as uow:
+                await uow.repository.create_audit_log(
+                    tenant_id,
+                    actor_user_id=user_id,
+                    event_type="agent.recommendation_failed",
+                    entity_type="trip",
+                    entity_id=trip_id,
+                    details={
+                        "status": "failed",
+                        "request_id": str(recommendation_request_id),
+                        "failure_ids": [str(value) for value in failure_ids],
+                        "failure_codes": [item.code for item in observations],
+                    },
+                )
+        except Exception:
+            pass
+        error = FailureAttributionError(
+            traveler_message(
+                primary,
+                place_search=backend in {"google_places", "overture_google", "google_grounding"},
+            ),
+            primary,
         )
-        raise ValueError(message) from None
+        error._vayca_failure_recorded = True
+        raise error from None
     itinerary = None
     route_telemetry = {"calls": 0, "failures": 0, "verified_legs": 0}
     if sightseeing:
