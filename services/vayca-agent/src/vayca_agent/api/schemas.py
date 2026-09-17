@@ -228,6 +228,21 @@ class AgentLabMessageRequest(APIRequestModel):
     text: str = Field(min_length=1, max_length=100_000)
 
 
+class AgentLabMockWebhookRequest(APIRequestModel):
+    session_id: UUID | None = None
+    sender: str = Field(default="mock:+15550000001", pattern=r"^mock:\+[1-9][0-9]{6,14}$")
+    text: str = Field(min_length=1, max_length=100_000)
+    message_id: str = Field(default_factory=lambda: f"mock-{uuid4()}", min_length=1, max_length=300)
+    timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
+
+    @field_validator("timestamp")
+    @classmethod
+    def require_aware_timestamp(cls, value: datetime) -> datetime:
+        if value.tzinfo is None or value.utcoffset() is None:
+            raise ValueError("timestamp must include a timezone")
+        return value.astimezone(UTC)
+
+
 class AgentLabApprovalRequest(APIRequestModel):
     approved: bool
     response: str = Field(default="", max_length=10_000)
@@ -289,6 +304,7 @@ __all__ = [
     "AgentLabFailureRegressionRequest",
     "AgentLabFeedbackRequest",
     "AgentLabMessageRequest",
+    "AgentLabMockWebhookRequest",
     "AgentLabReleaseRequest",
     "AgentLabRegressionRequest",
     "AgentLabSessionRequest",

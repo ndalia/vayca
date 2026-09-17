@@ -7,6 +7,7 @@
     <link rel="stylesheet" href="/admin/lab/assets/style.css" />
     <link rel="stylesheet" href="/admin/lab/assets/center.css" />
     <script src="/admin/lab/assets/center.js" defer></script>
+    <script src="/admin/lab/assets/mock-review.js" defer></script>
   </head>
   <body class="lab-app run-center">
     <a class="lab-skip-link" href="#lab-main">Skip to Run Center</a>
@@ -110,6 +111,58 @@
             <p class="center-note" id="mode-note">
               Live runs require confirmation for each submission.
             </p>
+          </section>
+          <section
+            class="lab-card center-section"
+            id="mock-inbox"
+            aria-labelledby="mock-inbox-title"
+          >
+            <div class="center-heading">
+              <div>
+                <p class="lab-eyebrow">Synthetic messaging</p>
+                <h2 id="mock-inbox-title">Mock webhook inbox</h2>
+              </div>
+              <span class="lab-environment-badge">No WhatsApp</span>
+            </div>
+            <p class="center-note">
+              Start a fresh synthetic traveler with a mock number. Messages use VAYCA’s durable
+              private inbox and never reach a phone, provider, or booking system.
+            </p>
+            <form class="center-controls" id="mock-webhook-form">
+              <label
+                >Mock number<input
+                  id="mock-sender"
+                  value="mock:+15550000001"
+                  pattern="mock:\+[1-9][0-9]{6,14}"
+                  required
+              /></label>
+              <label
+                >Message<textarea id="mock-text" rows="3" required>Plan my trip</textarea>
+              </label>
+              <div class="center-actions">
+                <button class="lab-button" id="mock-new" type="button">Start fresh instance</button>
+                <button class="lab-button lab-button-primary" id="mock-send" type="submit">
+                  Send through mock webhook
+                </button>
+              </div>
+            </form>
+            <p class="center-note" id="mock-session-note">No synthetic instance selected.</p>
+            <p class="center-error" id="mock-error" hidden></p>
+            <div id="mock-transcript" class="center-reference" aria-live="polite">
+              Send a message to populate the durable transcript.
+            </div>
+            <section
+              id="mock-consumer-review"
+              class="center-advice"
+              aria-labelledby="mock-review-title"
+              hidden
+            >
+              <div class="center-heading">
+                <h3 id="mock-review-title">Review-only consumer suggestions</h3>
+                <span class="center-note" id="mock-review-source"></span>
+              </div>
+              <div id="mock-review-content"></div>
+            </section>
           </section>
           <div class="center-panels">
             <form class="lab-card center-panel" id="plan-form">

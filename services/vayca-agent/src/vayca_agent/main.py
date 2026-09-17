@@ -42,6 +42,7 @@ from vayca_agent.api.schemas import (
     AgentLabFailureRegressionRequest,
     AgentLabFeedbackRequest,
     AgentLabMessageRequest,
+    AgentLabMockWebhookRequest,
     AgentLabRegressionRequest,
     AgentLabReleaseRequest,
     AgentLabSessionRequest,
@@ -987,6 +988,58 @@ def create_app(
             raise HTTPException(status_code=503, detail=str(exc)) from exc
         return JSONResponse(content=result, status_code=status.HTTP_201_CREATED)
 
+    @app.post("/v1/admin/lab/mock-webhook", include_in_schema=False)
+    async def agent_lab_mock_webhook(
+        body: AgentLabMockWebhookRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        from vayca_agent.services.agent_lab import LAB_TENANT_ID
+        from vayca_agent.services.consumer_review import review_itinerary
+        from vayca_agent.services.inbox import process
+
+        session_id = body.session_id
+        try:
+            session = None
+            if session_id is None:
+                session = await lab.create_session(
+                    "mock", transport="mock-webhook", mock_sender=body.sender
+                )
+                session_id = UUID(session["session_id"])
+            message = await lab.send_mock_webhook(
+                session_id,
+                sender=body.sender,
+                text=body.text,
+                message_id=body.message_id,
+                timestamp=body.timestamp,
+            )
+            processing = await process(
+                active.coordinator,
+                LAB_TENANT_ID,
+                UUID(message["work_id"]),
+                evaluation_inline=True,
+            )
+            view = await lab.view(session_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(
+            content=_jsonable(
+                {
+                    "session": session,
+                    "session_id": str(session_id),
+                    "message": message,
+                    "processing": processing,
+                    "view": view,
+                    "consumer_review": review_itinerary(view),
+                }
+            ),
+            status_code=status.HTTP_202_ACCEPTED,
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.get("/v1/admin/lab/sessions/{session_id}", include_in_schema=False)
     async def agent_lab_view_session(
         session_id: UUID,
@@ -999,6 +1052,26 @@ def create_app(
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
         return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/admin/lab/sessions/{session_id}/consumer-review", include_in_schema=False)
+    async def agent_lab_consumer_review(
+        session_id: UUID,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        from vayca_agent.services.consumer_review import review_itinerary
+
+        try:
+            view = await lab.view(session_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        return JSONResponse(
+            content=_jsonable(
+                {"session_id": str(session_id), "consumer_review": review_itinerary(view)}
+            ),
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.post("/v1/admin/lab/sessions/{session_id}/reset", include_in_schema=False)
     async def agent_lab_reset_session(

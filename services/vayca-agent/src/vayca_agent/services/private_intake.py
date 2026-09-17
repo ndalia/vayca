@@ -136,6 +136,9 @@ async def accept(runtime, envelope, thread_id):
             "reply_to_id",
             "agent_lab_session_id",
             "agent_lab_mode",
+            "agent_lab_transport",
+            "mock_webhook",
+            "mock_sender",
         )
         if key in envelope.metadata
     }

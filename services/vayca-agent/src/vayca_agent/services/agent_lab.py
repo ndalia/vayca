@@ -42,6 +42,7 @@ LAB_NAMESPACE = UUID("00000000-0000-0000-0000-00000000a002")
 LAB_PROVIDER = "private-api"
 LAB_THREAD_PREFIX = "agent-lab:"
 LAB_MODES = frozenset({"mock", "live"})
+LAB_TRANSPORTS = frozenset({"playground", "mock-webhook"})
 DEFAULT_DAILY_MODEL_BUDGET_USD = Decimal("1.00")
 EVALUATION_HISTORY_LIMIT = 100
 CANDIDATE_HISTORY_LIMIT = 100
@@ -1074,9 +1075,19 @@ class AgentLab:
                 metadata={"synthetic": True, "operator_only": True},
             )
 
-    async def create_session(self, mode: str = "mock") -> dict[str, Any]:
+    async def create_session(
+        self,
+        mode: str = "mock",
+        *,
+        transport: str = "playground",
+        mock_sender: str | None = None,
+    ) -> dict[str, Any]:
         if mode not in LAB_MODES:
             raise ValueError("mode must be mock or live")
+        if transport not in LAB_TRANSPORTS:
+            raise ValueError("transport must be playground or mock-webhook")
+        if transport == "mock-webhook" and not mock_sender:
+            raise ValueError("mock-webhook sessions require a mock sender")
         if mode == "live" and not self.live_available():
             raise ValueError("live mode is unavailable until a model router is configured")
         session_id = uuid4()
@@ -1100,11 +1111,15 @@ class AgentLab:
                     "agent_lab": True,
                     "agent_lab_mode": mode,
                     "synthetic": True,
+                    "agent_lab_transport": transport,
+                    **({"mock_sender": mock_sender} if mock_sender else {}),
                 },
             )
         return {
             "session_id": str(session_id),
             "mode": mode,
+            "transport": transport,
+            "mock_sender": mock_sender,
             "live_available": self.live_available(),
             "synthetic": True,
         }
@@ -1157,6 +1172,8 @@ class AgentLab:
         *,
         external_message_id: str | None = None,
         evaluation_inline: bool = False,
+        timestamp: datetime | None = None,
+        metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         _conversation, user_id, mode = await self._session(session_id)
         if mode == "live" and not self.live_available():
@@ -1166,6 +1183,15 @@ class AgentLab:
         request_id = uuid4()
         external_message_id = external_message_id or str(request_id)
         thread_id = self._thread_id(session_id)
+        envelope_metadata = {
+            "conversation_id": str(session_id),
+            "agent_lab_session_id": str(session_id),
+            "agent_lab_mode": mode,
+            "evaluation_inline": evaluation_inline,
+            "request_id": str(request_id),
+            "thread_id": thread_id,
+            **(dict(metadata) if metadata else {}),
+        }
         envelope = IncomingEnvelope(
             tenant_id=LAB_TENANT_ID,
             user_id=user_id,
@@ -1176,15 +1202,8 @@ class AgentLab:
             sender=str(user_id),
             recipients=[],
             text=text,
-            timestamp=datetime.now(UTC),
-            metadata={
-                "conversation_id": str(session_id),
-                "agent_lab_session_id": str(session_id),
-                "agent_lab_mode": mode,
-                "evaluation_inline": evaluation_inline,
-                "request_id": str(request_id),
-                "thread_id": thread_id,
-            },
+            timestamp=(timestamp or datetime.now(UTC)).astimezone(UTC),
+            metadata=envelope_metadata,
         )
         result = await self.runtime.process_message(envelope, thread_id)
         worker_trigger = (
@@ -1196,6 +1215,36 @@ class AgentLab:
             "session_id": str(session_id),
             "worker_trigger": worker_trigger,
         }
+
+    async def send_mock_webhook(
+        self,
+        session_id: UUID,
+        *,
+        sender: str,
+        text: str,
+        message_id: str,
+        timestamp: datetime,
+    ) -> dict[str, Any]:
+        conversation, _user_id, mode = await self._session(session_id)
+        metadata = conversation.metadata_json or {}
+        if metadata.get("agent_lab_transport") != "mock-webhook":
+            raise ValueError("session is not a mock-webhook session")
+        if metadata.get("mock_sender") != sender:
+            raise ValueError("mock sender does not match the synthetic session")
+        if mode != "mock":
+            raise ValueError("mock-webhook sessions must use mock mode")
+        return await self.send_message(
+            session_id,
+            text,
+            external_message_id=message_id,
+            evaluation_inline=True,
+            timestamp=timestamp,
+            metadata={
+                "agent_lab_transport": "mock-webhook",
+                "mock_webhook": True,
+                "mock_sender": sender,
+            },
+        )
 
     async def job(self, session_id: UUID, work_id: UUID) -> dict[str, Any]:
         _conversation, user_id, _mode = await self._session(session_id)
@@ -1308,13 +1357,16 @@ class AgentLab:
 
     @classmethod
     def _transcript_message(cls, row: Message) -> dict[str, Any]:
+        metadata = row.metadata_json or {}
         return {
             "id": str(row.id),
             "role": "assistant" if row.direction == "outbound" else "user",
             "text": row.text,
             "at": row.occurred_at.isoformat(),
             "question_key": cls._question_key(row.text) if row.direction == "outbound" else None,
-            "run_id": row.metadata_json.get("agent_run_id"),
+            "run_id": metadata.get("agent_run_id"),
+            "transport": metadata.get("agent_lab_transport"),
+            "sender": metadata.get("mock_sender"),
         }
 
     async def view(self, session_id: UUID) -> dict[str, Any]:
@@ -1558,6 +1610,8 @@ class AgentLab:
         return {
             "session_id": str(session_id),
             "mode": mode,
+            "transport": conversation_metadata.get("agent_lab_transport", "playground"),
+            "mock_sender": conversation_metadata.get("mock_sender"),
             "live_available": self.live_available(),
             "daily_model_budget": await self.daily_model_budget(),
             "synthetic": True,
