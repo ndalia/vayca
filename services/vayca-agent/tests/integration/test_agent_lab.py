@@ -198,7 +198,7 @@ async def test_luna_review_is_durable_idempotent_and_does_not_mutate_itinerary(e
     )
     before = await lab.view(session_id)
     review = {
-        "idempotency_key": "daily-luna-2026-09-16",
+        "idempotency_key": "test-luna-review",
         "itinerary_fingerprint": before["consumer_review"]["itinerary_fingerprint"],
         "model": "gpt-5.6-luna",
         "status": "unavailable",
