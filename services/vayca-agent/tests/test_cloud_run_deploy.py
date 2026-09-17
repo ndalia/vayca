@@ -57,7 +57,10 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(
         else:
             cleanup = commands[2]
             assert cleanup[:3] == ["run", "services", "update"]
-            assert "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID" in cleanup
+            assert (
+                "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID,FAILURE_GITHUB_INSTALLATION_TOKEN"
+                in cleanup
+            )
             deploy_index = 3
         deploy = commands[deploy_index]
         assert deploy[:2] == ["run", "deploy"]

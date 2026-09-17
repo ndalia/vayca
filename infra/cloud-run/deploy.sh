@@ -39,7 +39,7 @@ gcloud run jobs execute vayca-schema-check --project="$PROJECT_ID" --region="$RE
 # Split HTTP and worker services when traffic requires independent scaling.
 if [ "${INITIAL_DEPLOY:-0}" != 1 ]; then
   gcloud run services update "$SERVICE" --project="$PROJECT_ID" --region="$REGION" \
-    --remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID --quiet
+    --remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID,FAILURE_GITHUB_INSTALLATION_TOKEN --quiet
 fi
 SERVICE_SECRETS="DATABASE_URL=vayca-database-url:1,INTERNAL_API_KEY=vayca-internal-api-key:1,INTERNAL_PRINCIPAL_SECRET=vayca-internal-principal-secret:1,OPENAI_API_KEY=vayca-openai-api-key:1,AERODATABOX_API_KEY=vayca-aerodatabox-api-key:1,WEATHERAPI_API_KEY=vayca-weatherapi-api-key:1,GOOGLE_PLACES_API_KEY=vayca-google-places-api-key:1,GOOGLE_MAPS_EMBED_API_KEY=vayca-google-places-api-key:1,WHATSAPP_ACCESS_TOKEN=vayca-whatsapp-access-token:1,WHATSAPP_PHONE_NUMBER_ID=vayca-whatsapp-phone-number-id:1,WHATSAPP_APP_SECRET=vayca-whatsapp-app-secret:1,WHATSAPP_VERIFY_TOKEN=vayca-whatsapp-verify-token:1,ADMIN_USERNAME=$ADMIN_USERNAME_SECRET:$ADMIN_SECRET_VERSION,ADMIN_PASSWORD=$ADMIN_PASSWORD_SECRET:$ADMIN_SECRET_VERSION"
 if [ "$FAILURE_ISSUE_SYNC_ENABLED" = true ] && [ "$FAILURE_ISSUE_SYNC_DRY_RUN" = false ]; then
