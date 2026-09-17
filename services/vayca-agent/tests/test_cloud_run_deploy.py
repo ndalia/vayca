@@ -14,8 +14,13 @@ TENANT = "11111111-1111-1111-1111-111111111111"
 USER = "22222222-2222-2222-2222-222222222222"
 
 
-@pytest.mark.parametrize("initial,failed", [(False, False), (True, False), (False, True)])
-def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, initial, failed):
+@pytest.mark.parametrize(
+    "initial,failed,live_failure_sync",
+    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+)
+def test_schema_gate_before_deploy_and_existing_traffic_preserved(
+    tmp_path, initial, failed, live_failure_sync
+):
     executable = tmp_path / "gcloud"
     executable.write_text(
         f"#!{sys.executable}\n"
@@ -34,6 +39,8 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         "WHATSAPP_USER_ID": USER,
         "INITIAL_DEPLOY": str(int(initial)),
         "FAIL": str(int(failed)),
+        "FAILURE_ISSUE_SYNC_ENABLED": "true" if live_failure_sync else "false",
+        "FAILURE_ISSUE_SYNC_DRY_RUN": "false" if live_failure_sync else "true",
         "COMMAND_LOG": str(log),
     }
     result = subprocess.run(["sh", str(ROOT / "infra/cloud-run/deploy.sh")], env=env)
@@ -71,15 +78,15 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(tmp_path, init
         assert (
             "FAILURE_GITHUB_INSTALLATION_TOKEN=vayca-failure-github-installation-token:1"
             in secrets_arg
-        )
+        ) is live_failure_sync
         assert "INTERNAL_PRINCIPAL_SECRET=vayca-internal-principal-secret:1" in secrets_arg
         assert "ADMIN_USERNAME=vayca-admin-username:1" in secrets_arg
         assert "ADMIN_PASSWORD=vayca-admin-password:1" in secrets_arg
         assert "ATTACHMENT_ALLOWED_HOSTS=localhost" in env_arg
         assert "RECOMMENDATION_PROVIDER=google_places" in env_arg
         assert "RECOMMENDATION_PROVIDER_CALL_BUDGET=10" in env_arg
-        assert "FAILURE_ISSUE_SYNC_ENABLED=false" in env_arg
-        assert "FAILURE_ISSUE_SYNC_DRY_RUN=true" in env_arg
+        assert f"FAILURE_ISSUE_SYNC_ENABLED={'true' if live_failure_sync else 'false'}" in env_arg
+        assert f"FAILURE_ISSUE_SYNC_DRY_RUN={'false' if live_failure_sync else 'true'}" in env_arg
 
 
 def test_deploy_requires_server_owned_whatsapp_scope(tmp_path):
