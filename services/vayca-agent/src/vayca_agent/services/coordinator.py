@@ -1813,7 +1813,7 @@ class ApplicationCoordinator:
         if "flow_response" in envelope.metadata:
             return None
         clicked = envelope.metadata.get("interactive_reply_id")
-        if isinstance(clicked, str) and clicked.startswith("vayca:intent:"):
+        if isinstance(clicked, str) and clicked.startswith(("vayca:intent:", "vayca:plan:")):
             return None
         from .plan_conversation import plan_intent
         from .vision_boards import parse_command
@@ -2435,8 +2435,13 @@ class ApplicationCoordinator:
                     and not metadata.get("onboarding_completed")
                 ):
                     return (await self._queue_onboarding(repo, envelope, conversation)).text
-                if not metadata.get("onboarding_completed") and not _legacy_onboarding_complete(
-                    metadata
+                has_owned_trips = bool(
+                    await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
+                )
+                if (
+                    not metadata.get("onboarding_completed")
+                    and not _legacy_onboarding_complete(metadata)
+                    and not has_owned_trips
                 ):
                     step = metadata.get("onboarding_step")
                     if step in {"interests", "pace"}:
