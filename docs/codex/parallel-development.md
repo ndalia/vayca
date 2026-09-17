@@ -7,13 +7,17 @@ branches, dependency directories, and local generated state.
 ## Workflow
 
 1. Stabilize an architecture decision or shared contract first when multiple lanes need it.
-2. Branch each worktree from the chosen integration baseline (`master` in this checkout).
+2. Fetch `origin` and branch each worktree from the current integration baseline
+   (`origin/master`), not a stale local branch.
 3. Give each agent one workstream prompt from `docs/codex/workstreams/` and keep it inside that boundary.
 4. Each agent traces its own execution path, tests its changes, and reports shared interfaces or dependencies.
 5. Use the project `explorer`, `reviewer`, and `test-reviewer` subagents for read-only evidence on meaningful changes.
 6. Review each worktree diff yourself before integration; a clean worktree is not proof that behavior is correct.
 7. Integrate branches deliberately, in dependency order, from the integration checkout.
 8. Refresh or rebase cross-worktree branches only when you choose; agents must not do that automatically.
+9. Publish each cohesive workstream as a GitHub pull request. Keep verification,
+   independent evaluation, review findings, and follow-up in the PR; merge only after the
+   applicable checks and final review are clear.
 
 Do not parallelize tasks that are simultaneously inventing both sides of the same unstable
 interface. Define and stabilize the shared contract, integrate it, then parallelize the
