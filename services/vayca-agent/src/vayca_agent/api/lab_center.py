@@ -161,6 +161,7 @@ def install_lab_center(app: Any, settings: Any) -> None:
         "/admin/lab/assets/app.js",
         "/admin/lab/assets/replanning.css",
         "/admin/lab/assets/replanning.js",
+        "/admin/lab/assets/mock-review.js",
         "/v1/admin/lab/auth/login",
         "/v1/admin/lab/auth/setup",
         "/v1/admin/lab/auth/reset",
@@ -178,6 +179,7 @@ def install_lab_center(app: Any, settings: Any) -> None:
         "/v1/admin/lab/scenario-versions",
         "/v1/admin/lab/auth/me",
         "/v1/admin/lab/auth/logout",
+        "/v1/admin/lab/mock-webhook",
     }
 
     @app.middleware("http")
@@ -198,8 +200,15 @@ def install_lab_center(app: Any, settings: Any) -> None:
                     member, session = await auth_service(request).resolve(request)
                     request.state.lab_member = member
                     request.state.lab_login_session = session
-                    if path not in member_paths and not path.startswith(
-                        ("/v1/admin/lab/runs", "/v1/admin/lab/scenario-versions")
+                    review_path = path.startswith("/v1/admin/lab/sessions/") and path.endswith(
+                        "/consumer-review"
+                    )
+                    if (
+                        path not in member_paths
+                        and not review_path
+                        and not path.startswith(
+                            ("/v1/admin/lab/runs", "/v1/admin/lab/scenario-versions")
+                        )
                     ):
                         owner(request)
                     if request.method == "POST" and (
@@ -254,6 +263,7 @@ def install_lab_center(app: Any, settings: Any) -> None:
     @router.get("/admin/lab/assets/app.js")
     @router.get("/admin/lab/assets/replanning.css")
     @router.get("/admin/lab/assets/replanning.js")
+    @router.get("/admin/lab/assets/mock-review.js")
     async def asset(request: Request) -> FileResponse:
         return FileResponse(STATIC / request.url.path.rsplit("/", 1)[1], headers=HEADERS)
 

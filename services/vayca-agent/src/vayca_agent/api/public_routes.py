@@ -13,6 +13,7 @@ def allowed(method: str, path: str) -> bool:
         "/admin/lab/advanced",
         "/admin/lab/assets/center.js",
         "/admin/lab/assets/center.css",
+        "/admin/lab/assets/mock-review.js",
         "/admin/lab/assets/login.js",
         "/v1/admin/lab/auth/options",
         "/v1/admin/lab/auth/me",
@@ -34,6 +35,7 @@ def allowed(method: str, path: str) -> bool:
         "/v1/admin/lab/scenario-versions",
         "/v1/admin/lab/members",
         "/v1/admin/lab/settings",
+        "/v1/admin/lab/mock-webhook",
     }:
         return True
     if method == "GET" and re.fullmatch(
@@ -115,6 +117,10 @@ def allowed(method: str, path: str) -> bool:
         )
         or re.fullmatch(
             r"/v1/admin/lab/jobs/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}",
+            path,
+        )
+        or re.fullmatch(
+            r"/v1/admin/lab/sessions/" + UUID_PATH + r"/consumer-review",
             path,
         )
     ):

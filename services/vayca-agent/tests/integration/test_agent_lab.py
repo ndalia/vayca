@@ -67,6 +67,36 @@ async def test_mock_trip_intake_is_durable_scoped_and_model_free(engine):  # noq
 
 
 @pytest.mark.asyncio
+async def test_mock_webhook_uses_the_durable_inbox_without_whatsapp(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender="mock:+15550000001"
+    )
+    session_id = UUID(session["session_id"])
+
+    queued = await lab.send_mock_webhook(
+        session_id,
+        sender="mock:+15550000001",
+        text="Plan my trip",
+        message_id="mock-message-1",
+        timestamp=datetime(2026, 9, 16, tzinfo=UTC),
+    )
+
+    assert queued["worker_trigger"]["status"] == "inline_evaluation"
+    assert (
+        await process(runtime, LAB_TENANT_ID, UUID(queued["work_id"]), evaluation_inline=True)
+        == "completed"
+    )
+    view = await lab.view(session_id)
+
+    assert view["transport"] == "mock-webhook"
+    assert view["mock_sender"] == "mock:+15550000001"
+    assert view["transcript"][0]["transport"] == "mock-webhook"
+
+
+@pytest.mark.asyncio
 async def test_daily_live_budget_blocks_after_recorded_model_cost(engine):  # noqa: F811
     factory = create_session_factory(engine)
     runtime = Runtime(ApplicationCoordinator(factory), graph=None)
