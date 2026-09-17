@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo/services/vayca-agent"
+exec uv run --frozen --python 3.12 python -m evals.gepa_optimization "$@"

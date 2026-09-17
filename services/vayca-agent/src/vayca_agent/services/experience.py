@@ -14,6 +14,8 @@ from sqlalchemy import func, select
 
 from vayca_agent.db.models import AgentRun, AgentStep, ModelCall, UserFeedback
 
+from .execution_trace import current_trace_id
+
 
 def _json_safe(value: Any) -> Any:
     if isinstance(value, Mapping):
@@ -81,6 +83,7 @@ class ExperienceStore:
                 router_version=router_version,
                 data_provenance={
                     "source": "vayca_runtime",
+                    "trace_id": current_trace_id(),
                     "created_at": datetime.now(UTC).isoformat(),
                 },
             )
@@ -191,6 +194,7 @@ class ExperienceStore:
                     error_code=response.error or _error_text(error),
                     metadata_json={
                         "routing": _json_safe(decision.as_dict()),
+                        "trace_id": current_trace_id(),
                         "tool_calls": _json_safe(getattr(response, "tool_calls", [])),
                         "provider_metadata": _json_safe(getattr(response, "provider_metadata", {})),
                         "prompt_version": metadata.get("prompt_version", "prompt-v1"),
@@ -417,6 +421,9 @@ def _run_projection(row: AgentRun) -> dict[str, Any]:
     return {
         "id": str(row.id),
         "task_type": row.task_type,
+        "prompt_version": row.prompt_version,
+        "policy_version": row.policy_version,
+        "router_version": row.router_version,
         "status": row.status,
         "initial_model": row.initial_model,
         "final_model": row.final_model,

@@ -1,0 +1,11 @@
+#!/usr/bin/env sh
+set -eu
+
+repo_dir=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
+cd "$repo_dir/services/vayca-agent"
+
+if [ -n "${PYTHON_BIN:-}" ]; then
+    exec "$PYTHON_BIN" -m evals.cli "$@"
+fi
+uv_cache_dir="${UV_CACHE_DIR:-/private/tmp/vayca-evals-uv-cache}"
+UV_CACHE_DIR="$uv_cache_dir" exec uv run --frozen --python 3.12 python -m evals.cli "$@"

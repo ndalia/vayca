@@ -117,6 +117,11 @@ class IdentifierFormatter(logging.Formatter):
         event = getattr(record, "vayca_event", None)
         if event in _EVENTS:
             data.update(event=event, **_fields(getattr(record, "vayca_fields", {})))
+        execution = getattr(record, "vayca_execution", None)
+        if isinstance(execution, dict):
+            from vayca_agent.services.execution_trace import execution_log_payload
+
+            data.update(event="agent_execution", execution=execution_log_payload(execution))
         if record.exc_info and record.exc_info[0]:
             data["error_type"] = record.exc_info[0].__name__
         return json.dumps(data, separators=(",", ":"))

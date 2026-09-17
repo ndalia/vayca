@@ -41,6 +41,7 @@ from vayca_agent.recommendation import (
 )
 from vayca_agent.recommendation.models import SightseeingPreferences
 
+from .execution_trace import traced_execution
 from .failure_recorder import record_failure, record_failure_observations
 from .planning_learning import derive_passive_planning_signals
 from .plans import agenda
@@ -616,6 +617,7 @@ def _with_failure_fixture(
     ]
 
 
+@traced_execution("vayca.trip_generation")
 async def recommend(
     coordinator,
     scope,

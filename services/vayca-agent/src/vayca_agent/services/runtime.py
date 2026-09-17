@@ -29,6 +29,7 @@ from vayca_agent.providers.registry import ProviderRegistry, build_provider_regi
 
 from .attachment_service import AttachmentService
 from .coordinator import ApplicationCoordinator, SessionFactory
+from .execution_trace import traced_execution
 from .local_extraction import AnyDocTextModel, RapidOCRTextModel
 from .reservation_extractor import (
     ReservationDocumentExtraction,
@@ -333,6 +334,7 @@ class Runtime:
             return envelope
         return await resolver(envelope)
 
+    @traced_execution("vayca.agent")
     async def _trip_query_reply(self, envelope: IncomingEnvelope) -> str | None:
         started = monotonic()
         record = getattr(self.coordinator, "record_telemetry", None)

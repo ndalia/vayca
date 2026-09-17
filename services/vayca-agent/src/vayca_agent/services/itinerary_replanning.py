@@ -15,9 +15,16 @@ from sqlalchemy import select
 
 from vayca_agent.db.models import Conversation, TripItem
 from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.domain.replan import (
+    ReplanDecisionMetadata,
+    ReplanItemDecision,
+    ReplanPreference,
+    ReplanStateChanges,
+)
 from vayca_agent.recommendation.geography import in_destination_or_day_trip
 from vayca_agent.recommendation.models import SightseeingPreferences
 
+from .execution_trace import record_trace, traced_execution
 from .itinerary_drafts import get_or_freeze_draft
 from .plans import (
     PlanConflict,
@@ -29,8 +36,9 @@ from .plans import (
     agenda,
     authorized_trip,
     save_plan,
+    validate_operation_binding,
 )
-from .sightseeing import build_day_draft, trip_days
+from .sightseeing import build_day_draft, fit_meal, trip_days
 
 
 class ReplanInput(BaseModel):
@@ -66,25 +74,47 @@ class ReplanIntent(BaseModel):
     less_walking: bool = False
     cheaper: bool = False
     running_late: bool = False
+    running_early: bool = False
     preserve_terms: list[str] = Field(default_factory=list, max_length=6)
     day_hint: str | None = None
     window_start: int | None = Field(default=None, ge=0, le=1440)
     window_end: int | None = Field(default=None, ge=0, le=1440)
     unexpected_spend: str | None = None
+    target_terms: list[str] = Field(default_factory=list, max_length=4)
+    requested_minute: int | None = Field(default=None, ge=0, le=1439)
 
 
 def _clean_term(value: str) -> str:
     return re.sub(r"\s+", " ", value.strip(" .,!?;:"))
 
 
-def is_replan_request(text: str) -> bool:
+def _positive_match(text: str, pattern: str) -> bool:
+    for match in re.finditer(pattern, text):
+        prefix = text[max(0, match.start() - 100) : match.start()]
+        clause = re.split(r"[.,;!?]|\b(?:but|however|and)\b", prefix)[-1]
+        if re.search(r"\b(?:not|never|don't|do not|no need)\b(?:\W+\w+){0,4}\W*$", clause):
+            continue
+        return True
+    return False
+
+
+def _looks_like_replan_request(text: str) -> bool:
     """Recognize only actionable state changes, not generic recommendation asks."""
 
     lowered = text.casefold().replace("’", "'")
-    return bool(
+    meal_change = bool(
+        re.search(r"\b(?:tonight|dinner|lunch|breakfast|at\s+\d{1,2}(?:h)?)\b", lowered)
+        and _target_terms(lowered, None)
+    )
+    return meal_change or bool(
         re.search(
-            r"\b(?:replan|re-plan|less walking|avoid walking|make .{0,25}easier|"
-            r"i(?:'m| am) tired|running late|running early|cheaper|lower spend|"
+            r"\b(?:replan|re-plan|less walking|avoid walking|no walking|without walking|"
+            r"(?:don't|do not)\s+(?:want\s+to\s+)?walk|"
+            r"(?:cannot|can't)\s+walk|walk\s+much|"
+            r"walk\s+(?:less|much)|"
+            r"make .{0,25}easier|i(?:'m| am) (?:tired|fatigued|exhausted)|"
+            r"fatigue|fatigued|exhausted|"
+            r"running late|running early|cheaper|lower spend|"
             r"unexpected spend|keep\s+(?:the\s+)?(?:dinner|lunch|breakfast|hotel|flight)|"
             r"keep .{0,50}(?:fixed|unchanged|as is|exactly\s+as\s+it\s+is))\b",
             lowered,
@@ -92,24 +122,38 @@ def is_replan_request(text: str) -> bool:
     )
 
 
+def is_replan_request(text: str) -> bool:
+    # Keep classification aligned with parsed negations while preserving the
+    # existing clarification path for an explicit, underspecified replan.
+    lowered = text.casefold().replace("’", "'")
+    return parse_replan_request(text) is not None or _positive_match(lowered, r"\bre-?plan\b")
+
+
 def parse_replan_request(text: str) -> ReplanIntent | None:
     """Parse bounded request-scoped constraints without changing saved preferences."""
 
-    if not is_replan_request(text):
+    if not _looks_like_replan_request(text):
         return None
     lowered = text.casefold().replace("’", "'")
     preserve_terms = []
     for match in re.finditer(
-        r"\bkeep\s+(?:the\s+)?(?P<term>dinner|lunch|breakfast|hotel|flight|[^,.!?;]{1,40})",
+        r"\bkeep(?:ing)?\s+(?:the\s+)?(?P<term>dinner|lunch|breakfast|hotel|flight|[^,.!?;]{1,40})",
         lowered,
     ):
         term = _clean_term(match.group("term"))
-        term = re.sub(r"\s+(?:fixed|unchanged|as is)$", "", term)
+        term = re.sub(r"\s+(?:fixed|unchanged|(?:exactly\s+)?as\s+(?:it\s+)?is)$", "", term)
         if term and term not in preserve_terms:
             preserve_terms.append(term)
     hint = None
+    action_day = re.search(
+        r"\b(?:re-?plan|change|repair)\s+(?:for\s+)?"
+        r"(today|tomorrow|\d{4}-\d{2}-\d{2}|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+        lowered,
+    )
     iso = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", lowered)
-    if iso:
+    if action_day:
+        hint = action_day.group(1)
+    elif iso:
         hint = iso.group(1)
     else:
         for value in ("today", "tomorrow"):
@@ -127,7 +171,7 @@ def parse_replan_request(text: str) -> ReplanIntent | None:
         window_start, window_end = 360, 720
     elif re.search(r"\b(?:this\s+)?afternoon\b", lowered):
         window_start, window_end = 720, 1080
-    elif re.search(r"\b(?:this\s+)?evening\b", lowered):
+    elif re.search(r"\b(?:this\s+)?(?:evening|tonight)\b", lowered):
         window_start, window_end = 1020, 1440
     spend = re.search(
         r"(?:spent|spend|unexpected(?:ly)?\s+spent|unexpected\s+spend)\s*"
@@ -140,18 +184,213 @@ def parse_replan_request(text: str) -> ReplanIntent | None:
         amount = spend.group(1) or spend.group(4)
         currency = spend.group(2) or {"$": "USD", "€": "EUR", "£": "GBP"}.get(spend.group(3), "")
         unexpected_spend = f"{amount} {currency}".strip()
+    requested_minute = _requested_minute(lowered)
+    target_terms = _target_terms(lowered, requested_minute)
+    negative_target = bool(
+        re.search(r"\b(?:don't|do not|never)\s+(?:want|need|like)\s+[a-z]", lowered)
+    )
+    tired = _positive_match(lowered, r"\b(?:tired|exhausted|fatigue|fatigued|hot)\b")
+    less_walking = bool(
+        re.search(
+            r"\b(?:less walking|avoid walking|no walking|without walking|easier|"
+            r"(?:don't|do not)\s+(?:want\s+to\s+)?walk|"
+            r"(?:cannot|can't)\s+walk|walk\s+(?:less|much))\b",
+            lowered,
+        )
+    )
+    cheaper = _positive_match(lowered, r"\b(?:cheaper|lower spend|budget)\b")
+    running_late = _positive_match(lowered, r"\brunning\s+late\b")
+    running_early = _positive_match(lowered, r"\brunning\s+early\b")
+    if negative_target and not any(
+        (
+            tired,
+            less_walking,
+            cheaper,
+            running_late,
+            running_early,
+            preserve_terms,
+            unexpected_spend,
+        )
+    ):
+        return None
+    has_replan_action = bool(
+        re.search(r"\b(?:replan|re-plan|repair|change|adjust|rearrange|redo)\b", lowered)
+    )
+    if window_start is not None and not any(
+        (
+            tired,
+            less_walking,
+            cheaper,
+            running_late,
+            running_early,
+            preserve_terms,
+            unexpected_spend,
+            target_terms,
+            requested_minute is not None,
+            has_replan_action,
+        )
+    ):
+        return None
+    if not any(
+        (
+            tired,
+            less_walking,
+            cheaper,
+            running_late,
+            running_early,
+            preserve_terms,
+            window_start is not None,
+            unexpected_spend,
+            target_terms,
+            requested_minute is not None,
+        )
+    ):
+        return None
     return ReplanIntent(
         raw=text,
-        tired=bool(re.search(r"\b(?:tired|exhausted|hot)\b", lowered)),
-        less_walking=bool(re.search(r"\b(?:less walking|avoid walking|easier)\b", lowered)),
-        cheaper=bool(re.search(r"\b(?:cheaper|lower spend|budget)\b", lowered)),
-        running_late=bool(re.search(r"\brunning\s+(?:late|early)\b", lowered)),
+        tired=tired,
+        less_walking=less_walking,
+        cheaper=cheaper,
+        running_late=running_late,
+        running_early=running_early,
         preserve_terms=preserve_terms,
         day_hint=hint,
         window_start=window_start,
         window_end=window_end,
         unexpected_spend=unexpected_spend,
+        target_terms=target_terms,
+        requested_minute=requested_minute,
     )
+
+
+def _requested_minute(text: str) -> int | None:
+    """Parse an explicit local clock without claiming a timezone or provider fact."""
+
+    match = re.search(
+        r"\bat\s+(?P<hour>\d{1,2})(?::(?P<minute>\d{2}))?\s*(?P<meridiem>[ap]m|h)?\b",
+        text,
+    )
+    if not match:
+        return None
+    hour = int(match.group("hour"))
+    minute = int(match.group("minute") or 0)
+    meridiem = match.group("meridiem")
+    if minute > 59:
+        return None
+    if meridiem == "h":
+        if hour > 23:
+            return None
+    elif meridiem:
+        if hour < 1 or hour > 12:
+            return None
+        hour = hour % 12 + (12 if meridiem == "pm" else 0)
+    elif hour > 23:
+        return None
+    return hour * 60 + minute
+
+
+def _target_terms(text: str, requested_minute: int | None) -> list[str]:
+    """Extract a short food/place target while leaving broad recommendation text alone."""
+
+    candidates: list[str] = []
+    if requested_minute is not None:
+        before_clock = re.search(
+            r"\b(?P<term>[a-z][a-z0-9 &'/-]{1,50}?)\s+at\s+\d{1,2}(?::\d{2})?\s*(?:[ap]m|h)?\b",
+            text,
+        )
+        if before_clock:
+            if re.search(
+                r"\b(?:don't|do not|never)\s+(?:want|need|like)\s+[^,.!?;]{0,60}\bat\b",
+                text,
+            ):
+                before_clock = None
+        if before_clock:
+            candidate = before_clock.group("term")
+            lowered_candidate = candidate.casefold()
+            for marker in (
+                "in the mood for ",
+                "switch to ",
+                "craving ",
+                "crave ",
+                "wanting ",
+                "want ",
+                "prefer ",
+                "eat ",
+            ):
+                marker_at = lowered_candidate.rfind(marker)
+                if marker_at >= 0:
+                    candidate = candidate[marker_at + len(marker) :]
+                    break
+            candidates.append(candidate)
+    for match in re.finditer(
+        r"\b(?:(?:craving|crave)\s+|(?:in\s+the\s+mood\s+for|switch\s+to)\s+|"
+        r"want(?:ing)?\s+(?!to\s+(?:walk|change|replan)|less\s+walking))(?P<term>"
+        r"[a-z][a-z0-9 &'/-]{1,40}?)(?=\s+(?:at|around|for|tonight|today|"
+        r"this\s+evening|tomorrow)\b|[,.!?]|$)",
+        text,
+    ):
+        if re.search(r"\b(?:don't|do not|never)\s*$", text[: match.start()]):
+            continue
+        candidates.append(match.group("term"))
+    cleaned: list[str] = []
+    stop_words = {
+        "a",
+        "an",
+        "at",
+        "for",
+        "lunch",
+        "dinner",
+        "eat",
+        "meal",
+        "please",
+        "restaurant",
+        "some",
+        "switch",
+        "the",
+        "to",
+        "want",
+    }
+    non_target_words = {
+        "afternoon",
+        "anything",
+        "change",
+        "day",
+        "easier",
+        "evening",
+        "morning",
+        "plan",
+        "quiet",
+        "quieter",
+        "route",
+        "schedule",
+        "trip",
+        "travel",
+        "planning",
+        "book",
+        "booking",
+        "reserve",
+        "reservation",
+        "see",
+        "visit",
+        "something",
+        "walking",
+        "walk",
+    }
+    for candidate in candidates:
+        candidate = _clean_term(candidate)
+        words = candidate.split()
+        while words and words[0] in stop_words:
+            words.pop(0)
+        while words and words[-1] in stop_words:
+            words.pop()
+        value = " ".join(words)
+        if re.search(r"\b(?:walk|walking|hike|hiking|trek|trekking)\b", value):
+            continue
+        if any(word in non_target_words for word in words):
+            continue
+        if value and value not in cleaned and value not in {"this", "that", "it"}:
+            cleaned.append(value)
+    return cleaned[:4]
 
 
 def _local_day(item: Mapping[str, Any], timezone: str) -> str | None:
@@ -189,6 +428,370 @@ def _title_matches(item: Mapping[str, Any], terms: list[str]) -> bool:
         any(word in title for word in re.findall(r"[a-z0-9]+", term) if word not in ignored)
         for term in terms
     )
+
+
+def _local_end(item: Mapping[str, Any], timezone: str) -> datetime | None:
+    value = item.get("ends_local")
+    if value:
+        try:
+            return datetime.fromisoformat(str(value))
+        except ValueError:
+            return None
+    value = item.get("ends_at")
+    if value:
+        try:
+            return (
+                datetime.fromisoformat(str(value))
+                .astimezone(ZoneInfo(timezone))
+                .replace(tzinfo=None)
+            )
+        except (TypeError, ValueError):
+            return None
+    return None
+
+
+def _walking_heavy(item: Mapping[str, Any]) -> bool:
+    mode = str(item.get("travel_mode") or "").casefold()
+    duration = item.get("walking_minutes")
+    if duration is not None:
+        try:
+            # A known short walk is evidence that this item is unaffected by a
+            # broad fatigue request, even when its title says "walk".
+            return float(duration) > 15
+        except (TypeError, ValueError):
+            pass
+    searchable = " ".join(
+        str(item.get(key) or "") for key in ("title", "kind", "location", "note")
+    ).casefold()
+    explicit = bool(re.search(r"\b(?:walk|walking|hike|hiking|trek|trekking)\b", searchable))
+    if explicit:
+        return True
+    if mode != "walking":
+        return False
+    duration = item.get("travel_minutes")
+    if duration is not None:
+        try:
+            return float(duration) > 15
+        except (TypeError, ValueError):
+            pass
+    # A walking mode without a duration remains a candidate, with the
+    # uncertainty carried by the downstream route evidence.
+    return True
+
+
+def _option_matches_terms(option: Mapping[str, Any], terms: list[str]) -> bool:
+    searchable = " ".join(
+        str(option.get(key) or "")
+        for key in ("title", "kind", "location", "description", "reason", "cuisines", "categories")
+    ).casefold()
+    return any(
+        all(word in searchable for word in re.findall(r"[a-z0-9]+", term)) for term in terms if term
+    )
+
+
+def _travel_unverified(source: Any) -> bool:
+    value = str(source or "")
+    return value in {"unknown_transfer", "unverified"} or value.startswith("estimated_")
+
+
+def _meal_window(intent: ReplanIntent) -> tuple[int, int] | None:
+    """A meal's scope is independent of an explicit walking period in the same message."""
+    text = intent.raw.casefold()
+    if re.search(r"\b(?:tonight|(?:for|at|around)\s+dinner)\b", text):
+        return 1020, 1440
+    if re.search(r"\b(?:for|at|around)\s+lunch\b", text):
+        return 660, 960
+    if re.search(r"\b(?:for|at|around)\s+breakfast\b", text):
+        return 360, 660
+    if intent.window_start is not None:
+        return intent.window_start, intent.window_end or 1440
+    return None
+
+
+def _target_meal_matches(
+    item: Mapping[str, Any], intent: ReplanIntent, item_minute: int | None
+) -> bool:
+    """Limit a food target to its requested meal window when one is explicit."""
+
+    if intent.requested_minute is not None:
+        return item_minute is not None and abs(item_minute - intent.requested_minute) <= 90
+    window = _meal_window(intent)
+    if window is not None:
+        return item_minute is not None and window[0] <= item_minute < window[1]
+    return True
+
+
+def _preference_state(intent: ReplanIntent) -> list[ReplanPreference]:
+    preferences: list[ReplanPreference] = []
+
+    def add(key: str, value: str, strength: Literal["hard", "strong", "soft"]):
+        preferences.append(
+            ReplanPreference(
+                key=key,
+                value=value,
+                strength=strength,
+                scope="request",
+                source="user_request",
+            )
+        )
+
+    if intent.tired:
+        add("energy", "tired", "strong")
+    if intent.less_walking:
+        add("walking", "avoid", "hard")
+    if intent.cheaper:
+        add("budget", "lower", "strong")
+    if intent.running_late:
+        add("timing", "running_late", "strong")
+    if intent.running_early:
+        add("timing", "running_early", "strong")
+    for term in intent.target_terms:
+        add("target", term, "strong")
+    if intent.requested_minute is not None:
+        add(
+            "local_time",
+            f"{intent.requested_minute // 60:02d}:{intent.requested_minute % 60:02d}",
+            "strong",
+        )
+    for term in intent.preserve_terms:
+        add("preserve", term, "hard")
+    if intent.unexpected_spend:
+        add("unexpected_spend", intent.unexpected_spend, "soft")
+    return preferences
+
+
+def _decision_dependencies(intent: ReplanIntent) -> list[str]:
+    dependencies = []
+    if intent.tired:
+        dependencies.append("preference:energy")
+    if intent.less_walking:
+        dependencies.append("preference:walking")
+    if intent.cheaper:
+        dependencies.append("preference:budget")
+    if intent.running_late:
+        dependencies.append("preference:timing")
+    if intent.running_early:
+        dependencies.append("preference:timing")
+    if intent.target_terms:
+        dependencies.append("preference:target")
+    if intent.requested_minute is not None:
+        dependencies.append("preference:local_time")
+    if intent.preserve_terms:
+        dependencies.append("constraint:preserve")
+    return dependencies
+
+
+def _item_dependency_names(reason: str, intent: ReplanIntent) -> list[str]:
+    """Return only the request dependencies that explain one item decision."""
+
+    if reason == "walking_constraint":
+        return [
+            dependency
+            for dependency, enabled in (
+                ("preference:energy", intent.tired),
+                ("preference:walking", intent.less_walking),
+            )
+            if enabled
+        ]
+    if reason == "target_meal":
+        return [
+            dependency
+            for dependency, enabled in (
+                ("preference:target", bool(intent.target_terms)),
+                ("preference:local_time", intent.requested_minute is not None),
+            )
+            if enabled
+        ]
+    if reason == "requested_meal_time":
+        return ["preference:local_time"]
+    if reason == "budget_preference":
+        return ["preference:budget"]
+    if reason == "downstream_timing":
+        return ["preference:timing"]
+    if reason == "requested_window":
+        return ["constraint:window"]
+    return []
+
+
+def _item_decisions(
+    view, day: str, intent: ReplanIntent, now: datetime
+) -> list[ReplanItemDecision]:
+    timezone = view["trip"]["timezone"]
+    local_now = now.astimezone(ZoneInfo(timezone)).replace(tzinfo=None)
+    decisions: list[ReplanItemDecision] = []
+    for item in view["items"]:
+        if _local_day(item, timezone) != day or item.get("status") == "cancelled":
+            continue
+        item_id = str(item.get("id") or "")
+        if not item_id:
+            continue
+        fixed = (
+            not item.get("editable")
+            or item.get("status") == "booked"
+            or item.get("kind") == "flight"
+        )
+        start = None
+        if item.get("starts_local"):
+            try:
+                start = datetime.fromisoformat(str(item["starts_local"]))
+            except ValueError:
+                pass
+        item_minute = _local_minute(item, timezone)
+        end = _local_end(item, timezone)
+        if item.get("status") in {"completed", "in_progress"}:
+            decisions.append(
+                ReplanItemDecision(
+                    item_id=item_id,
+                    decision="preserved",
+                    reason=str(item["status"]),
+                    dependencies=["item:status"],
+                )
+            )
+            continue
+        if start and start <= local_now:
+            if end and end > local_now:
+                reason = "in_progress"
+            else:
+                reason = "completed"
+            decisions.append(
+                ReplanItemDecision(
+                    item_id=item_id,
+                    decision="preserved",
+                    reason=reason,
+                    dependencies=["item:time"],
+                )
+            )
+            continue
+        if fixed:
+            reason = "fixed_commitment"
+            if (
+                intent.target_terms
+                and item.get("kind") == "dining"
+                and _target_meal_matches(item, intent, item_minute)
+            ):
+                reason = "fixed_commitment_requested_target_unavailable"
+            decisions.append(
+                ReplanItemDecision(
+                    item_id=item_id,
+                    decision="preserved",
+                    reason=reason,
+                    dependencies=["item:commitment"],
+                )
+            )
+            continue
+        if _title_matches(item, intent.preserve_terms):
+            decisions.append(
+                ReplanItemDecision(
+                    item_id=item_id,
+                    decision="preserved",
+                    reason="explicitly_preserved",
+                    dependencies=["constraint:preserve"],
+                )
+            )
+            continue
+
+        in_window = (
+            intent.window_start is None
+            or item_minute is None
+            or intent.window_start <= item_minute < (intent.window_end or 1440)
+        )
+        reasons: list[tuple[str, str]] = []
+        if (intent.tired or intent.less_walking) and _walking_heavy(item):
+            reasons.append(("walking_constraint", "preference:walking"))
+        target_meal_matches = _target_meal_matches(item, intent, item_minute)
+        if intent.target_terms and item.get("kind") == "dining" and target_meal_matches:
+            reasons.append(("target_meal", "preference:target"))
+        if (
+            intent.requested_minute is not None
+            and item.get("kind") == "dining"
+            and target_meal_matches
+        ):
+            reasons.append(("requested_meal_time", "preference:local_time"))
+        if intent.cheaper and item.get("kind") in {"dining", "activity"}:
+            reasons.append(("budget_preference", "preference:budget"))
+        if intent.running_late and start and start >= local_now:
+            reasons.append(("downstream_timing", "preference:timing"))
+        if (
+            not reasons
+            and intent.window_start is not None
+            and in_window
+            and not any(
+                (
+                    intent.tired,
+                    intent.less_walking,
+                    intent.cheaper,
+                    intent.running_late,
+                    intent.running_early,
+                    intent.target_terms,
+                    intent.requested_minute is not None,
+                )
+            )
+        ):
+            reasons.append(("requested_window", "constraint:window"))
+        if reasons:
+            reason, dependency = reasons[0]
+            meal_reason = reason in {"target_meal", "requested_meal_time"}
+            separate_meal_scope = bool(
+                intent.target_terms
+                and not re.search(r"\b(?:morning|afternoon|evening)\b", intent.raw.casefold())
+            )
+            window_required = not meal_reason and not (
+                reason == "walking_constraint" and separate_meal_scope
+            )
+            if window_required and not in_window:
+                reasons = []
+        if reasons:
+            decisions.append(
+                ReplanItemDecision(
+                    item_id=item_id,
+                    decision="affected",
+                    reason=reason,
+                    dependencies=_item_dependency_names(reason, intent),
+                )
+            )
+        else:
+            decisions.append(
+                ReplanItemDecision(
+                    item_id=item_id,
+                    decision="unaffected",
+                    reason="no_changed_dependency",
+                    dependencies=[],
+                )
+            )
+    return decisions
+
+
+def _state_changes(
+    view, day: str, intent: ReplanIntent, now: datetime
+) -> tuple[ReplanStateChanges, ReplanDecisionMetadata]:
+    decisions = _item_decisions(view, day, intent, now)
+    affected = [item for item in decisions if item.decision == "affected"]
+    unaffected = [item for item in decisions if item.decision == "unaffected"]
+    preserved = [item for item in decisions if item.decision == "preserved"]
+    unsatisfied = [
+        item for item in preserved if item.reason == "fixed_commitment_requested_target_unavailable"
+    ]
+    unsupported = []
+    if intent.unexpected_spend:
+        unsupported.append("unexpected_spend_requires_budget_policy")
+    if intent.running_early:
+        unsupported.append("running_early_requires_forward_schedule_policy")
+    state = ReplanStateChanges(
+        preferences=_preference_state(intent),
+        affected=affected,
+        unaffected=unaffected,
+        preserved=preserved,
+        unsatisfied=unsatisfied,
+        unsupported=unsupported,
+    )
+    metadata = ReplanDecisionMetadata(
+        dependencies=_decision_dependencies(intent),
+        decisions_evaluated=len(decisions),
+        decisions_invalidated=len(affected),
+        decisions_preserved=len(unaffected) + len(preserved),
+        decisions=decisions,
+    )
+    return state, metadata
 
 
 def _resolve_day(view, intent: ReplanIntent, now: datetime, requested: date | None) -> str | None:
@@ -237,32 +840,10 @@ def _resolve_day(view, intent: ReplanIntent, now: datetime, requested: date | No
 def _affected_items(
     view, day: str, intent: ReplanIntent, now: datetime
 ) -> tuple[list[dict], list[dict]]:
-    timezone = view["trip"]["timezone"]
-    local_now = now.astimezone(ZoneInfo(timezone)).replace(tzinfo=None)
-    affected, preserved = [], []
-    for item in view["items"]:
-        if _local_day(item, timezone) != day or item.get("status") == "cancelled":
-            continue
-        fixed = (
-            not item.get("editable")
-            or item.get("status") == "booked"
-            or item.get("kind") == "flight"
-        )
-        start = datetime.fromisoformat(item["starts_local"]) if item.get("starts_local") else None
-        past = bool(start and start < local_now)
-        protected = fixed or past or _title_matches(item, intent.preserve_terms)
-        minute = _local_minute(item, timezone)
-        in_window = (
-            intent.window_start is None
-            or minute is None
-            or intent.window_start <= minute < (intent.window_end or 1440)
-        )
-        if protected or not in_window:
-            preserved.append(item)
-        elif item.get("editable") and item.get("status") not in {"booked", "cancelled"}:
-            affected.append(item)
-        else:
-            preserved.append(item)
+    decisions = _item_decisions(view, day, intent, now)
+    by_id = {str(item.get("id")): item for item in view["items"]}
+    affected = [by_id[item.item_id] for item in decisions if item.decision == "affected"]
+    preserved = [by_id[item.item_id] for item in decisions if item.decision != "affected"]
     return affected, preserved
 
 
@@ -282,6 +863,12 @@ def _day_view(
     timezone = view["trip"]["timezone"]
     local_now = now.astimezone(ZoneInfo(timezone))
     start = intent.window_start
+    end = intent.window_end
+    if intent.requested_minute is not None:
+        start = max(start or 0, intent.requested_minute)
+        # Meal options use a one-hour deterministic visit estimate. The narrow
+        # window keeps a requested local clock from drifting to another meal slot.
+        end = min(end or 1440, intent.requested_minute + 90)
     if local_now.date().isoformat() == day:
         start = max(start or 0, local_now.hour * 60 + local_now.minute)
     if start:
@@ -293,10 +880,10 @@ def _day_view(
                 "status": "booked",
                 "editable": False,
                 "starts_local": _clock(day, 0),
-                "ends_local": _clock(day, start),
+                "ends_local": _clock(day, max(0, start - 30)),
             }
         )
-    if intent.window_end is not None and intent.window_end < 1440:
+    if end is not None and end < 1440:
         bounded.append(
             {
                 "id": "replan-window-after",
@@ -304,7 +891,7 @@ def _day_view(
                 "kind": "transit",
                 "status": "booked",
                 "editable": False,
-                "starts_local": _clock(day, intent.window_end),
+                "starts_local": _clock(day, min(1439, end + 30)),
                 "ends_local": _clock(day, 1439),
             }
         )
@@ -325,6 +912,15 @@ def _preferences(
             walking_style="clustered",
             metro_preference="hot_tired",
         )
+    if intent.target_terms:
+        meal_window = _meal_window(intent)
+        dinner_target = (meal_window is not None and meal_window[0] >= 1020) or (
+            intent.requested_minute is not None and intent.requested_minute >= 1020
+        )
+        updates.update(
+            food_preferences=" ".join(intent.target_terms)[:200],
+            meal_slots=["dinner" if dinner_target else "lunch"],
+        )
     if intent.running_late:
         updates["stops_per_day"] = max(1, preferences.stops_per_day - 1)
     if variant == "lighter":
@@ -344,6 +940,8 @@ def _candidate_options(
             for option in values
             if not isinstance(option.get("price_level"), int) or option["price_level"] <= 2
         ]
+    if intent.target_terms:
+        values.sort(key=lambda option: not _option_matches_terms(option, intent.target_terms))
     return values
 
 
@@ -367,7 +965,7 @@ def _plan_for_stop(
     note = str(option.get("reason") or "")
     if stop.get("hours_status") == "unknown":
         note = (note + " Opening hours need checking for this date.").strip()
-    if stop.get("travel_source") == "unknown_transfer":
+    if _travel_unverified(stop.get("travel_source")):
         note = (note + " Travel time is an estimate until you confirm the route.").strip()
     return PlanInput(
         title=str(option.get("title") or "Suggested stop")[:200],
@@ -433,6 +1031,40 @@ def _source_urls(plans: list[Mapping[str, Any]]) -> list[str]:
     )
 
 
+def _item_time_window(item: Mapping[str, Any], timezone: str) -> tuple[int, int] | None:
+    start = _local_minute(item, timezone)
+    if start is None:
+        return None
+    end = _local_end(item, timezone)
+    end_minute = end.hour * 60 + end.minute if end else start + 60
+    return max(0, start - 60), min(1440, end_minute + 60)
+
+
+def _replacement_in_scope(
+    stop: Mapping[str, Any],
+    kind: str,
+    affected: list[Mapping[str, Any]],
+    intent: ReplanIntent,
+    timezone: str,
+) -> bool:
+    minute = _local_minute(stop, timezone)
+    if minute is None:
+        return False
+    if kind == "dining" and intent.target_terms:
+        if intent.requested_minute is not None:
+            return minute == intent.requested_minute
+        window = _meal_window(intent)
+        if window is not None:
+            return window[0] <= minute < window[1]
+    windows = [
+        window
+        for item in affected
+        if (item.get("kind") if item.get("kind") in {"dining", "activity"} else "activity") == kind
+        and (window := _item_time_window(item, timezone)) is not None
+    ]
+    return any(start <= minute < end for start, end in windows)
+
+
 def _build_option(
     options: list[dict[str, Any]],
     view,
@@ -445,23 +1077,92 @@ def _build_option(
     proposal_id: str,
     now: datetime,
 ) -> dict[str, Any] | None:
+    if not affected:
+        return None
     preferences = _preferences(draft["itinerary"]["preferences"], intent, variant)
+    # Keep the replacement budget tied to invalidated items while accounting for
+    # preserved activities that the day scheduler counts against its capacity.
+    # A preserved dinner must not consume the only replacement slot for a
+    # walking item, but it also must not create extra replacement activities.
+    preserved_occupancy = sum(
+        item.get("kind")
+        not in (
+            {"hotel", "transit", "dining"} if preferences.include_meals else {"hotel", "transit"}
+        )
+        for item in preserved
+    )
+    preferences = preferences.model_copy(
+        update={"stops_per_day": min(6, max(1, len(affected) + preserved_occupancy))}
+    )
     itinerary = build_day_draft(options, _day_view(view, day, preserved, intent, now), preferences)
     record = next((item for item in itinerary["days"] if item["date"] == day), None)
     if record is None:
         return None
     timezone = view["trip"]["timezone"]
     local_now = now.astimezone(ZoneInfo(timezone)).replace(tzinfo=None)
+    schedule = list(record.get("schedule") or [])
+    required_target = bool(
+        intent.target_terms and any(item.get("kind") == "dining" for item in affected)
+    )
+    if required_target and not any(
+        type(stop.get("option_index")) is int
+        and 0 <= stop["option_index"] < len(options)
+        and options[stop["option_index"]].get("kind") == "dining"
+        and _option_matches_terms(options[stop["option_index"]], intent.target_terms)
+        for stop in schedule
+    ):
+        target_meals = [
+            index
+            for index, option in enumerate(options)
+            if option.get("kind") == "dining" and _option_matches_terms(option, intent.target_terms)
+        ]
+        if target_meals:
+            meal = fit_meal(
+                options,
+                target_meals,
+                schedule,
+                day,
+                [item for item in preserved if item.get("status") != "cancelled"],
+                timezone,
+                preferences,
+                preferences.meal_slots[0] if preferences.meal_slots else "lunch",
+            )
+            if meal and (
+                intent.requested_minute is None
+                or _local_minute(meal, timezone) == intent.requested_minute
+            ):
+                meal["timezone"] = timezone
+                schedule.append(meal)
+                schedule.sort(key=lambda stop: stop["starts_local"])
+    limits: dict[str, int] = {}
+    for item in affected:
+        kind = str(item.get("kind") or "activity")
+        limits[kind] = limits.get(kind, 0) + 1
     plans = []
-    for stop in record.get("schedule") or []:
+    for stop in schedule:
         index = stop.get("option_index")
         if type(index) is not int or not 0 <= index < len(options):
             continue
         if datetime.fromisoformat(str(stop["starts_local"])) < local_now:
             continue
+        option = options[index]
+        kind = option.get("kind") if option.get("kind") in {"dining", "activity"} else "activity"
+        if limits and not limits.get(kind):
+            continue
+        if (
+            intent.target_terms
+            and kind == "dining"
+            and not _option_matches_terms(option, intent.target_terms)
+        ):
+            continue
+        if not _replacement_in_scope(stop, kind, affected, intent, timezone):
+            continue
+        if intent.requested_minute is not None and kind == "dining":
+            if _local_minute(stop, timezone) != intent.requested_minute:
+                continue
         plans.append(
             _plan_for_stop(
-                options[index],
+                option,
                 stop,
                 day=day,
                 draft=draft,
@@ -469,7 +1170,12 @@ def _build_option(
                 proposal_id=proposal_id,
             )
         )
-    if not plans and not affected:
+        limits[kind] = max(0, limits.get(kind, 0) - 1)
+    has_target = any(
+        plan.get("kind") == "dining" and _option_matches_terms(plan, intent.target_terms)
+        for plan in plans
+    )
+    if required_target and not has_target:
         return None
     changes = {
         "removed": [item["title"] for item in affected],
@@ -480,7 +1186,7 @@ def _build_option(
     unknowns = []
     if any(plan["provenance"].get("hours_status") == "unknown" for plan in plans):
         unknowns.append("Opening hours are not confirmed for the date.")
-    if any(plan["provenance"].get("travel_source") == "unknown_transfer" for plan in plans):
+    if any(_travel_unverified(plan["provenance"].get("travel_source")) for plan in plans):
         unknowns.append("Travel time is estimated until the route is checked.")
     if intent.cheaper and not all(
         isinstance(options[index].get("price_level"), int) and options[index]["price_level"] <= 2
@@ -504,6 +1210,7 @@ def _build_option(
     }
 
 
+@traced_execution("vayca.replan")
 async def create_replan_proposal(
     repo,
     conversation: Conversation,
@@ -538,6 +1245,17 @@ async def create_replan_proposal(
         fallback=(conversation.metadata_json or {}).get("recommendation_options"),
     )
     if not draft or not isinstance(draft.get("itinerary"), Mapping):
+        state_changes = ReplanStateChanges(preferences=_preference_state(intent))
+        decision_metadata = ReplanDecisionMetadata(
+            dependencies=_decision_dependencies(intent),
+        )
+        record_trace("context.update", state_changes=len(state_changes.preferences))
+        record_trace(
+            "invalidation.resolve",
+            decisions_evaluated=0,
+            decisions_invalidated=0,
+            decisions_preserved=0,
+        )
         proposal = {
             "schema": "itinerary-replan.v1",
             "proposal_id": str(uuid4()),
@@ -548,6 +1266,9 @@ async def create_replan_proposal(
             "day": data.day.isoformat() if data.day else None,
             "options": [],
             "reason": "Build a sourced day draft first so I can replan without inventing places.",
+            "state_changes": state_changes.model_dump(mode="json", by_alias=True),
+            "decision_metadata": decision_metadata.model_dump(mode="json", by_alias=True),
+            "unsupported_intents": state_changes.unsupported,
             "created_at": current.isoformat(),
             "expires_at": (current + timedelta(hours=2)).isoformat(),
         }
@@ -557,6 +1278,14 @@ async def create_replan_proposal(
     if day is None:
         raise ValueError("Which trip day should I change? Include a date or weekday.")
     affected, preserved = _affected_items(view, day, intent, current)
+    state_changes, decision_metadata = _state_changes(view, day, intent, current)
+    record_trace("context.update", state_changes=len(state_changes.preferences))
+    record_trace(
+        "invalidation.resolve",
+        decisions_evaluated=decision_metadata.decisions_evaluated,
+        decisions_invalidated=decision_metadata.decisions_invalidated,
+        decisions_preserved=decision_metadata.decisions_preserved,
+    )
     destination = view["trip"].get("destination")
     options = [
         option
@@ -586,7 +1315,49 @@ async def create_replan_proposal(
         }:
             option["id"] = f"option-{len(built) + 1}"
             built.append(option)
-    if affected:
+    target_affected = bool(
+        intent.target_terms and any(item.get("kind") == "dining" for item in affected)
+    )
+    target_available = any(
+        option.get("kind") == "dining" and _option_matches_terms(option, intent.target_terms)
+        for option in options
+    )
+    target_planned = any(
+        any(
+            plan.get("kind") == "dining" and _option_matches_terms(plan, intent.target_terms)
+            for plan in option.get("plans") or []
+        )
+        for option in built
+    )
+    if target_affected and not target_available:
+        state_changes.unsatisfied = [
+            *state_changes.unsatisfied,
+            *[
+                ReplanItemDecision(
+                    item_id=str(item["id"]),
+                    decision="affected",
+                    reason="requested_target_not_sourced",
+                    dependencies=["preference:target"],
+                )
+                for item in affected
+                if item.get("kind") == "dining"
+            ],
+        ]
+    elif target_affected and not target_planned:
+        state_changes.unsatisfied = [
+            *state_changes.unsatisfied,
+            *[
+                ReplanItemDecision(
+                    item_id=str(item["id"]),
+                    decision="affected",
+                    reason="requested_target_does_not_fit",
+                    dependencies=["preference:target", "constraint:opening_hours"],
+                )
+                for item in affected
+                if item.get("kind") == "dining"
+            ],
+        ]
+    if affected and not target_affected:
         built.append(
             {
                 "id": f"option-{len(built) + 1}",
@@ -616,6 +1387,9 @@ async def create_replan_proposal(
         "request": intent.model_dump(mode="json"),
         "affected_item_ids": [item["id"] for item in affected],
         "preserved_item_ids": [item["id"] for item in preserved],
+        "state_changes": state_changes.model_dump(mode="json", by_alias=True),
+        "decision_metadata": decision_metadata.model_dump(mode="json", by_alias=True),
+        "unsupported_intents": state_changes.unsupported,
         "options": built[:3],
         "reason": None
         if built
@@ -637,7 +1411,10 @@ async def create_replan_proposal(
             "day": day,
             "input_revision": view["trip"].get("revision"),
             "affected_item_ids": proposal["affected_item_ids"],
+            "preserved_item_ids": proposal["preserved_item_ids"],
             "option_ids": [option["id"] for option in built],
+            "state_changes": proposal["state_changes"],
+            "decision_metadata": proposal["decision_metadata"],
             "provenance": (draft.get("provenance") or {}),
         },
     )
@@ -698,6 +1475,13 @@ async def apply_replan(
     """Atomically replace only future VAYCA-managed items under the proposal revision."""
 
     decision = await authorized_trip(repo, tenant_id, user_id, trip_id, required="edit")
+    validate_operation_binding(
+        data,
+        trip_id=trip_id,
+        user_id=user_id,
+        access_id=decision["access_id"],
+        access_mode=decision["mode"],
+    )
     trip = decision["trip"]
     await repo.session.refresh(trip, with_for_update=True)
     rows = list(
@@ -770,13 +1554,24 @@ async def apply_replan(
     affected_ids = {str(item_id) for item_id in affected_values}
     current_by_id = {str(row.id): row for row in rows}
     affected = [current_by_id[item_id] for item_id in affected_ids if item_id in current_by_id]
-    if len(affected) != len(affected_ids) or any(_is_fixed(row) for row in affected):
-        raise PlanConflict("A protected itinerary item changed. Request fresh alternatives.")
+    preserved_ids = {str(item_id) for item_id in preserved_values}
+    if preserved_ids & affected_ids or not preserved_ids.issubset(current_by_id):
+        raise PlanConflict("A preserved itinerary item changed. Request fresh alternatives.")
+    acceptance_time = datetime.now(UTC)
+    if len(affected) != len(affected_ids) or any(
+        _is_fixed(row)
+        or row.starts_at is None
+        or row.starts_at.tzinfo is None
+        or row.starts_at <= acceptance_time
+        or (row.metadata_json or {}).get("plan_status") in {"completed", "in_progress"}
+        for row in affected
+    ):
+        raise PlanConflict(
+            "An affected item is no longer editable and future. Request fresh alternatives."
+        )
     day = str(proposal.get("day") or "")
     plans = option.get("plans") if isinstance(option.get("plans"), list) else []
-    _validate_plans(
-        plans, rows, affected_ids, now=datetime.now(UTC), timezone=trip.timezone, day=day
-    )
+    _validate_plans(plans, rows, affected_ids, now=acceptance_time, timezone=trip.timezone, day=day)
     related_ids = affected_ids | {str(item_id) for item_id in preserved_values}
     snapshot_rows = [row for row in rows if str(row.id) in related_ids]
     if not snapshot_rows and plans:
@@ -848,6 +1643,8 @@ async def apply_replan(
             "cancelled_item_ids": sorted(affected_ids),
             "created_item_ids": [item["id"] for item in created],
             "preserved_item_ids": sorted(set(preserved_values)),
+            "state_changes": proposal.get("state_changes") or {},
+            "decision_metadata": proposal.get("decision_metadata") or {},
             "undoable": True,
             "snapshot": snapshot,
             "provenance": {
@@ -864,6 +1661,7 @@ async def apply_replan(
         "after_revision": after_revision.isoformat(),
         "undoable": True,
         "already_applied": False,
+        "state_changes": proposal.get("state_changes") or {},
     }
     metadata["replan_proposal"] = {
         **dict(proposal),
@@ -916,8 +1714,12 @@ def replan_text(proposal: Mapping[str, Any]) -> str:
 
 __all__ = [
     "ReplanAccept",
+    "ReplanDecisionMetadata",
     "ReplanInput",
     "ReplanIntent",
+    "ReplanItemDecision",
+    "ReplanPreference",
+    "ReplanStateChanges",
     "apply_replan",
     "create_replan_proposal",
     "is_replan_request",

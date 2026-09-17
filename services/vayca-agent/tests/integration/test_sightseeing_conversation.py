@@ -738,7 +738,7 @@ async def test_new_trip_date_reply_uses_pending_destination(engine):  # noqa: F8
 
 
 @pytest.mark.asyncio
-async def test_replan_proposal_accept_refresh_followup_and_undo(engine):  # noqa: F811
+async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypatch):  # noqa: F811
     import json
 
     from vayca_agent.recommendation.models import SightseeingPreferences
@@ -862,8 +862,48 @@ async def test_replan_proposal_accept_refresh_followup_and_undo(engine):  # noqa
         expected_revision=datetime.fromisoformat(proposal["input_revision"]),
         request_id=uuid4(),
     )
+    from copy import deepcopy
+
+    from vayca_agent.db.repositories import TenantScopeError
+    from vayca_agent.services import itinerary_replanning
+    from vayca_agent.services.plans import PlanConflict
+
     async with UnitOfWork(factory) as uow:
         row = await uow.session.get(Conversation, message.conversation_id)
+        with pytest.raises(TenantScopeError):
+            await apply_replan(
+                uow.repo,
+                tenant,
+                owner,
+                trip.id,
+                row,
+                accept.model_copy(update={"actor_user_id": uuid4()}),
+            )
+        original_metadata = deepcopy(row.metadata_json)
+        invalid_metadata = deepcopy(original_metadata)
+        invalid_metadata["replan_proposal"]["preserved_item_ids"].append(str(uuid4()))
+        row.metadata_json = invalid_metadata
+        with pytest.raises(PlanConflict, match="preserved"):
+            await apply_replan(uow.repo, tenant, owner, trip.id, row, accept)
+        time_metadata = deepcopy(original_metadata)
+        time_metadata["replan_proposal"]["expires_at"] = "2031-01-01T00:00:00+00:00"
+        row.metadata_json = time_metadata
+
+        class AfterActivityStarted(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2030, 1, 2, 12, tzinfo=UTC).astimezone(tz)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(itinerary_replanning, "datetime", AfterActivityStarted)
+            with pytest.raises(PlanConflict, match="no longer editable and future"):
+                await apply_replan(uow.repo, tenant, owner, trip.id, row, accept)
+        row.metadata_json = original_metadata
+        unchanged = await agenda(uow.repo, tenant, owner, trip.id)
+        assert {item["title"]: item["status"] for item in unchanged["items"]} == {
+            "Long walking activity": "planned",
+            "Dinner": "booked",
+        }
         result = await apply_replan(uow.repo, tenant, owner, trip.id, row, accept)
         statuses = {item["title"]: item["status"] for item in result["items"]}
         assert statuses["Long walking activity"] == "cancelled"

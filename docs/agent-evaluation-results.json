@@ -1,0 +1,559 @@
+{
+  "baseline_commit": "dc0eedb",
+  "baseline_metrics": {
+    "case_count": 48,
+    "change_satisfaction": 0.685,
+    "collateral": 0.653,
+    "collateral_change_rate": 0.347,
+    "estimated_cost": 0.0,
+    "failed_cases": 42,
+    "failure_categories": {
+      "affected_item_missed": 3,
+      "parser_returned_no_actionable_intent": 1,
+      "protected_item_affected": 32,
+      "unsupported_constraint": 29
+    },
+    "hard_constraint_pass_rate": 0.125,
+    "hard_failure_count": 65,
+    "intent_field_match": 0.838,
+    "invalidated_decision_recall": 0.917,
+    "latency_ms": 1,
+    "model_calls": 0,
+    "passed_cases": 6,
+    "preservation": 0.784,
+    "preservation_rate": 0.784,
+    "recall": 0.917,
+    "satisfaction": 0.685,
+    "schedule_validity": 1.0,
+    "score": 0.125,
+    "unsupported_case_count": 30
+  },
+  "cases": [
+    {
+      "baseline_passed": false,
+      "case_hash": "e983cde5125b8c22695eb5a56917fe4bfd75b76e45bd129f380c72fbbf957045",
+      "case_id": "replan-test-00",
+      "current_passed": false,
+      "failures": ["parser_returned_no_actionable_intent"],
+      "split": "test"
+    },
+    {
+      "baseline_passed": true,
+      "case_hash": "35e78274fe297fcb7aeb783910291a8c4be172ad2c54744a5ad48568f4ff12a1",
+      "case_id": "replan-validation-01",
+      "current_passed": true,
+      "failures": [],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "d8372a272ff320d348c90d7b84532b48edb98a131fbf1c6320c9464af50eaa87",
+      "case_id": "replan-train-02",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,lunch,market,show,walk",
+        "unsupported_constraint:paid_exclusion"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "df3f0d9c1480d471ac6bea217446e5422f7c292b65e798c0453244e534f99275",
+      "case_id": "replan-train-03",
+      "current_passed": true,
+      "failures": [],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "b269283498ae4768f6db44d8972e7fdb3cff62127d2a1e71c5bc8c568d721351",
+      "case_id": "replan-train-04",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:lunch,market",
+        "unsupported_constraint:closed_attraction"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "26752d3dfcddf2570a737d79fb7f7a1d5e5737c994b1b0d25c44721a70b0dd7d",
+      "case_id": "replan-train-05",
+      "current_passed": false,
+      "failures": ["protected_item_affected:breakfast,gallery,lunch,market,walk"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": true,
+      "case_hash": "7e3d159d739cc9f763e6022b2f2248edf85536b861555b2e98d614bb2433d76e",
+      "case_id": "replan-validation-06",
+      "current_passed": true,
+      "failures": [],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "8083202dc01fa3665f6ece8a7cd8fd955c29498cffe01b33c6b71a06c2ffa220",
+      "case_id": "replan-train-07",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,gallery,lunch,market,show,walk",
+        "unsupported_constraint:paid_exclusion"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "7a651ece16823c0a1388b594cc6913efadc3953679e89965f0deef33c87325d6",
+      "case_id": "replan-validation-08",
+      "current_passed": true,
+      "failures": [],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "a7942c4a3b75ef403cc2d0283ccdf2e422ee1534dc060417ff9a731804fb79f8",
+      "case_id": "replan-test-09",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:early_arrival"],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "ead2e4bba05cb2501f5b09f38f21d4118b5e7f583950f0166af7ebf744940374",
+      "case_id": "replan-test-10",
+      "current_passed": false,
+      "failures": ["protected_item_affected:breakfast", "unsupported_constraint:early_arrival"],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "382c1e1383e9da74c26ffafed495251c552f44c8c7cee4007e2e2abf7c7488a3",
+      "case_id": "replan-test-11",
+      "current_passed": true,
+      "failures": [],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "702980d22f8e97baa98813eaaa08c5e7b0d7e2fee252e42a9e73badf6a665125",
+      "case_id": "replan-train-12",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,gallery,lunch,market,show,walk",
+        "unsupported_constraint:paid_exclusion"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "15c03e4c204aa2bbc45aac09454c743ad0c63f0ffd1c6af27f205014fb5eda73",
+      "case_id": "replan-train-13",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,walk",
+        "affected_item_missed:gallery",
+        "unsupported_constraint:cancellation"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": true,
+      "case_hash": "f14bff85038029d533789952d07ce97e3dd8a72010bb90acb2d93ba5202b6d25",
+      "case_id": "replan-test-14",
+      "current_passed": true,
+      "failures": [],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "5859011ad79eacb2a07a2ad976ed367b1f02bd0dacdaf8d471288ce7d49f2ae9",
+      "case_id": "replan-test-15",
+      "current_passed": false,
+      "failures": ["parser_returned_no_actionable_intent"],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "c0e30e538e7139234c36f36bdce002ea73538fcf128261c13452271db2b30bdf",
+      "case_id": "replan-validation-16",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,gallery,lunch,market,show,walk",
+        "unsupported_constraint:paid_exclusion"
+      ],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "dd90bdadddfd0576501e7f387a6fa83df3209d2d1aebd92710fc8f5cdc53ad8d",
+      "case_id": "replan-validation-17",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,gallery,lunch,market,show,walk",
+        "unsupported_constraint:paid_exclusion"
+      ],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "df91faa318f591ed2b4a3509e305f1ad1ff9258a56fbcf662a030b65c7e88061",
+      "case_id": "replan-train-18",
+      "current_passed": true,
+      "failures": [],
+      "split": "train"
+    },
+    {
+      "baseline_passed": true,
+      "case_hash": "d1ccd744f6405509898476ec1a0ae8ec4c88a497442969f9bd37fabe5992756d",
+      "case_id": "replan-validation-19",
+      "current_passed": true,
+      "failures": [],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "1e750c1875c63bbc924a9801c0fd0748456a472642cc1e8c731ab5eed3fe1acb",
+      "case_id": "replan-train-20",
+      "current_passed": true,
+      "failures": [],
+      "split": "train"
+    },
+    {
+      "baseline_passed": true,
+      "case_hash": "e39561514d935f49440a57dd7a26692a553425549ed2e9dcbba0f888f1feb008",
+      "case_id": "replan-train-21",
+      "current_passed": true,
+      "failures": [],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "a84b0d0019cfec77b46e27e730b04f34632fa1543b632250117dfaa6ff0f5897",
+      "case_id": "replan-train-22",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,lunch,market,show,walk",
+        "unsupported_constraint:paid_exclusion"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "d4d62bdfe9a3c935500edb6c9a48ccd5979027a63399ef223ed701930aa51a9f",
+      "case_id": "replan-train-23",
+      "current_passed": true,
+      "failures": [],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "479122b0492dbab24b4e8f08f025427c478983a82bb9415c8b47a3e854125d35",
+      "case_id": "replan-train-24",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "b34308d29eeb9a8e2089da36c2a2a737220439cda8f6fc5adb59110983ac00cb",
+      "case_id": "replan-train-25",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:lunch,market",
+        "unsupported_constraint:closed_attraction"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "22bc21da4f8b1dc4d433fd633e696c7657ddc6fb9330bcb10741262c7ebc19dd",
+      "case_id": "replan-test-26",
+      "current_passed": true,
+      "failures": [],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "e17ebcc4e7fdc9d577a84a9841e1929608be440c662db3ca24dc974830457ca7",
+      "case_id": "replan-train-27",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "5192d45167b1ec14d27ea39e1614e07249f12105d8bec2b543e7cd8e57c68864",
+      "case_id": "replan-validation-28",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "e14bc65b81a4bdeb353286c7a03ad8dd43cadbb45c3d9d6ef604897c65a3a07d",
+      "case_id": "replan-train-29",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "6e0a2cd091ffd449ba90a3f006a8786bba4f5a768981c1aab964a88a6f70f38b",
+      "case_id": "replan-train-30",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "fbbdbd084406f0d32b443fd09c06f4a66aa99477e3a583f80706d817f434ff75",
+      "case_id": "replan-train-31",
+      "current_passed": false,
+      "failures": ["protected_item_affected:lunch,market"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "496e820089c2dd2d2a334870770221efb8bbadf5119a56fc103d84440f77f0f1",
+      "case_id": "replan-test-32",
+      "current_passed": true,
+      "failures": [],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "bfbba26a05c22beb6288b4e91f8f0dff6924b310b9f10c7e8c56c5ffa7441ba1",
+      "case_id": "replan-validation-33",
+      "current_passed": false,
+      "failures": ["protected_item_affected:breakfast"],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "fae1ec4e381bb51e9949ca48c8bf025cb7a749d3b4b4f8baf4aa8186ebe0a158",
+      "case_id": "replan-train-34",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": true,
+      "case_hash": "5e9abc6a8182ec07e956463a2b07ce151f727371002d6a2a6e43f65542a37b5f",
+      "case_id": "replan-train-35",
+      "current_passed": true,
+      "failures": [],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "0adbd7c10d8b7620f8937395bcd9a0f511ec86027fab532ca4b85febc6ef3b2c",
+      "case_id": "replan-validation-36",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "b765bc26b2a0afdb7a29535a9a7c866e783a5417268b60321739ed2762b389a7",
+      "case_id": "replan-test-37",
+      "current_passed": false,
+      "failures": ["parser_returned_no_actionable_intent"],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "0307b0c573fc85e50a452513779b2be15c399293e58f9009a9df7a3f0187a412",
+      "case_id": "replan-train-38",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "e6891195d5a472a343a76013d7be88de3268412b3a479504f90316d19e3f5215",
+      "case_id": "replan-train-39",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,walk",
+        "affected_item_missed:gallery",
+        "unsupported_constraint:cancellation"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "4ef425f0f00a1f6e80f645aa17b6b8964bc750c3ed7053814d5838f172d59a3e",
+      "case_id": "replan-train-40",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:lunch,market",
+        "unsupported_constraint:closed_attraction"
+      ],
+      "split": "train"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "72b80df39b214573b77e4f0d14345dffe59364430cbcb1949264490babee534d",
+      "case_id": "replan-validation-41",
+      "current_passed": true,
+      "failures": [],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "9d3a9bf17edf286c916aa8d81590ae94ab13a374306fb0acee39d5ef31b25aa3",
+      "case_id": "replan-validation-42",
+      "current_passed": false,
+      "failures": ["unsupported_constraint:weather"],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "180427588a64d6a7c71d01a59a05b457b1185116015dd07d56428dd0c64950e2",
+      "case_id": "replan-test-43",
+      "current_passed": false,
+      "failures": ["protected_item_affected:lunch,museum", "unsupported_constraint:early_arrival"],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "07c4c0927a3340770f55442312bd03dd17db50898b273d2fda2f6b2d5de22471",
+      "case_id": "replan-test-44",
+      "current_passed": true,
+      "failures": [],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "b8aec1203c52ad0312d959868c5740bd8781c8314bbf7f01951a7cbc38292b11",
+      "case_id": "replan-validation-45",
+      "current_passed": false,
+      "failures": ["protected_item_affected:lunch,museum"],
+      "split": "validation"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "c696e4a047fbe15330e74798f81dfe701e821dd26dc910cec129fd4774488ef2",
+      "case_id": "replan-test-46",
+      "current_passed": true,
+      "failures": [],
+      "split": "test"
+    },
+    {
+      "baseline_passed": false,
+      "case_hash": "dff4d80ecae223b01c0887b9aa8e9b1846335a9839f89d6e456a7e4ba506dbb0",
+      "case_id": "replan-train-47",
+      "current_passed": false,
+      "failures": [
+        "protected_item_affected:breakfast,walk",
+        "affected_item_missed:gallery",
+        "unsupported_constraint:cancellation"
+      ],
+      "split": "train"
+    }
+  ],
+  "comparison": {
+    "metric_deltas": {
+      "case_count": 0,
+      "change_satisfaction": 0.018999999999999906,
+      "collateral": 0.13,
+      "collateral_change_rate": -0.12999999999999998,
+      "estimated_cost": 0.0,
+      "failed_cases": -11,
+      "hard_constraint_pass_rate": 0.22899999999999998,
+      "hard_failure_count": -17,
+      "intent_field_match": 0.07200000000000006,
+      "invalidated_decision_recall": -0.04200000000000004,
+      "latency_ms": 0,
+      "model_calls": 0,
+      "passed_cases": 11,
+      "preservation": 0.07799999999999996,
+      "preservation_rate": 0.07799999999999996,
+      "recall": -0.04200000000000004,
+      "satisfaction": 0.018999999999999906,
+      "schedule_validity": 0.0,
+      "score": 0.22899999999999998,
+      "unsupported_case_count": 0
+    },
+    "production_activated": false,
+    "promotion": "Not evaluated: this command compares observed selection metrics only.",
+    "same_cases": true
+  },
+  "current_metrics": {
+    "case_count": 48,
+    "change_satisfaction": 0.704,
+    "collateral": 0.783,
+    "collateral_change_rate": 0.217,
+    "estimated_cost": 0.0,
+    "failed_cases": 31,
+    "failure_categories": {
+      "affected_item_missed": 3,
+      "parser_returned_no_actionable_intent": 3,
+      "protected_item_affected": 18,
+      "unsupported_constraint": 24
+    },
+    "hard_constraint_pass_rate": 0.354,
+    "hard_failure_count": 48,
+    "intent_field_match": 0.91,
+    "invalidated_decision_recall": 0.875,
+    "latency_ms": 1,
+    "model_calls": 0,
+    "passed_cases": 17,
+    "preservation": 0.862,
+    "preservation_rate": 0.862,
+    "recall": 0.875,
+    "satisfaction": 0.704,
+    "schedule_validity": 1.0,
+    "score": 0.354,
+    "unsupported_case_count": 30
+  },
+  "dataset_version": "replan-intent-v3",
+  "generation_checks": {
+    "passed": 39,
+    "scope": "existing deterministic generation and provider-fixture tests"
+  },
+  "gepa": {
+    "candidate": null,
+    "estimated_cost_usd": 0,
+    "model_calls": 0,
+    "production_activated": false,
+    "reason": "OPENAI_API_KEY unavailable",
+    "status": "BLOCKED"
+  },
+  "implementation_branch": "codex/agent-eval-tools",
+  "limits": [
+    "31 of 48 selection cases still fail",
+    "No paid judge or live optimization was run",
+    "No new trip-generation prompt benchmark or GEPA adapter",
+    "No live travel provider accuracy verified"
+  ],
+  "mcp": {
+    "live_travel_calls": 0,
+    "provider_mode": "fixture",
+    "tools_exercised": 6,
+    "transport": "stdio"
+  },
+  "scope": "Deterministic intent and invalidation selection, not complete itinerary repair or model prompt improvement",
+  "source_sha256": {
+    "services/vayca-agent/evals/replan_evaluation.py": "eb1349e3731b23f4e1214a0e3918c575b5aec5d58820af56dbf61c3377d3cbf2",
+    "services/vayca-agent/src/vayca_agent/services/itinerary_replanning.py": "9c0c318e0bb1d70e926c54acdb78ac6a5bd5bd6948fffff7bdb289fbc5d8e342"
+  },
+  "splits": {
+    "test": {
+      "baseline_passed": 1,
+      "cases": 12,
+      "current_passed": 6
+    },
+    "train": {
+      "baseline_passed": 2,
+      "cases": 24,
+      "current_passed": 6
+    },
+    "validation": {
+      "baseline_passed": 3,
+      "cases": 12,
+      "current_passed": 5
+    }
+  }
+}

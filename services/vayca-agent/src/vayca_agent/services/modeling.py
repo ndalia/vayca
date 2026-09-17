@@ -25,6 +25,7 @@ from .evaluation_budget import (
     model_cost,
     model_cost_status,
 )
+from .execution_trace import record_trace, traced_execution
 
 
 class ModelTier(StrEnum):
@@ -845,6 +846,7 @@ class ModelRouter:
             decision = replace(decision, initial_tier=initial_tier)
         return await self._run(request, decision, structured=False, verify=verify)
 
+    @traced_execution("llm.generate")
     async def _run(
         self,
         request: ModelRequest,
@@ -935,6 +937,18 @@ class ModelRouter:
         decision: RoutingDecision,
         error: Exception | None,
     ) -> None:
+        record_trace(
+            "llm.result",
+            model=response.model,
+            prompt_version=str(request.metadata.get("prompt_version", "unversioned")),
+            input_tokens=response.input_tokens,
+            output_tokens=response.output_tokens,
+            cached_tokens=response.cached_tokens,
+            estimated_cost=str(response.estimated_cost),
+            cost_status=response.provider_metadata.get("cost_status", "unknown"),
+            success=error is None and not response.error,
+            latency_ms=response.latency_ms,
+        )
         if self.observer is not None:
             await self.observer(request, response, decision, error)
 
