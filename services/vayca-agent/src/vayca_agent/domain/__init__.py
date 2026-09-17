@@ -31,6 +31,12 @@ from .providers import (
     WeatherHourlyForecast,
     WeatherLocation,
 )
+from .replan import (
+    ReplanDecisionMetadata,
+    ReplanItemDecision,
+    ReplanPreference,
+    ReplanStateChanges,
+)
 from .trips import TripDependency, TripItem
 
 __all__ = [
@@ -59,6 +65,10 @@ __all__ = [
     "PolicyResult",
     "ProposedAction",
     "RouteEstimate",
+    "ReplanDecisionMetadata",
+    "ReplanItemDecision",
+    "ReplanPreference",
+    "ReplanStateChanges",
     "SearchResult",
     "SendResult",
     "StoredObject",

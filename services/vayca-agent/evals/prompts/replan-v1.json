@@ -1,0 +1,19 @@
+{
+  "prompt_id": "replan-intent",
+  "prompt_type": "replan",
+  "version": "replan-v1",
+  "text": "Interpret the traveler's latest change as a bounded ReplanIntent JSON object.\nUse only fields from the supplied schema. Set raw to the original user message.\nPreserve completed, in-progress, booked and fixed commitments. Distinguish explicit\nconstraints from preferences, and change only dependencies affected by the request.\nDo not invent venues, opening hours, routes, prices, bookings, or dates. Identify\nfatigue, low walking tolerance, requested dinner cuisine and explicit preservation.\nUnsupported changes must not be represented as a successful repair.",
+  "parent_version": null,
+  "created_at": "2026-09-17T21:46:29.504369Z",
+  "optimization_run": null,
+  "train_score": null,
+  "validation_score": null,
+  "test_score": null,
+  "status": "candidate",
+  "model": "gpt-4.1-mini",
+  "metadata": {
+    "scope": "offline_intent_experiment",
+    "production_runtime": "deterministic",
+    "not_activated": true
+  }
+}
