@@ -187,6 +187,7 @@ INTENT_CHOICES = {
     "vayca:intent:recommend": "Find things to do",
     "vayca:intent:view": "Show my itinerary",
 }
+ONBOARDING_ACTION_CHOICES = {"vayca:intent:save": "Save future ideas"}
 
 
 def _clarification_text(text: str) -> str | None:

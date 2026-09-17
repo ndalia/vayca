@@ -21,6 +21,7 @@ from vayca_agent.services.runtime import (
     _attachment_reply,
     _message_input,
     _query_intent,
+    _trip_route,
     _weather_location,
 )
 
@@ -421,6 +422,36 @@ def test_attachment_reply_renders_a_consolidated_trip_card() -> None:
     assert "*2. DL1571*  ATL → STL" in reply
     assert "Connections: 1→2: 2h 15m" in reply
     assert "Saved" not in reply
+
+
+def test_circular_journey_route_uses_first_leg_destination() -> None:
+    origin, destination = _trip_route(
+        {"trip": {"destination": "Philadelphia"}},
+        [
+            {
+                "kind": "flight",
+                "location": "PHL",
+                "metadata": {
+                    "departure_airport": "PHL",
+                    "arrival_airport": "ORD",
+                    "journey_origin_airport": "PHL",
+                    "journey_destination_airport": "PHL",
+                },
+            },
+            {
+                "kind": "flight",
+                "location": "ORD",
+                "metadata": {
+                    "departure_airport": "ORD",
+                    "arrival_airport": "PHL",
+                    "journey_origin_airport": "PHL",
+                    "journey_destination_airport": "PHL",
+                },
+            },
+        ],
+    )
+
+    assert (origin, destination) == ("PHL", "ORD")
 
 
 def test_status_questions_with_delay_or_cancellation_use_the_live_status_seam() -> None:

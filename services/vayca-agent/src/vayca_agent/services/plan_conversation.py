@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 from pydantic import BaseModel, Field
 
 from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.db.session import active_inbox
 from vayca_agent.recommendation import is_broad_sightseeing_request
 from vayca_agent.recommendation.intent import is_trip_planning_request
 
@@ -207,7 +208,18 @@ def _finalize_planning_answers(answers):
 async def _planning_context(repo, conversation, planning, envelope):
     """Bound model context to this thread and owned conversations for the same trip."""
 
+    trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id, limit=100)
+
     def messages_for(candidate, rows):
+        cutoff = None
+        for entry in _shelved_workloads(candidate.metadata_json or {}).values():
+            if not isinstance(entry, Mapping):
+                continue
+            try:
+                saved_at = datetime.fromisoformat(entry["saved_at"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            cutoff = max(cutoff, saved_at) if cutoff is not None else saved_at
         return [
             {
                 "source": "current_thread" if candidate.id == conversation.id else "trip_thread",
@@ -216,6 +228,11 @@ async def _planning_context(repo, conversation, planning, envelope):
             }
             for row in rows[-10:]
             if row.text.strip()
+            and (cutoff is None or row.occurred_at >= cutoff)
+            and not (
+                (mentions := [trip for trip in trips if _trip_matches_text(trip, row.text)])
+                and not any(str(trip.id) == str(planning.get("trip_id")) for trip in mentions)
+            )
         ]
 
     context = messages_for(
@@ -260,6 +277,180 @@ def planning_state(trip_id, query, destination="", starts_on=None, ends_on=None)
         "token": str(uuid4()),
         "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
     }
+
+
+_WORKLOAD_STATE_KEYS = (
+    "active_trip_id",
+    "pending_trip_creation",
+    "pending_reorder",
+    "plan_clarification",
+    "pending_trip_preference",
+    "recommendation_question",
+    "itinerary_question",
+    "recommendation_options",
+    "pending_plan",
+    "recent_plan",
+    "replan_proposal",
+    "last_replan_change",
+    "recent_reorder",
+)
+
+
+def _workload_trip_id(metadata):
+    active = metadata.get("active_trip_id")
+    if active and _shelved_entry(metadata, active) is None:
+        return str(active)
+    for key in _WORKLOAD_STATE_KEYS:
+        value = metadata.get(key)
+        if isinstance(value, Mapping) and value.get("trip_id"):
+            return str(value["trip_id"])
+    return None
+
+
+def _clear_workload(metadata):
+    return {**metadata, **{key: None for key in _WORKLOAD_STATE_KEYS}}
+
+
+def _trip_label(trip):
+    return str(getattr(trip, "destination", None) or getattr(trip, "name", "trip"))[:100]
+
+
+def _trip_labels(trip):
+    labels = set()
+    for value in (getattr(trip, "destination", None), getattr(trip, "name", None)):
+        label = " ".join(str(value or "").casefold().split()).strip(" .,!?:;")
+        if not label or label == "trip":
+            continue
+        labels.add(label)
+        if label.endswith(" trip"):
+            labels.add(label[:-5].rstrip())
+    return labels
+
+
+def _trip_matches_text(trip, text):
+    query = " ".join(str(text).casefold().replace("’", "'").split())
+    return any(
+        re.search(rf"(?<!\w){re.escape(label)}(?!\w)", query) for label in _trip_labels(trip)
+    )
+
+
+def _shelved_workloads(metadata):
+    value = metadata.get("shelved_workloads")
+    return dict(value) if isinstance(value, Mapping) else {}
+
+
+def _shelved_entry(metadata, trip_id):
+    entry = _shelved_workloads(metadata).get(str(trip_id))
+    return entry if isinstance(entry, Mapping) else None
+
+
+def _shelve_workload(metadata, trip):
+    trip_id = str(trip.id)
+    state = {key: metadata[key] for key in _WORKLOAD_STATE_KEYS if metadata.get(key) is not None}
+    shelves = _shelved_workloads(metadata)
+    shelves[trip_id] = {
+        "trip_id": trip_id,
+        "label": _trip_label(trip),
+        "saved_at": datetime.now(UTC).isoformat(),
+        "state": state,
+    }
+    result = _clear_workload(metadata)
+    result["active_trip_id"] = trip_id
+    result["shelved_workloads"] = shelves
+    return result
+
+
+def _activate_workload(metadata, trip, *, restore=False):
+    trip_id = str(trip.id)
+    shelves = _shelved_workloads(metadata)
+    entry = shelves.pop(trip_id, None)
+    result = _clear_workload(metadata)
+    if restore and isinstance(entry, Mapping) and isinstance(entry.get("state"), Mapping):
+        result.update(
+            {key: entry["state"][key] for key in _WORKLOAD_STATE_KEYS if key in entry["state"]}
+        )
+    result["active_trip_id"] = trip_id
+    result["shelved_workloads"] = shelves
+    return result, bool(restore and entry)
+
+
+def _shelved_workload_hint(metadata):
+    labels = [
+        str(entry.get("label"))[:100]
+        for entry in _shelved_workloads(metadata).values()
+        if isinstance(entry, Mapping) and entry.get("label")
+    ]
+    if not labels:
+        return ""
+    if len(labels) == 1:
+        return f"\n\n{labels[0]} is on hold. Say ‘resume {labels[0]}’ when you want to continue it."
+    return "\n\nOn hold: " + ", ".join(labels[:5]) + ". Say ‘resume <destination>’ to continue one."
+
+
+def _resume_request(text, *, has_shelved_entry=False):
+    return bool(
+        re.search(r"\b(?:resume|continue|pick up|go back to|help me with)\b", text, re.I)
+        or (has_shelved_entry and re.match(r"\s*what about\b", text, re.I))
+    )
+
+
+def _resume_without_target(text):
+    return bool(re.fullmatch(r"\s*(?:resume|continue|pick up|what about)\s*[.!?]*", text, re.I))
+
+
+def _named_resume_target(text):
+    return bool(
+        re.search(r"\b(?:resume|continue|pick up|go back to|help me with)\s+\S", text, re.I)
+    )
+
+
+def _recommendation_destination_target(text):
+    return bool(
+        re.search(
+            r"\b(?:recommend\w*|recs|suggest\w*|ideas|inspiration)\b.{0,35}"
+            r"\b(?:for|in|to)\s+(?!me\b|us\b|my\b|our\b|the\b|this\b|that\b|a\b|an\b|later\b)[A-Za-z]",
+            text,
+            re.I,
+        )
+    )
+
+
+def _shelf_request(text):
+    return bool(
+        re.fullmatch(
+            r"\s*(?:pause|shelve|shelf|save (?:this|it) for later|"
+            r"come back to (?:this|it) later|cancel(?: planning)?|never mind)\s*[.!?]*",
+            text,
+            re.I,
+        )
+    )
+
+
+async def _owned_workload_trip(repo, envelope, metadata):
+    trip_id = _workload_trip_id(metadata)
+    if not trip_id:
+        return None
+    try:
+        trip = await repo.get_trip(envelope.tenant_id, UUID(trip_id))
+    except (TypeError, ValueError):
+        return None
+    return trip if trip is not None and trip.owner_user_id == envelope.user_id else None
+
+
+async def _named_trip(repo, envelope, text, clues):
+    matches = []
+    if clues:
+        matches = await repo.find_trips_by_clues(envelope.tenant_id, envelope.user_id, clues)
+    if len(matches) == 1:
+        return matches[0]
+    matches = [
+        trip
+        for trip in await repo.list_trips(
+            envelope.tenant_id, owner_user_id=envelope.user_id, limit=100
+        )
+        if _trip_matches_text(trip, text)
+    ]
+    return matches[0] if len(matches) == 1 else None
 
 
 TRIP_PREFERENCE_QUESTIONS = (
@@ -586,8 +777,12 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             )
             if conversation is None or conversation.owner_user_id != envelope.user_id:
                 return None
+            metadata = dict(conversation.metadata_json or {})
+            current_trip = await _owned_workload_trip(uow.repository, envelope, metadata)
+            if current_trip is not None:
+                metadata = _shelve_workload(metadata, current_trip)
             conversation.metadata_json = {
-                **conversation.metadata_json,
+                **metadata,
                 "pending_reorder": None,
                 "pending_trip_creation": {
                     "destination": request.destination,
@@ -603,7 +798,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 coordinator,
                 uow.repository,
                 envelope,
-                trip_creation_question(request),
+                trip_creation_question(request) + _shelved_workload_hint(metadata),
             )
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
@@ -629,6 +824,10 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 timezone=request.timezone,
                 trip_id=trip_id,
             )
+        metadata = dict(conversation.metadata_json or {})
+        current_trip = await _owned_workload_trip(repo, envelope, metadata)
+        if current_trip is not None and current_trip.id != trip.id:
+            metadata = _shelve_workload(metadata, current_trip)
         days = (trip.ends_on - trip.starts_on).days + 1
         planning = (
             planning_state(trip.id, "Plan my trip", trip.destination, trip.starts_on, trip.ends_on)
@@ -636,7 +835,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             else None
         )
         conversation.metadata_json = {
-            **conversation.metadata_json,
+            **metadata,
             "active_trip_id": str(trip.id),
             "pending_trip_creation": None,
             "pending_reorder": None,
@@ -653,6 +852,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 "\n\nLet's shape it together. "
                 + prompt
                 + "\nYou can say ‘cancel planning’ to come back later."
+                + _shelved_workload_hint(metadata)
             )
         else:
             reply += "\nTell me which stretch of up to 30 days you'd like to plan first."
@@ -1218,26 +1418,99 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             return await _shared_reply(coordinator, repo, envelope, clicked=clicked)
         planning = metadata.get("itinerary_question")
         clues = trip_query_clues(envelope.text)
-        named_trip = None
-        if clues:
-            matches = await repo.find_trips_by_clues(envelope.tenant_id, envelope.user_id, clues)
-            if len(matches) == 1:
-                named_trip = matches[0]
+        named_trip = await _named_trip(repo, envelope, envelope.text, clues)
+        selection_click = clicked.startswith("vayca:trip:")
+        selection_in_progress = selection_click or (active_inbox.get() is not None and bool(clues))
         if (
-            planning
-            and clues
-            and (named_trip is None or str(named_trip.id) != str(planning.get("trip_id")))
+            not selection_in_progress
+            and named_trip is None
+            and _resume_without_target(envelope.text)
         ):
-            # A named destination starts a new route instead of answering an old questionnaire.
-            planning = None
-            metadata = {
-                **metadata,
-                "itinerary_question": None,
-                "plan_clarification": None,
-                "pending_trip_creation": None,
-                **({"active_trip_id": str(named_trip.id)} if named_trip else {}),
-            }
+            shelved_trips = [
+                trip
+                for trip in await repo.list_trips(
+                    envelope.tenant_id, owner_user_id=envelope.user_id, limit=100
+                )
+                if _shelved_entry(metadata, trip.id) is not None
+            ]
+            if len(shelved_trips) == 1:
+                named_trip = shelved_trips[0]
+            elif len(shelved_trips) > 1:
+                labels = ", ".join(_trip_label(trip) for trip in shelved_trips[:5])
+                return await queue_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    f"Which on-hold trip should we resume: {labels}? Say ‘resume <destination>’.",
+                )
+        current_trip_id = _workload_trip_id(metadata)
+        resumed = False
+        targeted_switch = _named_resume_target(envelope.text) or (
+            plan_intent(envelope.text) == "recommend"
+            and _recommendation_destination_target(envelope.text)
+        )
+        if not selection_in_progress and named_trip is None and current_trip_id and targeted_switch:
+            current_trip = await _owned_workload_trip(repo, envelope, metadata)
+            if current_trip is not None:
+                label = _trip_label(current_trip)
+                return await queue_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    f"I couldn't match that destination to one of your trips. "
+                    f"Your {label} work is still active; say ‘pause’ to shelve it or name "
+                    "one of your trips to switch.",
+                )
+        if (
+            not selection_in_progress
+            and named_trip is not None
+            and str(named_trip.id) != str(current_trip_id or "")
+        ):
+            current_trip = await _owned_workload_trip(repo, envelope, metadata)
+            if current_trip is not None:
+                metadata = _shelve_workload(metadata, current_trip)
+            target_is_shelved = _shelved_entry(metadata, named_trip.id) is not None
+            resumed = _resume_request(envelope.text, has_shelved_entry=target_is_shelved)
+            metadata, _ = _activate_workload(
+                metadata, named_trip, restore=target_is_shelved and resumed
+            )
+            planning = metadata.get("itinerary_question")
             conversation.metadata_json = metadata
+        if _shelf_request(envelope.text) and not clicked:
+            current_trip = await _owned_workload_trip(repo, envelope, metadata)
+            if current_trip is None:
+                return None
+            conversation.metadata_json = _shelve_workload(metadata, current_trip)
+            return await queue_reply(
+                coordinator,
+                repo,
+                envelope,
+                f"Planning paused for {_trip_label(current_trip)}. "
+                f"Say ‘resume {_trip_label(current_trip)}’ when you want to continue it.",
+            )
+        if resumed and not clicked:
+            label = _trip_label(named_trip)
+            if isinstance(planning, Mapping) and datetime.fromisoformat(
+                planning["expires_at"]
+            ) > datetime.now(UTC):
+                prompt, choices = sightseeing_prompt(planning)
+                return await queue_reply(
+                    coordinator,
+                    repo,
+                    envelope,
+                    f"{label} is active again.\n{prompt}" + _shelved_workload_hint(metadata),
+                    choices=choices,
+                )
+            question = metadata.get("recommendation_question")
+            prompt = question.get("preference_prompt") if isinstance(question, Mapping) else None
+            return await queue_reply(
+                coordinator,
+                repo,
+                envelope,
+                f"{label} is active again. "
+                + (prompt or "What should we work on?")
+                + _shelved_workload_hint(metadata),
+            )
         if not planning and not clicked and not clues:
             for candidate in await repo.list_conversations(
                 envelope.tenant_id,
@@ -1375,8 +1648,21 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         choice,
                     )
                 if question is None and answer == "pause":
-                    conversation.metadata_json = {**metadata, "itinerary_question": None}
-                    return await queue_reply(coordinator, repo, envelope, "Planning paused.")
+                    current_trip = await _owned_workload_trip(repo, envelope, metadata)
+                    metadata = (
+                        _shelve_workload(metadata, current_trip)
+                        if current_trip is not None
+                        else _clear_workload(metadata)
+                    )
+                    conversation.metadata_json = metadata
+                    label = _trip_label(current_trip) if current_trip is not None else "This plan"
+                    return await queue_reply(
+                        coordinator,
+                        repo,
+                        envelope,
+                        f"Planning paused for {label}. "
+                        f"Say ‘resume {label}’ when you want to continue it.",
+                    )
                 if question is None and answer == "change":
                     planning = {**planning, "answers": {}, "token": str(uuid4())}
                     conversation.metadata_json = {**metadata, "itinerary_question": planning}
@@ -1418,8 +1704,21 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     "cancel planning",
                     "never mind",
                 }:
-                    conversation.metadata_json = {**metadata, "itinerary_question": None}
-                    return await queue_reply(coordinator, repo, envelope, "Planning paused.")
+                    current_trip = await _owned_workload_trip(repo, envelope, metadata)
+                    metadata = (
+                        _shelve_workload(metadata, current_trip)
+                        if current_trip is not None
+                        else _clear_workload(metadata)
+                    )
+                    conversation.metadata_json = metadata
+                    label = _trip_label(current_trip) if current_trip is not None else "This plan"
+                    return await queue_reply(
+                        coordinator,
+                        repo,
+                        envelope,
+                        f"Planning paused for {label}. "
+                        f"Say ‘resume {label}’ when you want to continue it.",
+                    )
                 elif (
                     not plan_intent(envelope.text)
                     and not _query_intent(envelope.text)
@@ -1881,7 +2180,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     envelope,
                     f"Let's shape your whole {days}-day {view['trip']['name']} plan. "
                     "I'll build each day around what you enjoy, nearby places, "
-                    f"and your existing bookings.\n{prompt}",
+                    f"and your existing bookings.\n{prompt}" + _shelved_workload_hint(metadata),
                     choices=choices,
                 )
         interests = metadata.get("trip_interests", {}).get(str(trip_id), {}).get("text", "")
@@ -1944,6 +2243,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         "shopping, or something else? Any budget or things to avoid?\n"
                         "I'll use your answer for this trip. You can also say “surprise me”."
                     )
+                reply += _shelved_workload_hint(conversation.metadata_json)
                 return await queue_reply(
                     coordinator,
                     uow.repository,
@@ -2146,6 +2446,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         else "\nNo plans were changed."
                     )
                 )
+            reply += _shelved_workload_hint(conversation.metadata_json)
             return await queue_reply(
                 coordinator,
                 uow.repository,

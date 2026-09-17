@@ -173,6 +173,8 @@ async def test_conversation_command_commits_reply_or_rolls_back(
         metadata["flow_response"] = {
             "form": "vayca_onboarding_v1",
             "flow_token": "test-flow",
+            "travel_interests": "food and museums",
+            "travel_pace": "balanced",
             "home_airport": "SFO",
             "reminders": "no",
         }

@@ -74,7 +74,14 @@ from .reservation_extractor import (
     local_airport_date,
     local_airport_datetime_for_clock,
 )
-from .trip_intake import connected, home_airport, trip_list, trip_number, trip_query_clues
+from .trip_intake import (
+    airport_city,
+    connected,
+    home_airport,
+    trip_list,
+    trip_number,
+    trip_query_clues,
+)
 from .user_memory import memory_reply, save_memory
 
 SessionFactory = Callable[[], Any]
@@ -101,6 +108,66 @@ _TELEMETRY_FIELDS = {
     "active_flow_id",
     "flow_type",
 }
+_ONBOARDING_INTERESTS = {
+    "vayca:onboarding:interest:food": "food and local restaurants",
+    "vayca:onboarding:interest:culture": "culture and history",
+    "vayca:onboarding:interest:outdoors": "nature and the outdoors",
+}
+_ONBOARDING_INTEREST_CHOICES = [
+    {"id": key, "title": title}
+    for key, title in (
+        ("vayca:onboarding:interest:food", "Food & drink"),
+        ("vayca:onboarding:interest:culture", "Culture & history"),
+        ("vayca:onboarding:interest:outdoors", "Nature & outdoors"),
+    )
+]
+_ONBOARDING_PACE_BY_ID = {
+    "vayca:onboarding:pace:relaxed": "relaxed",
+    "vayca:onboarding:pace:balanced": "balanced",
+    "vayca:onboarding:pace:packed": "packed",
+}
+_ONBOARDING_PACE_BY_TEXT = {
+    "relaxed": "relaxed",
+    "relaxed pace": "relaxed",
+    "take it slow": "relaxed",
+    "balanced": "balanced",
+    "balanced pace": "balanced",
+    "a mix": "balanced",
+    "a balanced mix": "balanced",
+    "packed": "packed",
+    "packed pace": "packed",
+    "see a lot": "packed",
+}
+_ONBOARDING_PACE_CHOICES = [
+    {"id": "vayca:onboarding:pace:relaxed", "title": "Take it slow"},
+    {"id": "vayca:onboarding:pace:balanced", "title": "A balanced mix"},
+    {"id": "vayca:onboarding:pace:packed", "title": "See a lot"},
+]
+
+
+def _onboarding_question(step: str) -> str:
+    if step == "pace":
+        return "What pace do you usually like? Reply relaxed, balanced, or packed, or tap a choice."
+    return (
+        "What do you enjoy when you travel? Tell me a few interests, such as food, "
+        "museums, nature, or nightlife, or tap a starting point."
+    )
+
+
+def _onboarding_action_choices() -> list[dict[str, str]]:
+    from .conversation_intent import INTENT_CHOICES, ONBOARDING_ACTION_CHOICES
+
+    return [
+        {"id": key, "title": title}
+        for key, title in {**INTENT_CHOICES, **ONBOARDING_ACTION_CHOICES}.items()
+    ]
+
+
+def _legacy_onboarding_complete(metadata: Mapping[str, Any]) -> bool:
+    return metadata.get("home_base_confirmed") is True and metadata.get("reminders_opt_in") in (
+        True,
+        False,
+    )
 
 
 @dataclass(slots=True)
@@ -986,13 +1053,41 @@ class ApplicationCoordinator:
                     else None
                 )
             )
-            destination = journey_destination_airport or extraction.arrival_airport
+            journey_origin = journey_origin_airport or extraction.departure_airport
+            journey_destination = journey_destination_airport or extraction.arrival_airport
+            if (
+                journey_destination == journey_origin
+                and extraction.arrival_airport != journey_origin
+            ):
+                journey_destination = extraction.arrival_airport
+            destination = airport_city(journey_destination) or journey_destination
             trips = await repo.list_trips(tenant_id, owner_user_id=user_id)
             trip = next(
                 (candidate for candidate in trips if candidate.id == selected_trip_id), None
             )
             if selected_trip_id is not None and trip is None:
                 raise TenantScopeError("selected trip is not owned by this sender")
+            if trip is None and not separate_trip:
+                same_attachment_trip_id = next(
+                    (
+                        receipt.get("result", {}).get("trip_id")
+                        for key, receipt in (metadata.get("extraction_receipts") or {}).items()
+                        if key.startswith(f"{attachment_index}:")
+                        and key != receipt_key
+                        and isinstance(receipt, Mapping)
+                        and isinstance(receipt.get("result"), Mapping)
+                        and receipt.get("result", {}).get("trip_id")
+                    ),
+                    None,
+                )
+                trip = next(
+                    (
+                        candidate
+                        for candidate in trips
+                        if str(candidate.id) == same_attachment_trip_id
+                    ),
+                    None,
+                )
             if trip is None and not separate_trip:
                 matches = []
                 for candidate in trips:
@@ -1055,8 +1150,8 @@ class ApplicationCoordinator:
                 route = " → ".join(
                     value
                     for value in (
-                        journey_origin_airport or extraction.departure_airport,
-                        destination,
+                        journey_origin,
+                        journey_destination,
                     )
                     if value
                 )
@@ -1089,6 +1184,17 @@ class ApplicationCoordinator:
                         trip.ends_on,
                         local_airport_date(extraction.ends_at, extraction.arrival_airport),
                     )
+                if (
+                    selected_trip_id is None
+                    and journey_destination_airport
+                    and trip.destination == journey_destination_airport
+                    and destination != journey_destination_airport
+                ):
+                    trip.destination = destination
+                    if trip.name == (
+                        f"{journey_origin_airport} → {journey_destination_airport} trip"
+                    ):
+                        trip.name = f"{journey_origin} → {journey_destination} trip"
                 trip.updated_at = datetime.now(UTC)
 
             item_id = uuid5(
@@ -1579,9 +1685,9 @@ class ApplicationCoordinator:
             channel=envelope.channel,
             recipient=envelope.sender,
             text=(
-                "Hi, I'm Vayca, your travel assistant. Do you want me to remind you "
-                "about flight changes and check-in timing? Use the setup form to choose, "
-                "then send your booking photos."
+                "Hi, I'm Vayca, your travel assistant. I can recommend places, plan a trip, "
+                "save ideas for future trips, and organize booking photos into your itinerary. "
+                "Use the setup form to tell me what you enjoy and how you like to travel."
             ),
             metadata={"whatsapp_flow": {"id": self.onboarding_flow_id, "token": token}},
         )
@@ -1608,6 +1714,7 @@ class ApplicationCoordinator:
             and envelope.channel is Channel.WHATSAPP
             and text.startswith("Hi, I'm Vayca")
         ):
+            message = None
             async with self._unit_of_work() as uow:
                 conversation = await _repo(uow).find_conversation_by_thread(
                     envelope.tenant_id,
@@ -1619,14 +1726,16 @@ class ApplicationCoordinator:
                 if conversation is None or conversation.owner_user_id != envelope.user_id:
                     raise TenantScopeError("conversation is not owned by sender")
                 await uow.session.refresh(conversation, with_for_update=True)
-                message = await self._queue_onboarding(uow.repo, envelope, conversation)
-            # Reuse the committed intent; replay must not replace or reactivate its Flow token.
-            return await self.send_outbound(
-                "whatsapp",
-                message,
-                key=f"onboarding:{envelope.external_message_id}",
-                user_id=envelope.user_id,
-            )
+                if not conversation.metadata_json.get("onboarding_completed"):
+                    message = await self._queue_onboarding(uow.repo, envelope, conversation)
+            if message is not None:
+                # Reuse the committed intent; replay must not replace or reactivate its Flow token.
+                return await self.send_outbound(
+                    "whatsapp",
+                    message,
+                    key=f"onboarding:{envelope.external_message_id}",
+                    user_id=envelope.user_id,
+                )
         payload = dict(envelope.metadata or {})
         payload.setdefault("sender", envelope.sender)
         payload.setdefault("channel", envelope.channel.value)
@@ -1654,6 +1763,102 @@ class ApplicationCoordinator:
             text,
             choices=choices,
             cta=cta,
+        )
+
+    async def _start_text_onboarding(self, repo, envelope, conversation, metadata):
+        metadata["onboarding_step"] = "interests"
+        conversation.metadata_json = metadata
+        return await queue_reply(
+            self,
+            repo,
+            envelope,
+            "Hi, I'm Vayca. I can give recommendations, plan trips day by day, save ideas "
+            "for future trips, and organize booking photos into your itinerary.\n\n"
+            + _onboarding_question("interests"),
+            choices=_ONBOARDING_INTEREST_CHOICES,
+        )
+
+    async def _text_onboarding_reply(self, repo, envelope, conversation, metadata):
+        step = metadata.get("onboarding_step")
+        if step not in {"interests", "pace"}:
+            return None
+        if "flow_response" in envelope.metadata:
+            return None
+        clicked = envelope.metadata.get("interactive_reply_id")
+        if isinstance(clicked, str) and clicked.startswith("vayca:intent:"):
+            return None
+        from .plan_conversation import plan_intent
+        from .vision_boards import parse_command
+
+        if plan_intent(envelope.text) in {"create", "recommend", "view", "edit", "replan"}:
+            return None
+        if parse_command(envelope.text) is not None:
+            return None
+        if re.search(r"\bhome(?: base| airport)?\b|\b(?:stop|unsubscribe)\b", envelope.text, re.I):
+            return None
+
+        if step == "interests":
+            interest = _ONBOARDING_INTERESTS.get(str(clicked or ""))
+            normalized = " ".join(envelope.text.casefold().split()).strip(".!?")
+            if interest is None:
+                if normalized in {"skip", "skip this", "no preference", "not sure"}:
+                    interest = "no specific preference"
+                elif not envelope.text.strip():
+                    return await queue_reply(
+                        self,
+                        repo,
+                        envelope,
+                        _onboarding_question("interests"),
+                        choices=_ONBOARDING_INTEREST_CHOICES,
+                    )
+                else:
+                    interest = " ".join(envelope.text.split())
+            if len(interest) > 500:
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    "Please keep your travel interests under 500 characters.",
+                )
+            await save_memory(repo, envelope, "travel_interests", interest)
+            metadata["onboarding_step"] = "pace"
+            conversation.metadata_json = metadata
+            return await queue_reply(
+                self,
+                repo,
+                envelope,
+                _onboarding_question("pace"),
+                choices=_ONBOARDING_PACE_CHOICES,
+            )
+
+        pace = _ONBOARDING_PACE_BY_ID.get(str(clicked or ""))
+        normalized = " ".join(envelope.text.casefold().split()).strip(".!?")
+        if pace is None:
+            pace = _ONBOARDING_PACE_BY_TEXT.get(normalized)
+        if pace is None and normalized not in {"skip", "skip this", "no preference", "not sure"}:
+            return await queue_reply(
+                self,
+                repo,
+                envelope,
+                _onboarding_question("pace"),
+                choices=_ONBOARDING_PACE_CHOICES,
+            )
+        if pace:
+            await save_memory(repo, envelope, "travel_pace", pace)
+        metadata.pop("onboarding_step", None)
+        metadata["onboarding_completed"] = True
+        conversation.metadata_json = metadata
+        follow_up = _home_base_question(conversation, envelope.external_message_id)
+        if follow_up is None:
+            follow_up = _reminder_question(conversation, envelope.external_message_id)
+        return await queue_reply(
+            self,
+            repo,
+            envelope,
+            "You're all set. I can recommend places, plan a trip, save ideas for future trips, "
+            "and organize booking photos into your itinerary. Send a booking photo or ask me "
+            "for anything you need." + (f"\n\n{follow_up}" if follow_up else ""),
+            choices=_onboarding_action_choices(),
         )
 
     async def _whatsapp_choices(self, envelope: Any, text: str) -> list[dict[str, str]]:
@@ -2196,8 +2401,29 @@ class ApplicationCoordinator:
             await repo.session.refresh(conversation, with_for_update=True)
             metadata = dict(conversation.metadata_json or {})
             if re.fullmatch(r"(?:hi|hello|hey|start)(?:[ ,]+vayca)?[!. ]*", text, re.I):
-                if self.onboarding_flow_id and envelope.channel is Channel.WHATSAPP:
+                if (
+                    self.onboarding_flow_id
+                    and envelope.channel is Channel.WHATSAPP
+                    and not metadata.get("onboarding_completed")
+                ):
                     return (await self._queue_onboarding(repo, envelope, conversation)).text
+                if not metadata.get("onboarding_completed") and not _legacy_onboarding_complete(
+                    metadata
+                ):
+                    step = metadata.get("onboarding_step")
+                    if step in {"interests", "pace"}:
+                        return await queue_reply(
+                            self,
+                            repo,
+                            envelope,
+                            _onboarding_question(step),
+                            choices=(
+                                _ONBOARDING_PACE_CHOICES
+                                if step == "pace"
+                                else _ONBOARDING_INTEREST_CHOICES
+                            ),
+                        )
+                    return await self._start_text_onboarding(repo, envelope, conversation, metadata)
                 prompt = _home_base_question(conversation, envelope.external_message_id)
                 if prompt is None:
                     prompt = _reminder_question(conversation, envelope.external_message_id)
@@ -2214,6 +2440,18 @@ class ApplicationCoordinator:
                     ),
                 )
             from .vision_boards import handle_command
+
+            if clicked == "vayca:intent:save" or (
+                text.casefold().rstrip(".?!") == "save future ideas"
+            ):
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    "Send a link, photo, or describe the travel idea you'd like to save for "
+                    "later. If you have a destination, include it and I'll put it on the "
+                    "right vision board.",
+                )
 
             board_reply = await handle_command(self, repo, envelope, conversation)
             if board_reply is not None:
@@ -2362,6 +2600,11 @@ class ApplicationCoordinator:
                         envelope,
                         "Okay, I won't send flight reminders. You can change this anytime.",
                     )
+            onboarding_reply = await self._text_onboarding_reply(
+                repo, envelope, conversation, metadata
+            )
+            if onboarding_reply is not None:
+                return onboarding_reply
             if "flow_response" in envelope.metadata:
                 response = envelope.metadata["flow_response"]
                 if isinstance(response, Mapping) and response.get("form") == "vayca_preference_v1":
@@ -2380,6 +2623,29 @@ class ApplicationCoordinator:
                     < datetime.now(UTC)
                 ):
                     return "That form expired or isn't yours. Send “Hi Vayca” to start again."
+                raw_interests = response.get("travel_interests", "")
+                travel_interests = (
+                    " ".join(raw_interests.split()) if isinstance(raw_interests, str) else None
+                )
+                raw_food = response.get("food_preferences", "")
+                food_preferences = " ".join(raw_food.split()) if isinstance(raw_food, str) else None
+                if raw_food is None:
+                    food_preferences = ""
+                raw_pace = response.get("travel_pace", "")
+                travel_pace = (
+                    " ".join(raw_pace.split()).casefold() if isinstance(raw_pace, str) else None
+                )
+                if (
+                    travel_interests is None
+                    or food_preferences is None
+                    or travel_pace is None
+                    or not travel_interests
+                    or not travel_pace
+                    or len(travel_interests) > 500
+                    or len(food_preferences) > 500
+                    or travel_pace not in {"", "relaxed", "balanced", "packed"}
+                ):
+                    return "Reopen setup and use short text answers plus a valid travel pace."
                 raw_airport = response.get("home_airport", "")
                 airport = (
                     home_airport(raw_airport.strip().upper())
@@ -2400,18 +2666,27 @@ class ApplicationCoordinator:
                     metadata.update(
                         home_base_confirmed=True, home_base_asked=True, awaiting_home_base=False
                     )
+                if travel_interests:
+                    await save_memory(repo, envelope, "travel_interests", travel_interests)
+                if food_preferences:
+                    await save_memory(repo, envelope, "food_preferences", food_preferences)
+                if travel_pace:
+                    await save_memory(repo, envelope, "travel_pace", travel_pace)
                 metadata.update(
                     reminders_opt_in=response["reminders"] == "yes",
                     reminder_delivery_enabled=response["reminders"] == "yes",
                     awaiting_reminder_preference=False,
                     reminder_consent_message_id=str(envelope.external_message_id),
                     reminder_consent_at=envelope.timestamp.isoformat(),
+                    onboarding_completed=True,
                 )
+                metadata.pop("onboarding_step", None)
                 metadata.pop("onboarding_flow_token", None)
                 metadata.pop("onboarding_flow_expires_at", None)
                 conversation.metadata_json = metadata
                 reply = (
-                    "Preferences saved."
+                    "Preferences saved. You're all set. I can recommend places, plan a trip, "
+                    "save ideas for future trips, and organize booking photos into your itinerary."
                     + (f" Your home airport is {airport}." if airport else "")
                     + (
                         " Reminders are on; I'll alert you about material flight changes."
@@ -2419,7 +2694,13 @@ class ApplicationCoordinator:
                         else " Reminders are off."
                     )
                 )
-                return await queue_reply(self, repo, envelope, reply)
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    reply,
+                    choices=_onboarding_action_choices(),
+                )
             if re.search(r"\bhome(?: base| airport)?\b", text, re.I) or (
                 metadata.get("awaiting_home_base")
                 and not metadata.get("recommendation_question")

@@ -394,10 +394,18 @@ class Runtime:
         """Answer safe read-only WhatsApp queries without invoking the disruption graph."""
 
         from .booking_evidence import evidence_query
-        from .conversation_intent import INTENT_CHOICES, clarify, classify
+        from .conversation_intent import (
+            INTENT_CHOICES,
+            ONBOARDING_ACTION_CHOICES,
+            clarify,
+            classify,
+        )
         from .conversation_state import decide_turn
 
-        choice = INTENT_CHOICES.get(str(envelope.metadata.get("interactive_reply_id") or ""))
+        choice = {
+            **INTENT_CHOICES,
+            **ONBOARDING_ACTION_CHOICES,
+        }.get(str(envelope.metadata.get("interactive_reply_id") or ""))
         if choice:
             envelope = envelope.model_copy(update={"text": choice})
 
@@ -1603,9 +1611,13 @@ def _trip_route(
     trip_destination = (
         _text(trip_data.get("destination")) if isinstance(trip_data, Mapping) else None
     )
+    origin = journey_origin or (departures[0] if departures else None)
+    destination = journey_destination
+    if destination == origin:
+        destination = next((arrival for arrival in arrivals if arrival != origin), None)
     return (
-        journey_origin or (departures[0] if departures else None),
-        journey_destination or trip_destination or (arrivals[-1] if arrivals else None),
+        origin,
+        destination or trip_destination or (arrivals[-1] if arrivals else None),
     )
 
 

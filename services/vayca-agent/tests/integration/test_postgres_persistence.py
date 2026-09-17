@@ -19,6 +19,7 @@ from vayca_agent.db.models import (
     MonitoringObservation,
     MonitoringSubscription,
     OutboundDelivery,
+    Preference,
 )
 from vayca_agent.db.repositories import ApprovalAlreadyResolvedError, Repository, TenantScopeError
 from vayca_agent.db.session import UnitOfWork, active_inbox, create_engine, create_session_factory
@@ -1034,6 +1035,9 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
     response = {
         "form": "vayca_onboarding_v1",
         "flow_token": token,
+        "travel_interests": "food, museums, and hikes",
+        "travel_pace": "balanced",
+        "food_preferences": "vegetarian",
         "home_airport": "SEA",
         "reminders": "yes",
     }
@@ -1045,15 +1049,33 @@ async def test_trip_assignment_requires_confirmation_and_queries_remember_select
         update={"metadata": {"flow_response": {**response, "flow_token": "wrong"}}}
     )
     assert "isn't yours" in await coordinator.intake_reply(invalid)
-    assert "Reminders are on" in await coordinator.intake_reply(submitted)
+    incomplete = submitted.model_copy(
+        update={
+            "metadata": {"flow_response": {**response, "travel_interests": "", "travel_pace": ""}}
+        }
+    )
+    assert "Reopen setup" in await coordinator.intake_reply(incomplete)
+    completion = await coordinator.intake_reply(submitted)
+    assert "Reminders are on" in completion
+    assert "recommend places" in completion
     await coordinator.send_message_text(envelope, greeting)  # replay cannot reactivate consumption
     assert "isn't yours" in await coordinator.intake_reply(submitted)  # token is single-use
     async with factory() as session:
         conversation = (await session.execute(select(Conversation))).scalar_one()
         assert conversation.metadata_json["reminders_opt_in"] is True
         assert conversation.metadata_json["reminder_delivery_enabled"] is True
+        assert conversation.metadata_json["onboarding_completed"] is True
         assert (await Repository(session).get_user(tenant.id, user.id)).home_airport == "SEA"
         assert (await Repository(session).get_user(tenant.id, other.id)).home_airport is None
+        preferences = {
+            row.preference_key: row.value["text"]
+            for row in await session.scalars(
+                select(Preference).where(Preference.user_id == user.id)
+            )
+        }
+        assert preferences["travel_interests"] == "food, museums, and hikes"
+        assert preferences["travel_pace"] == "balanced"
+        assert preferences["food_preferences"] == "vegetarian"
     assert "updates are on" in await coordinator.intake_reply(
         envelope.model_copy(update={"text": "start reminders"})
     )
@@ -1230,7 +1252,20 @@ async def test_reminder_reply_wins_over_pending_trip_assignment(engine):
     first_greeting = await coordinator.intake_reply(
         envelope.model_copy(update={"text": "Hi Vayca", "external_message_id": "greeting-one"})
     )
-    assert "What's your home airport" in first_greeting
+    assert "What do you enjoy" in first_greeting
+    pace_prompt = await coordinator.intake_reply(
+        envelope.model_copy(
+            update={
+                "text": "Food, museums, and hiking",
+                "external_message_id": "onboarding-interests",
+            }
+        )
+    )
+    assert "What pace" in pace_prompt
+    completed_onboarding = await coordinator.intake_reply(
+        envelope.model_copy(update={"text": "balanced", "external_message_id": "onboarding-pace"})
+    )
+    assert "What's your home airport" in completed_onboarding
 
     result = await coordinator.record_attachment_extraction(
         envelope,

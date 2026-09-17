@@ -58,6 +58,7 @@ _LEGACY_KIND_BY_KEY = {
     "activity_preference": "activity",
     "activity_preferences": "activity",
     "activity_style": "activity",
+    "travel_interests": "activity",
     "pace": "pace",
     "pace_preference": "pace",
     "travel_pace": "pace",

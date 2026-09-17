@@ -486,6 +486,126 @@ async def test_named_destination_switches_away_from_pending_other_trip(engine): 
         row = await uow.session.get(Conversation, message.conversation_id)
         assert row.metadata_json["active_trip_id"] == str(paris.id)
         assert row.metadata_json["itinerary_question"] is None
+        assert (
+            row.metadata_json["shelved_workloads"][str(mumbai.id)]["state"]["itinerary_question"][
+                "token"
+            ]
+            == "pending-mumbai"
+        )
+
+
+@pytest.mark.asyncio
+async def test_shelved_workloads_switch_to_greece_and_resume_amsterdam(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    coordinator = ApplicationCoordinator(factory, itinerary_base_url="https://example.com")
+    coordinator.recommendation_backend = "google_places"
+    provider = StaticPlaceProvider([])
+    provider.search = AsyncMock(wraps=provider.search)
+    coordinator.place_provider = provider
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    message, _ = await coordinator.persist_message(source, thread_id=source.external_thread_id)
+    async with UnitOfWork(factory) as uow:
+        amsterdam = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Amsterdam",
+            destination="Amsterdam",
+            starts_on=date(2026, 11, 1),
+            ends_on=date(2026, 11, 5),
+            timezone="Europe/Amsterdam",
+        )
+        greece = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Greece",
+            destination="Greece",
+            starts_on=date(2026, 12, 1),
+            ends_on=date(2026, 12, 5),
+            timezone="Europe/Athens",
+        )
+        row = await uow.session.get(Conversation, message.conversation_id)
+        row.metadata_json = {
+            "active_trip_id": str(amsterdam.id),
+            "trip_interests": {str(greece.id): {"text": "seafood"}},
+            "itinerary_question": {
+                "trip_id": str(amsterdam.id),
+                "query": "Plan Amsterdam",
+                "destination": "Amsterdam",
+                "answers": {"interests": ["canals"]},
+                "token": "amsterdam-workload",
+                "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+            },
+        }
+
+    paused = await plan_reply(
+        coordinator,
+        source.model_copy(update={"envelope_id": uuid4(), "text": "pause"}),
+    )
+    assert "Amsterdam" in paused and "paused" in paused
+
+    greece_reply = await plan_reply(
+        coordinator,
+        source.model_copy(
+            update={"envelope_id": uuid4(), "text": "recommend a restaurant in Greece"}
+        ),
+    )
+    assert "Greece" in greece_reply
+    assert "Amsterdam is on hold" in greece_reply
+    assert provider.search.await_count == 1
+    recommendation_request = provider.search.await_args.args[0]
+    assert recommendation_request.context.trip_id == greece.id
+    assert recommendation_request.context.destination == "Greece"
+    assert recommendation_request.user_id == owner
+
+    unknown = await plan_reply(
+        coordinator,
+        source.model_copy(update={"envelope_id": uuid4(), "text": "resume Atlantis"}),
+    )
+    assert "still active" in unknown
+
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        metadata = row.metadata_json
+        assert metadata["active_trip_id"] == str(greece.id)
+        assert metadata["itinerary_question"] is None
+        assert metadata["shelved_workloads"][str(amsterdam.id)]["state"]["itinerary_question"][
+            "answers"
+        ] == {"interests": ["canals"]}
+        assert not list(await uow.session.scalars(select(TripItem)))
+
+    resumed = await plan_reply(
+        coordinator,
+        source.model_copy(
+            update={
+                "envelope_id": uuid4(),
+                "text": "Oh also, can you help me with Amsterdam still?",
+            }
+        ),
+    )
+    assert "Amsterdam is active again" in resumed
+
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        metadata = row.metadata_json
+        assert metadata["active_trip_id"] == str(amsterdam.id)
+        assert metadata["itinerary_question"]["trip_id"] == str(amsterdam.id)
+        assert metadata["itinerary_question"]["answers"] == {"interests": ["canals"]}
+        assert metadata["shelved_workloads"][str(greece.id)]["state"]["recommendation_options"][
+            "trip_id"
+        ] == str(greece.id)
+
+    await plan_reply(
+        coordinator,
+        source.model_copy(
+            update={"envelope_id": uuid4(), "text": "recommend a restaurant in Greece"}
+        ),
+    )
+    assert provider.search.await_count == 2
+    resumed_without_name = await plan_reply(
+        coordinator,
+        source.model_copy(update={"envelope_id": uuid4(), "text": "resume"}),
+    )
+    assert "Amsterdam is active again" in resumed_without_name
 
 
 @pytest.mark.asyncio

@@ -166,6 +166,44 @@ async def test_signed_receipt_queues_and_fresh_worker_replies_once(
 
 
 @pytest.mark.asyncio
+async def test_whatsapp_feedback_starts_after_receipt_and_reacts_after_reply_commit(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    sent, feedback = [], []
+    runtime = runtime_for(factory, sent)
+
+    async def typing(message_id):
+        feedback.append(("typing", message_id))
+
+    async def reaction(recipient, message_id):
+        feedback.append(("reaction", recipient, message_id))
+
+    runtime.coordinator.channel_registry = ChannelRegistry(
+        {
+            "whatsapp": SimpleNamespace(
+                send=runtime.coordinator.channel_registry.get("whatsapp").send,
+                send_typing_indicator=typing,
+                send_reaction=reaction,
+            )
+        }
+    )
+    source = envelope(tenant, "Hi").model_copy(update={"user_id": owner})
+    queued_result = await receive(
+        runtime.coordinator,
+        source,
+        "whatsapp",
+        source.external_message_id,
+        {},
+        source.external_thread_id,
+    )
+    assert feedback == [("typing", source.external_message_id)]
+    assert await process(runtime, tenant, UUID(queued_result["work_id"])) == "completed"
+    assert feedback == [
+        ("typing", source.external_message_id),
+        ("reaction", source.sender, source.external_message_id),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_unsupported_provider_event_is_completed_without_user_reply(engine):  # noqa: F811
     factory, tenant, _, owner, _ = await setup(engine)
     sent = []

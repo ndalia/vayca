@@ -9,7 +9,7 @@ from tests.integration.test_channel_linking import envelope, setup
 from tests.integration.test_inbox import runtime_for
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import OutboundDelivery
+from vayca_agent.db.models import Conversation, OutboundDelivery, Preference
 from vayca_agent.services.conversation_intent import ConversationIntent, classify
 from vayca_agent.services.inbox import process, receive
 from vayca_agent.services.modeling import ModelResponse, ModelRouter, ModelTier
@@ -130,6 +130,72 @@ async def test_unknown_reply_has_working_buttons_without_a_model_call(engine):  
     reply = await send(choices[0]["title"], choices[0]["id"])
     assert "Where are you going" in reply["text"]
     assert not provider.calls
+
+
+@pytest.mark.asyncio
+async def test_new_whatsapp_greeting_onboards_preferences_and_next_actions(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    runtime = runtime_for(factory, [])
+
+    async def send(text, clicked=None):
+        source = envelope(tenant, text).model_copy(
+            update={
+                "user_id": owner,
+                "metadata": {"interactive_reply_id": clicked} if clicked else {},
+            }
+        )
+        job = await receive(
+            runtime.coordinator,
+            source,
+            "whatsapp",
+            source.external_message_id,
+            {},
+            source.external_thread_id,
+        )
+        assert await process(runtime, tenant, UUID(job["work_id"])) == "completed"
+        async with factory() as session:
+            row = await session.scalar(
+                select(OutboundDelivery).order_by(OutboundDelivery.created_at.desc()).limit(1)
+            )
+            return row.message
+
+    first = await send("Hi")
+    assert "recommendations" in first["text"]
+    assert "What do you enjoy" in first["text"]
+    assert {item["id"] for item in first["metadata"]["whatsapp_choices"]} == {
+        "vayca:onboarding:interest:food",
+        "vayca:onboarding:interest:culture",
+        "vayca:onboarding:interest:outdoors",
+    }
+
+    pace = await send("Food, museums, and hiking")
+    assert "What pace" in pace["text"]
+    assert len(pace["metadata"]["whatsapp_choices"]) == 3
+
+    complete = await send("", "vayca:onboarding:pace:relaxed")
+    assert "You're all set" in complete["text"]
+    assert "home airport" in complete["text"]
+    assert {item["id"] for item in complete["metadata"]["whatsapp_choices"]} == {
+        "vayca:intent:plan",
+        "vayca:intent:recommend",
+        "vayca:intent:view",
+        "vayca:intent:save",
+    }
+
+    saved = await send("", "vayca:intent:save")
+    assert "vision board" in saved["text"]
+    assert "Saved to" not in saved["text"]
+    typed_save = await send("Save future ideas")
+    assert "Saved to" not in typed_save["text"]
+    async with factory() as session:
+        preferences = {
+            row.preference_key: row.value["text"]
+            for row in await session.scalars(select(Preference).where(Preference.user_id == owner))
+        }
+        conversation = await session.scalar(select(Conversation))
+    assert preferences["travel_interests"] == "Food, museums, and hiking"
+    assert preferences["travel_pace"] == "relaxed"
+    assert conversation.metadata_json["onboarding_completed"] is True
 
 
 @pytest.mark.asyncio

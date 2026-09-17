@@ -20,6 +20,28 @@ from .outbox import enqueue
 from .private_intake import APPROVAL_PROVIDER, EVENT_PROVIDER
 
 
+async def _send_whatsapp_feedback(coordinator, envelope, *, typing=False, reaction=False) -> None:
+    if (
+        envelope.provider != "whatsapp"
+        or envelope.channel.value != "whatsapp"
+        or envelope.metadata.get("message_type") == "unsupported"
+    ):
+        return
+    registry = getattr(coordinator, "channel_registry", None)
+    adapter = registry.get("whatsapp") if registry is not None else None
+    if adapter is None:
+        return
+    operations = []
+    typing_indicator = getattr(adapter, "send_typing_indicator", None)
+    reaction_sender = getattr(adapter, "send_reaction", None)
+    if typing and callable(typing_indicator):
+        operations.append(typing_indicator(envelope.external_message_id))
+    if reaction and callable(reaction_sender):
+        operations.append(reaction_sender(envelope.sender, envelope.external_message_id))
+    if operations:
+        await asyncio.gather(*operations, return_exceptions=True)
+
+
 async def receive(coordinator, envelope, provider, webhook_id, payload, thread_id):
     if provider == photo_inbox.SUMMARY_PROVIDER:
         raise ValueError("internal photo summaries cannot be received externally")
@@ -107,7 +129,9 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
         elif envelope.attachments:
             await photo_inbox.join_batch(uow, work, envelope)
         receipt.processing_status = EventProcessingStatus.RECEIVED
-        return {"status": "queued", "work_id": str(work.id)}
+        result = {"status": "queued", "work_id": str(work.id)}
+    await _send_whatsapp_feedback(coordinator, envelope, typing=True)
+    return result
 
 
 def _set_receipt(receipt, work):
@@ -222,6 +246,7 @@ async def _interrupted(uow, work):
 
 async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline: bool = False):
     factory = runtime.coordinator.session_factory
+    should_react = False
     async with UnitOfWork(factory) as uow:
         # Serialize claims per owner, without keeping a lock across network/model work.
         owner = await uow.session.scalar(
@@ -373,6 +398,7 @@ async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline:
             or work.result.get("media_done")
             or work.result.get("ignored")
         ):
+            should_react = work.stage == "reply_queued"
             work.status = "completed"
             await _finish_receipt(uow, work)
         elif (work.stage == "acting" and not resumable) or work.attempts >= 3:
@@ -380,7 +406,10 @@ async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline:
         else:
             work.status, work.error_code = "pending", "INBOX_PREPARATION_FAILED"
             work.available_at = datetime.now(UTC) + timedelta(seconds=2**work.attempts)
-        return work.status
+        status = work.status
+    if should_react:
+        await _send_whatsapp_feedback(runtime.coordinator, envelope, reaction=True)
+    return status
 
 
 async def drain_once(runtime, tenant_id: UUID, limit=50):

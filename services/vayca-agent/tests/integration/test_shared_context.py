@@ -130,6 +130,13 @@ async def test_new_trip_creates_private_space_owner_membership_and_compiles_pref
             value={"text": "small local restaurants"},
             source="user_explicit",
         )
+        await repo.create_preference(
+            tenant.id,
+            user_id=owner.id,
+            preference_key="travel_interests",
+            value={"text": "museums and hiking"},
+            source="user_explicit",
+        )
         person = (
             await session.execute(
                 select(Person).where(
@@ -151,7 +158,7 @@ async def test_new_trip_creates_private_space_owner_membership_and_compiles_pref
                 ContextMembership.person_id == person.id,
             )
         )
-        compiled = await compile_trip_context(repo, tenant.id, owner.id, trip.id, "dining")
+        compiled = await compile_trip_context(repo, tenant.id, owner.id, trip.id, "itinerary")
         assert space is not None
         assert (space.type, space.visibility) == ("trip", "private")
         assert membership is not None
@@ -159,6 +166,10 @@ async def test_new_trip_creates_private_space_owner_membership_and_compiles_pref
         assert compiled.participant_ids == [person.id]
         assert any(
             fact.kind == "cuisine" and fact.value["text"] == "small local restaurants"
+            for fact in compiled.relevant_facts
+        )
+        assert any(
+            fact.kind == "activity" and fact.value["text"] == "museums and hiking"
             for fact in compiled.relevant_facts
         )
 

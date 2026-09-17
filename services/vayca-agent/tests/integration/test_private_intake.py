@@ -355,6 +355,14 @@ async def test_private_plan_options_can_be_confirmed_without_a_channel_send(engi
             )
         ).json()
         await process(runtime, tenant, UUID(first["work_id"]))
+        for payload in (
+            {"text": "Food, museums, and hiking"},
+            {"metadata": {"interactive_reply_id": "vayca:onboarding:pace:balanced"}},
+        ):
+            follow_up = (
+                await client.post("/v1/messages", headers=headers(tenant, owner), json=payload)
+            ).json()
+            assert await process(runtime, tenant, UUID(follow_up["work_id"])) == "completed"
         async with UnitOfWork(factory) as uow:
             trip = await uow.repo.create_trip(
                 tenant,

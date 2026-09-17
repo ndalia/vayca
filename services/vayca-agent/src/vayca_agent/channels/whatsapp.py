@@ -326,6 +326,45 @@ class WhatsAppChannelAdapter:
             raise ValueError("WhatsApp media upload did not return a media ID")
         return media_id
 
+    async def send_typing_indicator(self, message_id: str) -> None:
+        """Mark an inbound message read and show Vayca composing a reply."""
+
+        if not isinstance(message_id, str) or not 1 <= len(message_id) <= 300:
+            raise ValueError("WhatsApp typing indicators require a valid message ID")
+        response = await self._client.post(
+            f"{self._base}/{self.phone_number_id}/messages",
+            headers={"Authorization": f"Bearer {self._access_token}"},
+            json={
+                "messaging_product": "whatsapp",
+                "status": "read",
+                "message_id": message_id,
+                "typing_indicator": {"type": "text"},
+            },
+        )
+        response.raise_for_status()
+
+    async def send_reaction(self, recipient: str, message_id: str, emoji: str = "👍") -> None:
+        """React to an inbound message without creating an outbound chat message."""
+
+        if not isinstance(recipient, str) or not 1 <= len(recipient) <= 500:
+            raise ValueError("WhatsApp reactions require a valid recipient")
+        if not isinstance(message_id, str) or not 1 <= len(message_id) <= 300:
+            raise ValueError("WhatsApp reactions require a valid message ID")
+        if not isinstance(emoji, str) or not 1 <= len(emoji) <= 8:
+            raise ValueError("WhatsApp reactions require a valid emoji")
+        response = await self._client.post(
+            f"{self._base}/{self.phone_number_id}/messages",
+            headers={"Authorization": f"Bearer {self._access_token}"},
+            json={
+                "messaging_product": "whatsapp",
+                "recipient_type": "individual",
+                "to": recipient,
+                "type": "reaction",
+                "reaction": {"message_id": message_id, "emoji": emoji},
+            },
+        )
+        response.raise_for_status()
+
     async def send(self, message: OutboundMessage) -> SendResult:
         if message.channel is not Channel.WHATSAPP:
             raise ValueError("WhatsApp adapter only supports the whatsapp channel")
@@ -391,7 +430,7 @@ class WhatsAppChannelAdapter:
                 "action": {"buttons": [{"type": "reply", "reply": dict(c)} for c in choices]}
                 if len(choices) <= 3
                 else {
-                    "button": "Choose a trip",
+                    "button": "Choose an option",
                     "sections": [{"rows": [dict(c) for c in choices]}],
                 },
             }
