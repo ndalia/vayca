@@ -72,6 +72,7 @@
     const finalState = view?.final_state || {};
     const itinerary = finalState.itinerary;
     const suggestions = Array.isArray(review?.suggestions) ? review.suggestions : [];
+    const luna = review?.luna || {};
     $('mock-review-source').textContent = review?.source || 'review unavailable';
     content.replaceChildren(
       node(
@@ -83,13 +84,16 @@
           : 'Itinerary is not available yet.',
         'center-note',
       ),
+      node(
+        'p',
+        `Luna Max: ${luna.status || 'unavailable'}${
+          luna.reason ? ` · ${luna.reason.replaceAll('_', ' ')}` : ''
+        }`,
+        'center-note',
+      ),
       suggestions.length
         ? node('ul', null, 'center-fact-list')
-        : node(
-            'p',
-            'No baseline issues were detected; the Luna Max review remains separate.',
-            'center-note',
-          ),
+        : node('p', 'No review suggestions were recorded for this itinerary.', 'center-note'),
     );
     const list = content.querySelector('ul');
     if (list) {
@@ -99,7 +103,14 @@
           item.append(
             node('strong', suggestion.title || 'Suggestion'),
             node('p', suggestion.suggestion || ''),
-            node('small', `Evidence: ${suggestion.evidence || 'not recorded'}`),
+            node(
+              'small',
+              `Evidence: ${suggestion.evidence || 'not recorded'} · Impact: ${
+                suggestion.impact || 'not recorded'
+              } · Confidence: ${
+                suggestion.confidence == null ? 'not recorded' : suggestion.confidence
+              }`,
+            ),
           );
           return item;
         }),

@@ -132,6 +132,33 @@ async def test_model_failure_returns_deterministic_answers_and_negations_do_not_
     assert len(provider.calls) == 1
 
 
+@pytest.mark.asyncio
+async def test_mock_extraction_never_calls_the_model_for_unresolved_free_text():
+    provider = PlanningProvider(
+        PlanningExtraction(
+            intent="answer",
+            answers=[
+                PlanningAnswer(
+                    key="shopping_interests",
+                    value="shopping",
+                    evidence="No shopping planned",
+                    confidence=0.99,
+                )
+            ],
+        )
+    )
+    result = await extract_planning_answers(
+        Coordinator(provider),
+        "I like museums, and no shopping planned",
+        destination="Paris",
+        existing={},
+        allow_model=False,
+    )
+    assert result.used_model is False
+    assert result.answers == {"interests": ["culture"]}
+    assert provider.calls == []
+
+
 def test_deterministic_extraction_does_not_apply_a_button_answer_to_other_questions():
     from vayca_agent.services.planning_extraction import _deterministic
 

@@ -179,7 +179,6 @@ def install_lab_center(app: Any, settings: Any) -> None:
         "/v1/admin/lab/scenario-versions",
         "/v1/admin/lab/auth/me",
         "/v1/admin/lab/auth/logout",
-        "/v1/admin/lab/mock-webhook",
     }
 
     @app.middleware("http")
@@ -200,15 +199,8 @@ def install_lab_center(app: Any, settings: Any) -> None:
                     member, session = await auth_service(request).resolve(request)
                     request.state.lab_member = member
                     request.state.lab_login_session = session
-                    review_path = path.startswith("/v1/admin/lab/sessions/") and path.endswith(
-                        "/consumer-review"
-                    )
-                    if (
-                        path not in member_paths
-                        and not review_path
-                        and not path.startswith(
-                            ("/v1/admin/lab/runs", "/v1/admin/lab/scenario-versions")
-                        )
+                    if path not in member_paths and not path.startswith(
+                        ("/v1/admin/lab/runs", "/v1/admin/lab/scenario-versions")
                     ):
                         owner(request)
                     if request.method == "POST" and (

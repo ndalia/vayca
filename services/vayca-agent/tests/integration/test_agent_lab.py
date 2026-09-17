@@ -1,5 +1,6 @@
 """Durable Agent Lab coverage; skipped when the required Postgres is absent."""
 
+import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
 from uuid import UUID
@@ -94,6 +95,151 @@ async def test_mock_webhook_uses_the_durable_inbox_without_whatsapp(engine):  # 
     assert view["transport"] == "mock-webhook"
     assert view["mock_sender"] == "mock:+15550000001"
     assert view["transcript"][0]["transport"] == "mock-webhook"
+
+    duplicate = await lab.send_mock_webhook(
+        session_id,
+        sender="mock:+15550000001",
+        text="Plan my trip",
+        message_id="mock-message-1",
+        timestamp=datetime(2026, 9, 16, tzinfo=UTC),
+    )
+    assert duplicate["status"] == "completed"
+    assert duplicate["work_id"] == queued["work_id"]
+
+    reset = await lab.reset_session(session_id)
+    assert reset["transport"] == "mock-webhook"
+    assert reset["mock_sender"] == "mock:+15550000001"
+    reset_id = UUID(reset["session_id"])
+    reset_message = await lab.send_mock_webhook(
+        reset_id,
+        sender="mock:+15550000001",
+        text="Plan my trip",
+        message_id="mock-message-after-reset",
+        timestamp=datetime(2026, 9, 16, tzinfo=UTC),
+    )
+    assert reset_message["session_id"] == str(reset_id)
+
+    reset_again, reset_retry = await asyncio.gather(
+        lab.reset_session(reset_id), lab.reset_session(reset_id)
+    )
+    assert reset_again["session_id"] == reset_retry["session_id"]
+    assert reset_again["transport"] == "mock-webhook"
+    original_retry = await lab.reset_session(session_id)
+    assert original_retry["session_id"] == reset["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_mock_webhook_builds_an_open_time_draft_without_live_dependencies(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "mock:+15550000001"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+
+    async def send(text: str, index: int) -> dict:
+        queued = await lab.send_mock_webhook(
+            session_id,
+            sender=sender,
+            text=text,
+            message_id=f"mock-full-flow-{index}",
+            timestamp=datetime(2026, 9, 16, index, 0, tzinfo=UTC),
+        )
+        assert (
+            await process(runtime, LAB_TENANT_ID, UUID(queued["work_id"]), evaluation_inline=True)
+            == "completed"
+        )
+        return await lab.view(session_id)
+
+    for index, text in enumerate(
+        (
+            "Plan my trip",
+            "Paris",
+            "October 1-7, 2026",
+            "Mostly famous sights",
+            "3 · Balanced",
+            "Culture & history",
+            "Skip meal stops",
+            "Walking",
+            "No must-sees",
+            "Surprise me",
+            "Mix nearby clusters",
+            "Up to 20 minutes",
+            "For longer gaps",
+            "A few nearby areas",
+            "No shopping planned",
+            "Keep it here",
+            "Build my draft",
+        )
+    ):
+        final = await send(text, index)
+
+    assert final["final_state"]["trip_created"] is True
+    assert isinstance(final["final_state"]["itinerary"], dict)
+    assert final["final_state"]["itinerary"]["planned_count"] == 0
+    assert all(run["model_calls"] == 0 for run in final["runs"])
+    assert "Synthetic offline draft" in final["transcript"][-1]["text"]
+
+
+@pytest.mark.asyncio
+async def test_luna_review_is_durable_idempotent_and_does_not_mutate_itinerary(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    session_id = UUID(
+        (
+            await lab.create_session(
+                "mock", transport="mock-webhook", mock_sender="mock:+15550000001"
+            )
+        )["session_id"]
+    )
+    before = await lab.view(session_id)
+    review = {
+        "idempotency_key": "daily-luna-2026-09-16",
+        "itinerary_fingerprint": before["consumer_review"]["itinerary_fingerprint"],
+        "model": "gpt-5.6-luna",
+        "status": "unavailable",
+        "summary": "No itinerary was available to review.",
+        "suggestions": [],
+        "reason": "itinerary_not_available",
+    }
+
+    recorded = await lab.record_luna_consumer_review(session_id, review)
+    replayed = await lab.record_luna_consumer_review(session_id, review)
+    for index in range(21):
+        await lab.record_luna_consumer_review(
+            session_id,
+            {**review, "idempotency_key": f"daily-luna-extra-{index}"},
+        )
+    replayed_after_history = await lab.record_luna_consumer_review(session_id, review)
+    after = await lab.view(session_id)
+
+    fresh_session_id = UUID(
+        (
+            await lab.create_session(
+                "mock", transport="mock-webhook", mock_sender="mock:+15550000001"
+            )
+        )["session_id"]
+    )
+    fresh_replay = await lab.record_luna_consumer_review(fresh_session_id, review)
+    fresh_after = await lab.view(fresh_session_id)
+
+    assert recorded["status"] == "recorded"
+    assert replayed["status"] == "replayed"
+    assert replayed_after_history["status"] == "replayed"
+    assert fresh_replay["status"] == "replayed"
+    with pytest.raises(ValueError, match="different review payload"):
+        await lab.record_luna_consumer_review(
+            session_id,
+            {**review, "summary": "This payload must not replace the original result."},
+        )
+    assert after["consumer_review"]["luna"]["status"] == "unavailable"
+    assert after["consumer_review"]["luna"]["reason"] == "itinerary_not_available"
+    assert fresh_after["consumer_review"]["luna"]["reason"] == "itinerary_not_available"
+    assert after["final_state"] == before["final_state"]
 
 
 @pytest.mark.asyncio

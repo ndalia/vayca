@@ -164,6 +164,18 @@ async def test_member_lands_on_owned_run_center_not_owner_workspace(engine):  # 
         assert (await client.get("/admin/lab/launch")).status_code == 200
         assert (await client.get("/v1/admin/lab/simulations")).status_code == 200
         assert (await client.get("/v1/admin/lab/history")).status_code == 403
+        assert (
+            await client.get(
+                "/v1/admin/lab/sessions/11111111-1111-4111-8111-111111111111/consumer-review"
+            )
+        ).status_code == 403
+        assert (
+            await client.post(
+                "/v1/admin/lab/sessions/11111111-1111-4111-8111-111111111111/consumer-review/luna",
+                json={},
+            )
+        ).status_code == 403
+        assert (await client.post("/v1/admin/lab/mock-webhook", json={})).status_code == 403
 
 
 def csrf_headers(token: str) -> dict[str, str]:

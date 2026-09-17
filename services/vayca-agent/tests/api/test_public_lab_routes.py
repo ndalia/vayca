@@ -33,6 +33,7 @@ IDENTIFIER = "11111111-1111-4111-8111-111111111111"
         ("POST", "/v1/admin/lab/replanning/run"),
         ("POST", "/v1/admin/lab/replanning/batch"),
         ("POST", "/v1/admin/lab/mock-webhook"),
+        ("POST", f"/v1/admin/lab/sessions/{IDENTIFIER}/consumer-review/luna"),
         ("POST", f"/v1/admin/lab/candidates/{IDENTIFIER}/approve"),
         ("POST", "/itinerary/api/undo"),
         ("POST", "/itinerary/api/share"),
