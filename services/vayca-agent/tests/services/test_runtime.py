@@ -607,6 +607,65 @@ async def test_whatsapp_query_uses_sender_trip_and_provider_data() -> None:
 
 
 @pytest.mark.asyncio
+async def test_mock_lab_queries_never_call_live_flight_or_weather_providers() -> None:
+    class TrapFlightProvider:
+        async def observe(self, *_args, **_kwargs):
+            raise AssertionError("mock lab must not call the flight provider")
+
+    class TrapWeatherProvider:
+        async def forecast(self, *_args, **_kwargs):
+            raise AssertionError("mock lab must not call the weather provider")
+
+    class MockQueryCoordinator(_MemoryCoordinator):
+        def __init__(self):
+            super().__init__()
+            self.provider_registry = SimpleNamespace(
+                flight=TrapFlightProvider(), weather=TrapWeatherProvider()
+            )
+
+        async def get_latest_trip(self, tenant_id, user_id):
+            return {
+                "trip": {"destination": "ATL", "starts_on": "2026-09-25"},
+                "items": [
+                    {
+                        "kind": "flight",
+                        "external_id": "DL681",
+                        "starts_at": "2026-09-25T06:30:00+00:00",
+                        "metadata": {"departure_airport": "SFO", "arrival_airport": "ATL"},
+                    }
+                ],
+                "travelers": [],
+            }
+
+    coordinator = MockQueryCoordinator()
+    runtime = Runtime(coordinator, _CountingGraph())
+    metadata = {
+        "request_id": "mock-request",
+        "conversation_id": str(uuid4()),
+        "agent_lab_mode": "mock",
+        "agent_lab_transport": "mock-webhook",
+        "mock_webhook": True,
+    }
+    flight = _envelope(uuid4()).model_copy(
+        update={
+            "channel": Channel.APP,
+            "provider": "private-api",
+            "text": "What is DL681 status?",
+            "metadata": metadata,
+        }
+    )
+    weather = flight.model_copy(
+        update={"external_message_id": "mock-weather", "text": "What is the weather for ATL?"}
+    )
+
+    flight_reply = await runtime._answer_trip_query(flight)
+    weather_reply = await runtime._answer_trip_query(weather)
+
+    assert "disabled in this synthetic mock run" in flight_reply
+    assert "disabled in this synthetic mock run" in weather_reply
+
+
+@pytest.mark.asyncio
 async def test_turn_trace_records_actual_handler_separately_from_selected_route():
     events = []
 

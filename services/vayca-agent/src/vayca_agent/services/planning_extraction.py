@@ -228,6 +228,7 @@ async def extract_planning_answers(
     tenant_id=None,
     user_id=None,
     context_messages: list[dict[str, str]] | None = None,
+    allow_model: bool = True,
 ) -> ExtractionResult:
     """Use deterministic extraction first and one FAST model call only when needed."""
 
@@ -251,7 +252,7 @@ async def extract_planning_answers(
             and "plan_description" not in known
         )
     )
-    if not needs_model:
+    if not allow_model or not needs_model:
         return ExtractionResult(answers=deterministic)
     router = getattr(coordinator, "model_router", None)
     if router is None or ModelTier.FAST not in router.providers:

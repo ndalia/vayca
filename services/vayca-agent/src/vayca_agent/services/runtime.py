@@ -566,9 +566,10 @@ class Runtime:
             )
         if isinstance(trip, str):
             return trip
+        provider_options = {"allow_live_providers": False} if _is_mock_lab_message(envelope) else {}
         if trip is None:
             if intent == "weather" and _weather_location(envelope.text):
-                return await self._weather_reply(envelope.text, {})
+                return await self._weather_reply(envelope.text, {}, **provider_options)
             return (
                 "I haven't reconstructed a trip for this WhatsApp number yet. "
                 "Send your booking or boarding-pass photos first."
@@ -596,8 +597,8 @@ class Runtime:
                 )
             return _trip_reply(trip) or "I have the trip, but no flight legs are recorded yet."
         if intent == "weather":
-            return await self._weather_reply(envelope.text, trip)
-        return await self._flight_status_reply(envelope.text, trip)
+            return await self._weather_reply(envelope.text, trip, **provider_options)
+        return await self._flight_status_reply(envelope.text, trip, **provider_options)
 
     async def _turn_state_metadata(self, envelope: IncomingEnvelope) -> Mapping[str, Any]:
         """Read the scoped durable flow state before selecting a route."""
@@ -634,7 +635,13 @@ class Runtime:
                     metadata["pending_trip_assignment"] = assignment
         return metadata
 
-    async def _flight_status_reply(self, text: str, trip: Mapping[str, object]) -> str:
+    async def _flight_status_reply(
+        self,
+        text: str,
+        trip: Mapping[str, object],
+        *,
+        allow_live_providers: bool = True,
+    ) -> str:
         raw_items = trip.get("items")
         items = (
             [
@@ -663,6 +670,11 @@ class Runtime:
         if item is None:
             return "I have no flight legs recorded for this trip yet."
         label = _item_label(item)
+        if not allow_live_providers:
+            return (
+                f"✈️ {label} live status is disabled in this synthetic mock run. "
+                "Stored trip details are unchanged."
+            )
         observation = None
         departure_date = _item_departure_date(item)
         service_getter = getattr(self.coordinator, "get_flight_status_by_identifier", None)
@@ -710,7 +722,13 @@ class Runtime:
             + "\nTry again shortly; the trip record is still safe."
         )
 
-    async def _weather_reply(self, text: str, trip: Mapping[str, object]) -> str:
+    async def _weather_reply(
+        self,
+        text: str,
+        trip: Mapping[str, object],
+        *,
+        allow_live_providers: bool = True,
+    ) -> str:
         location = _weather_location(text) or _trip_destination(trip)
         target_date = _weather_date(text)
         if target_date is None and any(
@@ -718,6 +736,11 @@ class Runtime:
             for word in ("when i", "my trip", "get there", "arrive", "during")
         ):
             target_date = _trip_arrival_date(trip, location)
+        if not allow_live_providers:
+            return (
+                "Weather lookups are disabled in this synthetic mock run. "
+                "Stored trip details are unchanged."
+            )
         provider = getattr(getattr(self.coordinator, "provider_registry", None), "weather", None)
         if provider is None:
             return "Weather is unavailable right now. Your trip details are still saved."
@@ -1320,6 +1343,14 @@ def _attachment_reply(
 
 def _is_whatsapp(envelope: IncomingEnvelope) -> bool:
     return envelope.channel is Channel.WHATSAPP or envelope.provider.casefold() == "whatsapp"
+
+
+def _is_mock_lab_message(envelope: IncomingEnvelope) -> bool:
+    metadata = envelope.metadata or {}
+    return (
+        metadata.get("mock_webhook") is True
+        or metadata.get("agent_lab_transport") == "mock-webhook"
+    )
 
 
 def _is_vision_board_image(envelope: IncomingEnvelope) -> bool:

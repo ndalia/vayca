@@ -159,7 +159,7 @@ def allowed(method: str, path: str) -> bool:
             return True
         if re.fullmatch(
             r"/v1/admin/lab/sessions/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/"
-            r"(?:reset|messages|feedback|export)",
+            r"(?:reset|messages|feedback|export|consumer-review/luna)",
             path,
         ):
             return True
