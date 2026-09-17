@@ -100,9 +100,22 @@ follow-up dependencies.
 
 ## Git workflow
 
-Create a focused local commit for each completed, verified change requested by the user. Stage only that change; never include credentials, raw trip media, local data, or unrelated edits. Report the commit hash and any unverified checks. Push only when requested.
+`master` is integration-only. For every code change, fetch `origin` and create a focused
+`codex/<scope>` branch/worktree from the current `origin/master`; never commit or push
+directly to `master`.
 
-Before committing a completed change, run `sh tools/check-ci.sh all` with a dedicated local
+Stage only the requested change; never include credentials, raw trip media, local data, or
+unrelated edits. Before committing, run `sh tools/check-ci.sh all` with a dedicated local
 `TEST_DATABASE_URL`. This is the same workspace/agent gate used by CI. Do not substitute
-formatting checks on selected files or report skipped database tests as a pass. Name any
-blocked checks explicitly. The local `.githooks/pre-push` hook must remain enabled.
+formatting checks on selected files or report skipped database tests as a pass.
+
+Publish the branch and open or update one GitHub pull request for the cohesive change. Keep
+the PR description and comments as the audit trail: record the outcome, scope and concise
+decisions, exact verification evidence, independent evaluation/review, and blockers or
+follow-up. Record rationale and evidence, never secrets or private chain-of-thought.
+
+Merge only after applicable GitHub checks, the final independent evaluation/review, and
+concrete findings are clear. If a local hook or infrastructure blocks a check, document the
+exact result and label the work `IMPLEMENTED BUT UNVERIFIED`, `BLOCKED`, or `FAILED`; never
+claim `VERIFIED` without the applicable evidence. The local `.githooks/pre-push` hook must
+remain enabled.
