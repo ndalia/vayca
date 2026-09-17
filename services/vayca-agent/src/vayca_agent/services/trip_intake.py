@@ -28,10 +28,15 @@ def _cities():
     return aliases
 
 
+_COUNTRY_TIMEZONES = {"greece": "Europe/Athens"}
+
+
 def destination_timezone(destination: str) -> str:
     """Use a known airport timezone for a human destination; UTC is explicit fallback."""
 
     query = _normalize(destination)
+    if query in _COUNTRY_TIMEZONES:
+        return _COUNTRY_TIMEZONES[query]
     airports = _airports()
     if query.upper() in airports and airports[query.upper()].get("tz"):
         return airports[query.upper()]["tz"]

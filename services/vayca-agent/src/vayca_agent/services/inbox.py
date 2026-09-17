@@ -130,6 +130,7 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
             await photo_inbox.join_batch(uow, work, envelope)
         receipt.processing_status = EventProcessingStatus.RECEIVED
         result = {"status": "queued", "work_id": str(work.id)}
+    await _send_whatsapp_feedback(coordinator, envelope, reaction=True)
     await _send_whatsapp_feedback(coordinator, envelope, typing=True)
     return result
 
@@ -246,7 +247,6 @@ async def _interrupted(uow, work):
 
 async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline: bool = False):
     factory = runtime.coordinator.session_factory
-    should_react = False
     async with UnitOfWork(factory) as uow:
         # Serialize claims per owner, without keeping a lock across network/model work.
         owner = await uow.session.scalar(
@@ -398,7 +398,6 @@ async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline:
             or work.result.get("media_done")
             or work.result.get("ignored")
         ):
-            should_react = work.stage == "reply_queued"
             work.status = "completed"
             await _finish_receipt(uow, work)
         elif (work.stage == "acting" and not resumable) or work.attempts >= 3:
@@ -407,8 +406,6 @@ async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline:
             work.status, work.error_code = "pending", "INBOX_PREPARATION_FAILED"
             work.available_at = datetime.now(UTC) + timedelta(seconds=2**work.attempts)
         status = work.status
-    if should_react:
-        await _send_whatsapp_feedback(runtime.coordinator, envelope, reaction=True)
     return status
 
 

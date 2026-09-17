@@ -60,6 +60,21 @@ def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
     assert natural_duration is not None
     assert natural_duration.destination == "Mumbai"
 
+    explicit_duration = parse_trip_request(
+        "Plan my trip to Greece for 7 days",
+        reference_date=date(2026, 9, 7),
+    )
+    assert explicit_duration is not None
+    assert explicit_duration.destination == "Greece"
+    assert explicit_duration.duration_days == 7
+
+    new_plan = parse_trip_request(
+        "Create a new plan for Greece",
+        reference_date=date(2026, 9, 7),
+    )
+    assert new_plan is not None and new_plan.destination == "Greece"
+    assert plan_intent("Create a new plan for Greece") == "create"
+
 
 def test_destination_first_creation_parses_amsterdam() -> None:
     request = parse_trip_request(
@@ -91,6 +106,31 @@ def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:
     )
     assert completed is not None
     assert (completed.starts_on, completed.ends_on) == (date(2026, 10, 10), date(2026, 10, 15))
+
+
+def test_destination_planning_collects_duration_before_start_date() -> None:
+    request = parse_trip_request(
+        "Plan my trip to Greece",
+        reference_date=date(2026, 9, 7),
+    )
+
+    assert request is not None and request.destination == "Greece"
+    assert request.timezone == "Europe/Athens"
+    assert "how many days" in trip_creation_question(request).casefold()
+
+    duration = parse_trip_request(
+        "7 days",
+        reference_date=date(2026, 9, 7),
+        pending={"destination": "Greece"},
+    )
+    assert duration is not None and duration.duration_days == 7 and duration.needs_dates
+    start = parse_trip_request(
+        "October 1",
+        reference_date=date(2026, 9, 7),
+        pending={"destination": "Greece", "duration_days": 7},
+    )
+    assert start is not None
+    assert (start.starts_on, start.ends_on) == (date(2026, 10, 1), date(2026, 10, 7))
 
 
 def test_pending_creation_collects_destination_before_dates() -> None:

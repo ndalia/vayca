@@ -190,7 +190,18 @@ _ROUTE_SUGGESTIONS = {
         ("Bangkok", "Chiang Mai", "Phuket"),
         ("Bangkok", "Krabi", "Chiang Mai"),
     ),
+    "greece": (
+        ("Athens", "Santorini"),
+        ("Athens", "Naxos", "Santorini"),
+        ("Athens", "Thessaloniki"),
+    ),
 }
+
+_COUNTRY_DESTINATIONS = {"greece", "thailand", "vietnam"}
+
+
+def is_country_destination(destination):
+    return normalized(destination) in _COUNTRY_DESTINATIONS
 
 
 def destination_route_suggestions(destination):
@@ -207,11 +218,18 @@ def destination_route_suggestions(destination):
 
 def destination_legs_question(destination):
     suggestions = destination_route_suggestions(destination)
-    countries = any(
+    countries = is_country_destination(destination) or any(
         normalized(leg) in {"vietnam", "thailand"}
         for leg in (split_destination_names(destination) or [destination])
     )
     suggestions = suggestions[: 3 if countries else 2]
+    text = (
+        f"{destination} covers multiple places. Should I choose the cities for this itinerary, "
+        "or would you rather name the cities in order?"
+        if countries
+        else "Which cities should this one itinerary cover? Name them in order, "
+        "or ask me to suggest a route."
+    )
     hint = (
         " Route ideas: "
         + "; ".join(f"{index + 1}. " + " → ".join(route) for index, route in enumerate(suggestions))
@@ -221,10 +239,7 @@ def destination_legs_question(destination):
     )
     return {
         "key": "destination_legs",
-        "text": (
-            "Which cities should this one itinerary cover? Name them in order, "
-            "or ask me to suggest a route."
-        ),
+        "text": text,
         "options": ([] if countries else ["Stay here"])
         + [f"Route {index + 1}" for index in range(len(suggestions))],
         "values": ([] if countries else [[]]) + [list(route) for route in suggestions],
@@ -249,6 +264,8 @@ def parse_destination_legs(text, destination="", question=None):
         original,
         re.I,
     ):
+        if is_country_destination(destination) and suggestions:
+            return list(suggestions[0])
         return None
     cue = bool(question) or bool(
         re.search(
@@ -318,6 +335,12 @@ def _is_vegetarian_food(value):
 
 def planning_questions(destination="", answers=None):
     questions = [dict(question) for question in QUESTIONS]
+    if (
+        answers is not None
+        and is_country_destination(destination)
+        and "destination_legs" not in answers
+    ):
+        questions.insert(0, destination_legs_question(destination))
     if answers is not None:
         food = answers.get("food_preferences")
         if food and food != "skip meal stops":
