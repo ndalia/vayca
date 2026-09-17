@@ -15,11 +15,18 @@ USER = "22222222-2222-2222-2222-222222222222"
 
 
 @pytest.mark.parametrize(
-    "initial,failed,live_failure_sync",
-    [(False, False, False), (True, False, False), (False, True, False), (False, False, True)],
+    "initial,failed,sync_enabled,sync_dry_run",
+    [
+        (False, False, False, True),
+        (True, False, False, True),
+        (False, True, False, True),
+        (False, False, False, False),
+        (False, False, True, True),
+        (False, False, True, False),
+    ],
 )
 def test_schema_gate_before_deploy_and_existing_traffic_preserved(
-    tmp_path, initial, failed, live_failure_sync
+    tmp_path, initial, failed, sync_enabled, sync_dry_run
 ):
     executable = tmp_path / "gcloud"
     executable.write_text(
@@ -39,8 +46,8 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(
         "WHATSAPP_USER_ID": USER,
         "INITIAL_DEPLOY": str(int(initial)),
         "FAIL": str(int(failed)),
-        "FAILURE_ISSUE_SYNC_ENABLED": "true" if live_failure_sync else "false",
-        "FAILURE_ISSUE_SYNC_DRY_RUN": "false" if live_failure_sync else "true",
+        "FAILURE_ISSUE_SYNC_ENABLED": str(sync_enabled).lower(),
+        "FAILURE_ISSUE_SYNC_DRY_RUN": str(sync_dry_run).lower(),
         "COMMAND_LOG": str(log),
     }
     result = subprocess.run(["sh", str(ROOT / "infra/cloud-run/deploy.sh")], env=env)
@@ -57,10 +64,7 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(
         else:
             cleanup = commands[2]
             assert cleanup[:3] == ["run", "services", "update"]
-            assert (
-                "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID,FAILURE_GITHUB_INSTALLATION_TOKEN"
-                in cleanup
-            )
+            assert "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID" in cleanup
             deploy_index = 3
         deploy = commands[deploy_index]
         assert deploy[:2] == ["run", "deploy"]
@@ -73,7 +77,10 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(
         assert f"WHATSAPP_TENANT_ID={TENANT}" in env_arg
         assert f"WHATSAPP_USER_ID={USER}" in env_arg
         assert "--remove-secrets=WHATSAPP_TENANT_ID,WHATSAPP_USER_ID" not in deploy
-        secrets_arg = next(argument for argument in deploy if argument.startswith("--set-secrets="))
+        secrets_arg = next(
+            argument for argument in deploy if argument.startswith("--update-secrets=")
+        )
+        assert not any(argument.startswith("--set-secrets=") for argument in deploy)
         assert "WHATSAPP_TENANT_ID=" not in secrets_arg
         assert "WHATSAPP_USER_ID=" not in secrets_arg
         assert "GOOGLE_PLACES_API_KEY=vayca-google-places-api-key:1" in secrets_arg
@@ -81,15 +88,18 @@ def test_schema_gate_before_deploy_and_existing_traffic_preserved(
         assert (
             "FAILURE_GITHUB_INSTALLATION_TOKEN=vayca-failure-github-installation-token:1"
             in secrets_arg
-        ) is live_failure_sync
+        ) is (sync_enabled and not sync_dry_run)
+        assert ("--remove-secrets=FAILURE_GITHUB_INSTALLATION_TOKEN" in deploy) is (
+            not initial and not (sync_enabled and not sync_dry_run)
+        )
         assert "INTERNAL_PRINCIPAL_SECRET=vayca-internal-principal-secret:1" in secrets_arg
         assert "ADMIN_USERNAME=vayca-admin-username:1" in secrets_arg
         assert "ADMIN_PASSWORD=vayca-admin-password:1" in secrets_arg
         assert "ATTACHMENT_ALLOWED_HOSTS=localhost" in env_arg
         assert "RECOMMENDATION_PROVIDER=google_places" in env_arg
         assert "RECOMMENDATION_PROVIDER_CALL_BUDGET=10" in env_arg
-        assert f"FAILURE_ISSUE_SYNC_ENABLED={'true' if live_failure_sync else 'false'}" in env_arg
-        assert f"FAILURE_ISSUE_SYNC_DRY_RUN={'false' if live_failure_sync else 'true'}" in env_arg
+        assert f"FAILURE_ISSUE_SYNC_ENABLED={str(sync_enabled).lower()}" in env_arg
+        assert f"FAILURE_ISSUE_SYNC_DRY_RUN={str(sync_dry_run).lower()}" in env_arg
 
 
 def test_deploy_requires_server_owned_whatsapp_scope(tmp_path):
