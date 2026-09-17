@@ -4,3 +4,5 @@ b4b596988696d63d8f3bc6e85a1afbc7bf61e286:services/vayca-agent/.env.example:gener
 # Empty GOOGLE_MAPS_GROUNDING_API_KEY assignment matched the following budget variable name.
 # The example contains no credential; scope this exception to the exact historical finding only.
 d7fda5bae7ffc96db9a43447c7cea419a8b619db:services/vayca-agent/.env.example:generic-api-key:33
+# Synthetic test idempotency fixture; the value was reviewed as non-secret and is retained only in the prior commit history.
+5f3c95436bdf9e8e2d6acaecddd02f3546cdcd17:services/vayca-agent/tests/integration/test_agent_lab.py:generic-api-key:201
