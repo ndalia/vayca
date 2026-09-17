@@ -46,6 +46,7 @@ def test_application_metadata_contains_required_tables_and_no_checkpoints() -> N
         "vision_board_items",
         "agent_evaluations",
         "improvement_candidates",
+        "agent_failures",
     }
     assert required <= set(Base.metadata.tables)
     assert not any(name.startswith("checkpoint") for name in Base.metadata.tables)
@@ -226,6 +227,21 @@ def test_agent_lab_records_are_tenant_scoped_and_reviewable() -> None:
     assert any(
         constraint.name == "fk_improvement_candidates_approver_tenant"
         for constraint in candidates.foreign_key_constraints
+    )
+
+
+def test_agent_failures_are_redacted_and_correlated() -> None:
+    failures = Base.metadata.tables["agent_failures"]
+    assert failures.c.redaction_status.default.arg == "redacted"
+    assert failures.c.safe_context.nullable is False
+    assert failures.c.fingerprint.type.length == 64
+    assert any(
+        constraint.name == "fk_agent_failures_run_tenant"
+        for constraint in failures.foreign_key_constraints
+    )
+    assert any(
+        constraint.name == "fk_agent_failures_recommendation_request_tenant"
+        for constraint in failures.foreign_key_constraints
     )
 
 

@@ -151,6 +151,45 @@ class Settings(BaseSettings):
         default="web",
         validation_alias=AliasChoices("RECOMMENDATION_PROVIDER", "VAYCA_RECOMMENDATION_PROVIDER"),
     )
+    failure_issue_sync_enabled: bool = Field(
+        default=False,
+        validation_alias=AliasChoices(
+            "FAILURE_ISSUE_SYNC_ENABLED", "VAYCA_FAILURE_ISSUE_SYNC_ENABLED"
+        ),
+    )
+    failure_issue_sync_dry_run: bool = Field(
+        default=True,
+        validation_alias=AliasChoices(
+            "FAILURE_ISSUE_SYNC_DRY_RUN", "VAYCA_FAILURE_ISSUE_SYNC_DRY_RUN"
+        ),
+    )
+    failure_github_repository: str = Field(
+        default="ndalia/vayca",
+        validation_alias=AliasChoices(
+            "FAILURE_GITHUB_REPOSITORY", "VAYCA_FAILURE_GITHUB_REPOSITORY"
+        ),
+    )
+    failure_github_api_base_url: str = Field(
+        default="https://api.github.com",
+        validation_alias=AliasChoices(
+            "FAILURE_GITHUB_API_BASE_URL", "VAYCA_FAILURE_GITHUB_API_BASE_URL"
+        ),
+    )
+    failure_github_installation_token: SecretStr | None = Field(
+        default=None,
+        repr=False,
+        validation_alias=AliasChoices(
+            "FAILURE_GITHUB_INSTALLATION_TOKEN", "VAYCA_FAILURE_GITHUB_INSTALLATION_TOKEN"
+        ),
+    )
+    failure_issue_sync_batch_size: int = Field(
+        default=20,
+        ge=1,
+        le=100,
+        validation_alias=AliasChoices(
+            "FAILURE_ISSUE_SYNC_BATCH_SIZE", "VAYCA_FAILURE_ISSUE_SYNC_BATCH_SIZE"
+        ),
+    )
     recommendation_policy: str = Field(
         default="PROVEN_ONLY",
         validation_alias=AliasChoices("RECOMMENDATION_POLICY", "VAYCA_RECOMMENDATION_POLICY"),

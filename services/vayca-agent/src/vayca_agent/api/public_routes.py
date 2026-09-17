@@ -61,8 +61,14 @@ def allowed(method: str, path: str) -> bool:
         return True
     # These handlers still enforce operator authentication or itinerary access tokens.
     if method == "GET" and (
-        path in {"/v1/admin/lab/suites", "/v1/admin/lab/history"}
+        path
+        in {
+            "/v1/admin/lab/suites",
+            "/v1/admin/lab/history",
+            "/v1/admin/lab/failures",
+        }
         or re.fullmatch(r"/v1/admin/lab/evaluations/" + UUID_PATH, path)
+        or re.fullmatch(r"/v1/admin/lab/failures/" + UUID_PATH, path)
         or path == "/v1/admin/lab/replanning/scenarios"
         or re.fullmatch(
             r"/v1/admin/lab/replanning/artifacts/[A-Za-z0-9-]{1,80}/"
@@ -87,6 +93,7 @@ def allowed(method: str, path: str) -> bool:
         or re.fullmatch(
             r"/v1/admin/lab/candidates/" + UUID_PATH + r"/(?:approve|reject|release)", path
         )
+        or re.fullmatch(r"/v1/admin/lab/failures/" + UUID_PATH + r"/regression", path)
         or re.fullmatch(r"/v1/admin/lab/cases/[A-Za-z0-9_.:-]{1,200}/accept", path)
         or re.fullmatch(
             r"/itinerary/api/drafts/" + UUID_PATH + r"/days/\d{4}-\d{2}-\d{2}/approve", path

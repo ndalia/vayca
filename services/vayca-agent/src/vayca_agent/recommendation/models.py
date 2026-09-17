@@ -12,6 +12,8 @@ from pydantic import Field, field_validator, model_validator
 
 from vayca_agent.domain.base import DomainModel
 
+from .failures import FailureObservation
+
 
 class RecommendationTier(StrEnum):
     PROVEN = "PROVEN"
@@ -523,3 +525,6 @@ class RecommendationResult(DomainModel):
     provider_latency_ms: int = Field(default=0, ge=0)
     provider_cache_hit: bool = False
     provider_estimated_cost: float = Field(default=0, ge=0)
+    failure_observations: list[FailureObservation] = Field(
+        default_factory=list, max_length=50, exclude=True
+    )

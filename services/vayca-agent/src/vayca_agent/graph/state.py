@@ -51,6 +51,7 @@ class GraphState(TypedDict, total=False):
     response_text: str
     error_code: str
     error_message: str
+    failure_observation: dict[str, object]
 
 
 GraphInput = GraphState

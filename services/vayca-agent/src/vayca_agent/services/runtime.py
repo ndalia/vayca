@@ -359,7 +359,41 @@ class Runtime:
                 run_id = None
         try:
             reply = await self._answer_trip_query(envelope)
-        except Exception:
+        except Exception as exc:
+            if not getattr(exc, "_vayca_failure_recorded", False):
+                try:
+                    from vayca_agent.recommendation.failures import (
+                        merge_observations,
+                        observation_from_exception,
+                        primary_observation,
+                    )
+                    from vayca_agent.services.failure_recorder import record_failure_observations
+
+                    observations = merge_observations(
+                        getattr(exc, "_vayca_failure_observations", ()),
+                        getattr(exc, "observation", None),
+                        observation_from_exception(
+                            exc,
+                            provider="agent",
+                            operation="trip_query",
+                            stage="agent",
+                            safe_context={"boundary": "trip_query"},
+                        ),
+                    )
+                    primary = primary_observation(observations)
+                    await record_failure_observations(
+                        self.coordinator,
+                        tenant_id=envelope.tenant_id,
+                        user_id=envelope.user_id,
+                        trip_id=envelope.metadata.get("trip_id")
+                        or envelope.metadata.get("active_trip_id"),
+                        run_id=run_id,
+                        request_id=envelope.envelope_id,
+                        observations=observations,
+                        terminal_fingerprint=primary.fingerprint if primary else None,
+                    )
+                except Exception:
+                    pass
             if callable(finish_run):
                 await finish_run(envelope, run_id, status="failed", text=None)
             if callable(record) and instrumented:

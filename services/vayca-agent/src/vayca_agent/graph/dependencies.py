@@ -27,6 +27,7 @@ GetAction = Callable[[str, str], Awaitable[ActionView | None]]
 EvaluatePolicy = Callable[[GraphRequest, Sequence[str]], Awaitable[PolicyOutcome]]
 EnsureApproval = Callable[[GraphRequest, str, str], Awaitable[str]]
 RecordApprovalResponse = Callable[[GraphRequest, str, bool, str], Awaitable[None]]
+RecordFailure = Callable[[Mapping[str, object]], Awaitable[None]]
 ExecuteAction = Callable[[GraphRequest, str, str], Awaitable[ExecutionOutcome]]
 VerifyExecution = Callable[[GraphRequest, Sequence[str]], Awaitable[VerificationOutcome]]
 PersistState = Callable[[Mapping[str, object]], Awaitable[None]]
@@ -151,6 +152,9 @@ class _DeterministicBackend:
         # The fake keeps the callback side-effect-free apart from its bounded map.
         self.approvals[f"response:{approval_id}"] = "approved" if approved else "rejected"
 
+    async def record_failure(self, state: Mapping[str, object]) -> None:
+        return None
+
     async def execute(
         self,
         request: GraphRequest,
@@ -210,6 +214,7 @@ class GraphDependencies:
     evaluate_policy: EvaluatePolicy | None = None
     ensure_approval: EnsureApproval | None = None
     record_approval_response: RecordApprovalResponse | None = None
+    record_failure: RecordFailure | None = None
     execute: ExecuteAction | None = None
     verify: VerifyExecution | None = None
     persist: PersistState | None = None
@@ -228,6 +233,7 @@ class GraphDependencies:
         self.record_approval_response = (
             self.record_approval_response or backend.record_approval_response
         )
+        self.record_failure = self.record_failure or backend.record_failure
         self.execute = self.execute or backend.execute
         self.verify = self.verify or backend.verify
         self.persist = self.persist or backend.persist
@@ -243,6 +249,7 @@ class GraphDependencies:
         assert self.evaluate_policy is not None
         assert self.ensure_approval is not None
         assert self.record_approval_response is not None
+        assert self.record_failure is not None
         assert self.execute is not None
         assert self.verify is not None
         assert self.persist is not None
@@ -255,6 +262,7 @@ class GraphDependencies:
             evaluate_policy=self.evaluate_policy,
             ensure_approval=self.ensure_approval,
             record_approval_response=self.record_approval_response,
+            record_failure=self.record_failure,
             execute=self.execute,
             verify=self.verify,
             persist=self.persist,
@@ -271,6 +279,7 @@ class ResolvedGraphDependencies:
     evaluate_policy: EvaluatePolicy
     ensure_approval: EnsureApproval
     record_approval_response: RecordApprovalResponse
+    record_failure: RecordFailure
     execute: ExecuteAction
     verify: VerifyExecution
     persist: PersistState

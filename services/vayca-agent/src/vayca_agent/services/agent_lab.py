@@ -16,6 +16,7 @@ from sqlalchemy import func, select, text
 
 from vayca_agent.db.models import (
     AgentEvaluation,
+    AgentFailure,
     AgentRun,
     AgentStep,
     Approval,
@@ -34,6 +35,7 @@ from vayca_agent.db.repositories import NotFoundError, TenantScopeError
 from vayca_agent.domain.enums import ApprovalStatus, Channel
 from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.services.cloud_run_jobs import WorkerTriggerError
+from vayca_agent.services.failure_recorder import row_packet
 
 LAB_TENANT_ID = UUID("00000000-0000-0000-0000-00000000a001")
 LAB_NAMESPACE = UUID("00000000-0000-0000-0000-00000000a002")
@@ -715,6 +717,144 @@ class AgentLab:
                 "candidate_id": str(row.id),
                 "status": row.status,
                 "case": case,
+                "requires_git_review": True,
+            }
+
+    async def list_failures(self, tenant_id: UUID, *, offset: int = 0, limit: int = 50):
+        """Return only redacted production failure packets for an authenticated Lab owner."""
+
+        if offset < 0 or not 0 < limit <= 100:
+            raise ValueError("failure feed pagination is invalid")
+        async with self._uow() as uow:
+            rows = list(
+                await uow.session.scalars(
+                    select(AgentFailure)
+                    .where(AgentFailure.tenant_id == tenant_id)
+                    .order_by(AgentFailure.created_at.desc(), AgentFailure.id.desc())
+                    .offset(offset)
+                    .limit(limit)
+                )
+            )
+            total = await uow.session.scalar(
+                select(func.count())
+                .select_from(AgentFailure)
+                .where(AgentFailure.tenant_id == tenant_id)
+            )
+            return {
+                "tenant_id": str(tenant_id),
+                "offset": offset,
+                "limit": limit,
+                "total": int(total or 0),
+                "failures": [row_packet(row) for row in rows],
+            }
+
+    async def failure_detail(self, tenant_id: UUID, failure_id: UUID):
+        async with self._uow() as uow:
+            row = await uow.session.scalar(
+                select(AgentFailure).where(
+                    AgentFailure.tenant_id == tenant_id,
+                    AgentFailure.id == failure_id,
+                )
+            )
+            if row is None:
+                raise NotFoundError("agent failure not found")
+            count = await uow.session.scalar(
+                select(func.count())
+                .select_from(AgentFailure)
+                .where(
+                    AgentFailure.tenant_id == tenant_id,
+                    AgentFailure.fingerprint == row.fingerprint,
+                )
+            )
+            return {"failure": row_packet(row), "fingerprint_occurrences": int(count or 0)}
+
+    async def failure_regression(
+        self,
+        tenant_id: UUID,
+        failure_id: UUID,
+        *,
+        fixture_id: str | None = None,
+        expected: Mapping[str, Any],
+        reviewed: bool,
+        note: str = "",
+    ):
+        """Import a redacted occurrence into the existing reviewable candidate store."""
+
+        from evals.failure_fixtures import failure_fixture
+        from evals.traveler_harness import safe_trace, validate_traveler_case
+
+        if not reviewed:
+            raise ValueError("Review expected behavior before accepting a failure regression")
+        async with self._uow() as uow:
+            failure = await uow.session.scalar(
+                select(AgentFailure).where(
+                    AgentFailure.tenant_id == tenant_id,
+                    AgentFailure.id == failure_id,
+                )
+            )
+            if failure is None:
+                raise NotFoundError("agent failure not found")
+            fixture_id = fixture_id or (failure.safe_context or {}).get("fixture_id")
+            if not isinstance(fixture_id, str) or not fixture_id:
+                raise ValueError("failure regression requires a checked-in Lab fixture")
+            try:
+                fixture = failure_fixture(fixture_id)
+            except KeyError as exc:
+                raise ValueError("failure regression fixture is not available") from exc
+            await self._ensure_tenant(uow)
+            user_id = self._user_id(failure_id)
+            await uow.repo.get_or_create_user(
+                LAB_TENANT_ID,
+                user_id=user_id,
+                display_name="Agent Lab operator",
+            )
+            case = {
+                "case_id": fixture.case_id,
+                "title": note[:120] or fixture.title,
+                "tags": list(dict.fromkeys([*fixture.tags, "agent-failure", "operator-reviewed"])),
+                "turns": [dict(turn) for turn in fixture.turns],
+                "expected": safe_trace(dict(expected) or fixture.expected),
+                "initial_state": fixture.initial_state,
+            }
+            validate_traveler_case(case)
+            existing = await uow.session.scalar(
+                select(ImprovementCandidate).where(
+                    ImprovementCandidate.tenant_id == LAB_TENANT_ID,
+                    ImprovementCandidate.case_id == case["case_id"],
+                )
+            )
+            if existing is not None:
+                failure.lab_case_id = case["case_id"]
+                return {
+                    "candidate_id": str(existing.id),
+                    "status": existing.status,
+                    "case": case,
+                    "source_failure_id": str(failure_id),
+                    "requires_git_review": True,
+                }
+            candidate = ImprovementCandidate(
+                tenant_id=LAB_TENANT_ID,
+                created_by_user_id=user_id,
+                case_id=case["case_id"],
+                candidate_type="regression_case",
+                title=case["title"],
+                status="accepted_case",
+                patch_json={
+                    "case": case,
+                    "source_failure_id": str(failure_id),
+                    "source_fingerprint": failure.fingerprint,
+                },
+                approval_note=note[:1000],
+                evaluation_json={"status": "unverified", "source": "agent_failure"},
+            )
+            uow.session.add(candidate)
+            failure.lab_case_id = case["case_id"]
+            await uow.session.flush()
+            return {
+                "candidate_id": str(candidate.id),
+                "status": candidate.status,
+                "case": case,
+                "source_failure_id": str(failure_id),
                 "requires_git_review": True,
             }
 

@@ -39,6 +39,7 @@ from vayca_agent.api.schemas import (
     AgentLabComparisonRequest,
     AgentLabEvaluationRequest,
     AgentLabExportRequest,
+    AgentLabFailureRegressionRequest,
     AgentLabFeedbackRequest,
     AgentLabMessageRequest,
     AgentLabRegressionRequest,
@@ -1162,6 +1163,57 @@ def create_app(
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
         return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.get("/v1/admin/lab/failures", include_in_schema=False)
+    async def agent_lab_failures(
+        request: Request,
+        tenant_id: UUID = Query(...),
+        offset: int = Query(0, ge=0),
+        limit: int = Query(50, ge=1, le=100),
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        return JSONResponse(
+            content=_jsonable(await lab.list_failures(tenant_id, offset=offset, limit=limit)),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/v1/admin/lab/failures/{failure_id}", include_in_schema=False)
+    async def agent_lab_failure(
+        failure_id: UUID,
+        request: Request,
+        tenant_id: UUID = Query(...),
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.failure_detail(tenant_id, failure_id)
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent failure not found") from exc
+        return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
+
+    @app.post("/v1/admin/lab/failures/{failure_id}/regression", include_in_schema=False)
+    async def agent_lab_failure_regression(
+        failure_id: UUID,
+        body: AgentLabFailureRegressionRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.failure_regression(
+                body.tenant_id,
+                failure_id,
+                fixture_id=body.fixture_id,
+                expected=body.expected,
+                reviewed=body.reviewed,
+                note=body.note,
+            )
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent failure not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(content=_jsonable(result), status_code=status.HTTP_201_CREATED)
 
     @app.post("/v1/admin/lab/evaluations", include_in_schema=False)
     async def agent_lab_evaluation(

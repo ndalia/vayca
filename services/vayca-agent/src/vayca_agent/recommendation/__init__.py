@@ -8,6 +8,17 @@ from .config import (
     validate_default_packs,
 )
 from .engine import ComponentRegistry, RecommendationEngine, default_engine
+from .failures import (
+    FailureAttributionError,
+    FailureCategory,
+    FailureObservation,
+    destination_observation,
+    merge_observations,
+    observation_from_exception,
+    primary_observation,
+    terminal_observation,
+    traveler_message,
+)
 from .freshness import evidence_expires_at, load_freshness_policies
 from .identity import PlaceMatchCandidate, PlaceMatchScore, PlaceResolver, normalize_name
 from .intent import is_broad_sightseeing_request, parse_recommendation_query
@@ -73,6 +84,9 @@ __all__ = [
     "AvailabilityProvider",
     "CachedPlaceProvider",
     "DetourPreference",
+    "FailureAttributionError",
+    "FailureCategory",
+    "FailureObservation",
     "EditorialProvider",
     "EvidenceFreshness",
     "EvidenceFreshnessPolicy",
@@ -125,15 +139,21 @@ __all__ = [
     "annotate_route_context",
     "assess_place",
     "default_engine",
+    "destination_observation",
     "evidence_expires_at",
     "default_pack_loader",
     "itinerary_fit_score",
     "load_policy",
     "load_freshness_policies",
+    "merge_observations",
+    "observation_from_exception",
     "is_broad_sightseeing_request",
     "next_question",
     "normalize_name",
     "parse_recommendation_query",
     "route_fit_score",
+    "primary_observation",
+    "terminal_observation",
+    "traveler_message",
     "validate_default_packs",
 ]
