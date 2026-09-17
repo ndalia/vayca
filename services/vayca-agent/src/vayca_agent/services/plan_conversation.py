@@ -167,7 +167,12 @@ def sightseeing_prompt(state):
     question = question_for(
         state["answers"], state.get("destination", "")
     ) or planning_confirmation(state["answers"], state)
-    return question["text"] + question.get("choice_hint", ""), [
+    answers = state.get("answers") or {}
+    legs = answers.get("destination_legs") or []
+    destination = (
+        " → ".join(str(leg) for leg in legs) or state.get("destination") or "your destination"
+    )
+    return f"Planning for {destination}.\n{question['text']}" + question.get("choice_hint", ""), [
         {"id": f"vayca:sightseeing:{state['token']}:{index}", "title": label}
         for index, label in enumerate(question["options"])
     ]
@@ -788,6 +793,7 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                     "destination": request.destination,
                     "month": request.month,
                     "year": request.year,
+                    "duration_days": request.duration_days,
                     "timezone": request.timezone,
                     "awaiting": "destination" if not request.destination else "dates",
                     "source_message_id": source_message_id,
@@ -1374,6 +1380,39 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
 
     clicked = str(envelope.metadata.get("interactive_reply_id") or "")
     planning_answers = None
+    explicit_creation = parse_trip_request(
+        envelope.text,
+        reference_date=envelope.timestamp.date(),
+    )
+    explicit_clues = trip_query_clues(envelope.text)
+    explicit_selection = clicked.startswith("vayca:trip:")
+    explicit_destination_request = (
+        explicit_creation is not None
+        and bool(explicit_creation.destination)
+        and (is_trip_planning_request(envelope.text) or is_trip_creation_request(envelope.text))
+    )
+    if explicit_destination_request and not explicit_selection:
+        if is_trip_creation_request(envelope.text):
+            return await _create_trip_reply(
+                coordinator,
+                envelope,
+                explicit_creation,
+                str(envelope.envelope_id),
+            )
+        async with coordinator._unit_of_work() as preflight_uow:
+            named_trip = await _named_trip(
+                preflight_uow.repository,
+                envelope,
+                envelope.text,
+                explicit_clues,
+            )
+        if named_trip is None:
+            return await _create_trip_reply(
+                coordinator,
+                envelope,
+                explicit_creation,
+                str(envelope.envelope_id),
+            )
     async with coordinator._unit_of_work() as uow:
         repo = uow.repository
         metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
@@ -1420,7 +1459,9 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
         clues = trip_query_clues(envelope.text)
         named_trip = await _named_trip(repo, envelope, envelope.text, clues)
         selection_click = clicked.startswith("vayca:trip:")
-        selection_in_progress = selection_click or (active_inbox.get() is not None and bool(clues))
+        selection_in_progress = selection_click or (
+            active_inbox.get() is not None and bool(clues) and not explicit_destination_request
+        )
         if (
             not selection_in_progress
             and named_trip is None
@@ -2178,7 +2219,8 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     coordinator,
                     uow.repository,
                     envelope,
-                    f"Let's shape your whole {days}-day {view['trip']['name']} plan. "
+                    f"Let's shape your whole {days}-day plan for "
+                    f"{view['trip'].get('destination') or view['trip']['name']}. "
                     "I'll build each day around what you enjoy, nearby places, "
                     f"and your existing bookings.\n{prompt}" + _shelved_workload_hint(metadata),
                     choices=choices,
@@ -2223,23 +2265,24 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     "recommendation_question": recommendation_question,
                 }
                 if preference:
-                    reply = f"For {view['trip']['name']}, what sounds fun?\n" + preference_prompt(
-                        preference
-                    )
+                    destination = view["trip"].get("destination") or view["trip"]["name"]
+                    reply = f"For {destination}, what sounds fun?\n" + preference_prompt(preference)
                 elif re.search(
                     r"\b(?:eat|dine|dining|food|restaurants?|table|dinner|lunch|breakfast)\b",
                     text,
                     re.I,
                 ):
                     reply = (
-                        f"For {view['trip']['name']}, any dining preferences or dietary needs "
+                        f"For {view['trip'].get('destination') or view['trip']['name']}, "
+                        "any dining preferences or dietary needs "
                         "beyond what you already mentioned? Cuisine, budget, neighborhood and "
                         "party size help. You can say “use my request”.\n"
                         "I'll find options and booking links; you complete the reservation."
                     )
                 else:
                     reply = (
-                        f"For {view['trip']['name']}, what sounds fun—food, outdoors, museums, "
+                        f"For {view['trip'].get('destination') or view['trip']['name']}, "
+                        "what sounds fun—food, outdoors, museums, "
                         "shopping, or something else? Any budget or things to avoid?\n"
                         "I'll use your answer for this trip. You can also say “surprise me”."
                     )
@@ -2376,8 +2419,10 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 else recommendation_choices(result["options"], selection_token)
             )
             heading = "Day-by-day plan" if is_broad_sightseeing_request(text) else "Ideas"
-            lines = [f"*{heading} for {view['trip']['name']}*"]
+            plan_destination = view["trip"].get("destination") or view["trip"]["name"]
             draft = result.get("itinerary")
+            route = (draft or {}).get("destination_legs") or []
+            lines = [f"*{heading} for {' → '.join(route) if route else plan_destination}*"]
             if draft:
                 choices = None
                 lines.append(

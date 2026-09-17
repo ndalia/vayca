@@ -495,6 +495,56 @@ async def test_named_destination_switches_away_from_pending_other_trip(engine): 
 
 
 @pytest.mark.asyncio
+async def test_new_destination_plan_does_not_reuse_active_amsterdam(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    coordinator = ApplicationCoordinator(factory, itinerary_base_url="https://example.com")
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    message, _ = await coordinator.persist_message(source, thread_id=source.external_thread_id)
+    async with UnitOfWork(factory) as uow:
+        amsterdam = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Amsterdam",
+            destination="Amsterdam",
+            starts_on=date(2026, 11, 1),
+            ends_on=date(2026, 11, 5),
+            timezone="Europe/Amsterdam",
+        )
+        row = await uow.session.get(Conversation, message.conversation_id)
+        row.metadata_json = {"active_trip_id": str(amsterdam.id)}
+
+    first = await plan_reply(
+        coordinator,
+        source.model_copy(update={"envelope_id": uuid4(), "text": "Plan my trip to Greece"}),
+    )
+    assert "Greece" in first
+    assert "What start and end dates" in first
+    assert "Amsterdam is on hold" in first
+
+    duration = await plan_reply(
+        coordinator,
+        source.model_copy(update={"envelope_id": uuid4(), "text": "7 days"}),
+    )
+    assert "I'll plan 7 days" in duration
+    assert "start date" in duration
+
+    created = await plan_reply(
+        coordinator,
+        source.model_copy(update={"envelope_id": uuid4(), "text": "October 1"}),
+    )
+    assert "Created your Greece trip" in created
+    assert "Planning for Greece" in created
+    assert "Greece covers multiple places" in created
+    assert "Athens" in created
+    async with UnitOfWork(factory) as uow:
+        row = await uow.session.get(Conversation, message.conversation_id)
+        greece = await uow.repo.get_trip(tenant, UUID(row.metadata_json["active_trip_id"]))
+        assert greece.destination == "Greece"
+        assert greece.timezone == "Europe/Athens"
+        assert row.metadata_json["shelved_workloads"][str(amsterdam.id)]["label"] == "Amsterdam"
+
+
+@pytest.mark.asyncio
 async def test_shelved_workloads_switch_to_greece_and_resume_amsterdam(engine):  # noqa: F811
     factory, tenant, _, owner, _ = await setup(engine)
     coordinator = ApplicationCoordinator(factory, itinerary_base_url="https://example.com")

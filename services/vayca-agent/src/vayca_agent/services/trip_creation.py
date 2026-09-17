@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from calendar import month_name
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 
 from vayca_agent.recommendation.geography import destination_name
 from vayca_agent.recommendation.intent import is_trip_planning_request
@@ -34,6 +34,20 @@ _MONTHS = {
     for name in names
 }
 _MONTH_PATTERN = "|".join(sorted(_MONTHS, key=len, reverse=True))
+_DURATION_NUMBERS = {
+    "a": 1,
+    "an": 1,
+    "one": 1,
+    "two": 2,
+    "three": 3,
+    "four": 4,
+    "five": 5,
+    "six": 6,
+    "seven": 7,
+    "eight": 8,
+    "nine": 9,
+    "ten": 10,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -44,6 +58,7 @@ class TripCreation:
     timezone: str
     month: int | None = None
     year: int | None = None
+    duration_days: int | None = None
 
     @property
     def needs_dates(self) -> bool:
@@ -58,12 +73,14 @@ def is_trip_creation_request(text: str) -> bool:
     return bool(
         re.search(
             r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
-            r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?trip\b"
+            r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?"
+            r"(?:trip|plan|itinerary)\b"
             r"|\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
             r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?"
             r"[A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,5}\s+trip\b"
             r"|\bplanning\s+(?:for\s+)?(?:a\s+|an\s+|my\s+|our\s+|new\s+)?trip\b"
-            r"|\b(?:new|another|separate)\s+trip\s+(?:to|in|for)\s+[A-Za-z]",
+            r"|\b(?:new|another|separate)\s+(?:trip|plan|itinerary)\s+"
+            r"(?:to|in|for)\s+[A-Za-z]",
             text,
             re.I,
         )
@@ -89,8 +106,23 @@ def _destination(text: str) -> str | None:
             re.I,
         )
     if not match:
+        match = re.search(
+            r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
+            r"(?:(?:a|an|my|our|the|new|another|separate)\s+)*"
+            r"(?:plan|itinerary)\s+(?:to|in|for)\s+(.+)",
+            text,
+            re.I,
+        )
+    if not match:
+        match = re.search(
+            r"\b(?:new|another|separate)\s+(?:trip|plan|itinerary)\s+"
+            r"(?:to|in|for)\s+(.+)",
+            text,
+            re.I,
+        )
+    if not match:
         return None
-    value = match.group(1)
+    value = destination_name(match.group(1))
     value = re.split(
         rf"\s+(?:in|from|between|on|starting|during)\s+|\s+(?:{_MONTH_PATTERN})\b|"
         r"\s+\d{1,2}(?:st|nd|rd|th)?\b|\s+\d{4}-\d{2}-\d{2}|[.!?]",
@@ -100,6 +132,24 @@ def _destination(text: str) -> str | None:
     )[0]
     value = re.sub(r"\s+", " ", value).strip(" ,")
     return destination_name(value[:100]) or None
+
+
+def _parse_duration_days(text: str) -> int | None:
+    match = re.search(
+        r"\b(?P<count>\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)"
+        r"[- ]+(?P<unit>days?|weeks?)\b",
+        text,
+        re.I,
+    )
+    if not match:
+        return None
+    count = (
+        int(match.group("count"))
+        if match.group("count").isdigit()
+        else _DURATION_NUMBERS[match.group("count").casefold()]
+    )
+    days = count * (7 if match.group("unit").casefold().startswith("week") else 1)
+    return days if 1 <= days <= 30 else None
 
 
 def _pending_destination(text: str, pending: dict[str, object]) -> str | None:
@@ -216,12 +266,16 @@ def parse_trip_request(
         return None
     pending_month = int(pending["month"]) if pending.get("month") else None
     pending_year = int(pending["year"]) if pending.get("year") else None
+    duration_days = int(pending["duration_days"]) if pending.get("duration_days") else None
+    duration_days = _parse_duration_days(text) or duration_days
     dates = _parse_iso_dates(text) or _parse_month_dates(
         text,
         reference_date=reference_date,
         pending_month=pending_month,
         pending_year=pending_year,
     )
+    if dates and duration_days and dates[0] == dates[1]:
+        dates = dates[0], dates[0] + timedelta(days=duration_days - 1)
     month_match = re.search(rf"\b({_MONTH_PATTERN})\.?\s*(\d{{4}})?\b", text, re.I)
     month = pending_month or (_month_number(month_match.group(1)) if month_match else None)
     year = pending_year or (
@@ -238,6 +292,7 @@ def parse_trip_request(
         timezone=destination_timezone(destination),
         month=month,
         year=year,
+        duration_days=duration_days,
     )
 
 
@@ -256,14 +311,20 @@ def trip_creation_question(request: TripCreation) -> str:
     if request.month and request.year:
         return (
             f"{request.destination} sounds good. I'll help turn it into a day-by-day plan. "
-            "What exact dates in "
-            f"{month_name[request.month]} {request.year} should I use? "
-            "For example, Oct 10–15."
+            "What start and end dates should I use in "
+            f"{month_name[request.month]} {request.year}? "
+            "You can also tell me the number of days. For example, Oct 10–15."
+        )
+    if request.duration_days and request.needs_dates:
+        return (
+            f"I have {request.destination} as the destination. I'll plan "
+            f"{request.duration_days} days. What start date should I use? "
+            "For example, October 10, 2026."
         )
     return (
         f"I have {request.destination} as the destination. Let's build a day-by-day plan. "
-        "What start and end dates "
-        "should I use? For example, October 10–15, 2026."
+        "What start and end dates should I use, and how many days will you be there? "
+        "For example, October 10–15, 2026."
     )
 
 

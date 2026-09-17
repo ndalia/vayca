@@ -21,6 +21,7 @@ from vayca_agent.services.sightseeing import (
     destination_legs_question,
     parse_answer,
     parse_destination_legs,
+    question_for,
 )
 
 PARIS_BOUNDS = {
@@ -59,6 +60,19 @@ def test_country_route_question_offers_city_refinement_without_auto_selecting():
     ]
     assert parse_answer(question, "Route 2") == ["Hanoi", "Ho Chi Minh City", "Bangkok"]
     assert parse_destination_legs("suggest a route", "Vietnam-Thailand", question) is None
+
+
+def test_greece_starts_with_explicit_city_route_and_names_selected_cities():
+    question = question_for({}, "Greece")
+
+    assert question["key"] == "destination_legs"
+    assert "Greece covers multiple places" in question["text"]
+    assert question["options"] == ["Route 1", "Route 2", "Route 3"]
+    assert parse_answer(question, "Route 1") == ["Athens", "Santorini"]
+    assert parse_destination_legs("suggest a route", "Greece", question) == [
+        "Athens",
+        "Santorini",
+    ]
 
 
 def _scoped_option(place_id, title, leg, index):
