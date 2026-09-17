@@ -243,6 +243,34 @@ class AgentLabMockWebhookRequest(APIRequestModel):
         return value.astimezone(UTC)
 
 
+class AgentLabConsumerReviewSuggestion(APIRequestModel):
+    title: str = Field(min_length=1, max_length=200)
+    suggestion: str = Field(min_length=1, max_length=10_000)
+    evidence: str = Field(min_length=1, max_length=10_000)
+    impact: Literal["low", "medium", "high"]
+    confidence: float = Field(ge=0, le=1)
+
+
+class AgentLabLunaConsumerReviewRequest(APIRequestModel):
+    idempotency_key: str = Field(min_length=1, max_length=200)
+    itinerary_fingerprint: str = Field(pattern=r"^[0-9a-f]{64}$")
+    model: Literal["gpt-5.6-luna"]
+    status: Literal["ready", "blocked", "unavailable"]
+    summary: str = Field(min_length=1, max_length=10_000)
+    suggestions: list[AgentLabConsumerReviewSuggestion] = Field(default_factory=list, max_length=5)
+    reason: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def validate_review_state(self) -> AgentLabLunaConsumerReviewRequest:
+        if self.status == "ready" and not self.suggestions:
+            raise ValueError("a ready Luna review requires at least one suggestion")
+        if self.status != "ready" and self.suggestions:
+            raise ValueError("blocked or unavailable Luna reviews cannot include suggestions")
+        if self.status != "ready" and not self.reason:
+            raise ValueError("blocked or unavailable Luna reviews require a reason")
+        return self
+
+
 class AgentLabApprovalRequest(APIRequestModel):
     approved: bool
     response: str = Field(default="", max_length=10_000)
@@ -303,6 +331,8 @@ __all__ = [
     "AgentLabExportRequest",
     "AgentLabFailureRegressionRequest",
     "AgentLabFeedbackRequest",
+    "AgentLabConsumerReviewSuggestion",
+    "AgentLabLunaConsumerReviewRequest",
     "AgentLabMessageRequest",
     "AgentLabMockWebhookRequest",
     "AgentLabReleaseRequest",

@@ -210,6 +210,42 @@ def _finalize_planning_answers(answers):
     return result
 
 
+def _mock_sightseeing_result(view, planning_answers):
+    """Build an explicit open-time draft without providers or invented venues."""
+
+    from vayca_agent.recommendation.models import SightseeingPreferences
+
+    from .sightseeing import build_day_draft
+
+    preferences = SightseeingPreferences.model_validate(planning_answers)
+    trip_id = str(view["trip"]["id"])
+    request_id = uuid5(
+        NAMESPACE_URL,
+        "vayca:mock-sightseeing:"
+        + trip_id
+        + ":"
+        + json.dumps(preferences.model_dump(mode="json"), sort_keys=True),
+    )
+    return {
+        "options": [],
+        "itinerary": build_day_draft([], view, preferences),
+        "recommendation": {
+            "request_id": str(request_id),
+            "source": "synthetic_offline",
+            "provider_calls": 0,
+            "provider_failures": 0,
+            "route_calls": 0,
+            "route_failures": 0,
+            "verified_route_legs": 0,
+        },
+        "checked_at": datetime.now(UTC).isoformat(),
+        "notice": (
+            "Synthetic offline draft. No venues, live providers, bookings, or external model "
+            "calls were used; open time remains explicit until a source-backed search is run."
+        ),
+    }
+
+
 async def _planning_context(repo, conversation, planning, envelope):
     """Bound model context to this thread and owned conversations for the same trip."""
 
@@ -1612,6 +1648,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         tenant_id=envelope.tenant_id,
                         user_id=envelope.user_id,
                         context_messages=context_messages,
+                        allow_model=envelope.metadata.get("agent_lab_mode") != "mock",
                     )
                     if extracted.answers:
                         await owned_trip(
@@ -2314,42 +2351,48 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                         else {},
                     ),
                 )
-        if envelope.metadata.get("agent_lab_mode") == "mock":
+        if envelope.metadata.get("agent_lab_mode") == "mock" and planning_answers is None:
             return (
                 "Mock mode keeps model calls disabled. Try the deterministic trip-intake flow "
                 "or switch this session to live mode."
             )
-        result = None
-        try:
-            recommendation_kwargs = {
-                "interests": interests,
-                "run_id": envelope.metadata.get("agent_run_id"),
-                "received_at": envelope.timestamp,
-                "sightseeing": planning_answers,
-                "mode": (
-                    RecommendationMode.DISCOVERY
-                    if any(term in lowered for term in ("hidden gem", "offbeat", "niche"))
-                    else RecommendationMode.SAFE
-                ),
-            }
+        if envelope.metadata.get("agent_lab_mode") == "mock":
+            result = _mock_sightseeing_result(view, planning_answers)
+        else:
+            result = None
             try:
-                parameters = inspect.signature(recommend).parameters
-            except (TypeError, ValueError):
-                parameters = None
-            if parameters is not None and not any(
-                parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters.values()
-            ):
                 recommendation_kwargs = {
-                    key: value for key, value in recommendation_kwargs.items() if key in parameters
+                    "interests": interests,
+                    "run_id": envelope.metadata.get("agent_run_id"),
+                    "received_at": envelope.timestamp,
+                    "sightseeing": planning_answers,
+                    "mode": (
+                        RecommendationMode.DISCOVERY
+                        if any(term in lowered for term in ("hidden gem", "offbeat", "niche"))
+                        else RecommendationMode.SAFE
+                    ),
                 }
-            result = await recommend(
-                coordinator,
-                (envelope.tenant_id, envelope.user_id, trip_id),
-                text[:300],
-                **recommendation_kwargs,
-            )
-        except ValueError as exc:
-            reply = str(exc)
+                try:
+                    parameters = inspect.signature(recommend).parameters
+                except (TypeError, ValueError):
+                    parameters = None
+                if parameters is not None and not any(
+                    parameter.kind is inspect.Parameter.VAR_KEYWORD
+                    for parameter in parameters.values()
+                ):
+                    recommendation_kwargs = {
+                        key: value
+                        for key, value in recommendation_kwargs.items()
+                        if key in parameters
+                    }
+                result = await recommend(
+                    coordinator,
+                    (envelope.tenant_id, envelope.user_id, trip_id),
+                    text[:300],
+                    **recommendation_kwargs,
+                )
+            except ValueError as exc:
+                reply = str(exc)
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,

@@ -41,6 +41,7 @@ from vayca_agent.api.schemas import (
     AgentLabExportRequest,
     AgentLabFailureRegressionRequest,
     AgentLabFeedbackRequest,
+    AgentLabLunaConsumerReviewRequest,
     AgentLabMessageRequest,
     AgentLabMockWebhookRequest,
     AgentLabRegressionRequest,
@@ -996,7 +997,6 @@ def create_app(
     ) -> JSONResponse:
         lab = _lab_service(request, active)
         from vayca_agent.services.agent_lab import LAB_TENANT_ID
-        from vayca_agent.services.consumer_review import review_itinerary
         from vayca_agent.services.inbox import process
 
         session_id = body.session_id
@@ -1033,7 +1033,7 @@ def create_app(
                     "message": message,
                     "processing": processing,
                     "view": view,
-                    "consumer_review": review_itinerary(view),
+                    "consumer_review": view["consumer_review"],
                 }
             ),
             status_code=status.HTTP_202_ACCEPTED,
@@ -1060,15 +1060,37 @@ def create_app(
         active: AppContainer = Depends(get_container),
     ) -> JSONResponse:
         lab = _lab_service(request, active)
-        from vayca_agent.services.consumer_review import review_itinerary
-
         try:
             view = await lab.view(session_id)
         except (NotFoundError, TenantScopeError) as exc:
             raise HTTPException(status_code=404, detail="agent lab session not found") from exc
         return JSONResponse(
             content=_jsonable(
-                {"session_id": str(session_id), "consumer_review": review_itinerary(view)}
+                {"session_id": str(session_id), "consumer_review": view["consumer_review"]}
+            ),
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.post("/v1/admin/lab/sessions/{session_id}/consumer-review/luna", include_in_schema=False)
+    async def agent_lab_luna_consumer_review(
+        session_id: UUID,
+        body: AgentLabLunaConsumerReviewRequest,
+        request: Request,
+        active: AppContainer = Depends(get_container),
+    ) -> JSONResponse:
+        lab = _lab_service(request, active)
+        try:
+            result = await lab.record_luna_consumer_review(session_id, body.model_dump(mode="json"))
+        except (NotFoundError, TenantScopeError) as exc:
+            raise HTTPException(status_code=404, detail="agent lab session not found") from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return JSONResponse(
+            content=_jsonable(result),
+            status_code=(
+                status.HTTP_201_CREATED
+                if result.get("status") == "recorded"
+                else status.HTTP_200_OK
             ),
             headers={"Cache-Control": "no-store"},
         )

@@ -28,6 +28,7 @@ from vayca_agent.db.models import (
     ModelCall,
     OutboundDelivery,
     ProposedAction,
+    Tenant,
     Trip,
     UserFeedback,
 )
@@ -1075,13 +1076,7 @@ class AgentLab:
                 metadata={"synthetic": True, "operator_only": True},
             )
 
-    async def create_session(
-        self,
-        mode: str = "mock",
-        *,
-        transport: str = "playground",
-        mock_sender: str | None = None,
-    ) -> dict[str, Any]:
+    def _validate_session_config(self, mode: str, transport: str, mock_sender: str | None) -> None:
         if mode not in LAB_MODES:
             raise ValueError("mode must be mock or live")
         if transport not in LAB_TRANSPORTS:
@@ -1090,31 +1085,46 @@ class AgentLab:
             raise ValueError("mock-webhook sessions require a mock sender")
         if mode == "live" and not self.live_available():
             raise ValueError("live mode is unavailable until a model router is configured")
+
+    async def _create_session_in_uow(
+        self, uow, mode: str, transport: str, mock_sender: str | None
+    ) -> UUID:
         session_id = uuid4()
         user_id = self._user_id(session_id)
+        await self._ensure_tenant(uow)
+        await uow.repo.get_or_create_user(
+            LAB_TENANT_ID,
+            user_id=user_id,
+            display_name="Synthetic traveler",
+        )
+        await uow.repo.create_conversation(
+            LAB_TENANT_ID,
+            owner_user_id=user_id,
+            provider=LAB_PROVIDER,
+            channel=Channel.APP,
+            external_thread_id=self._thread_id(session_id),
+            subject="Agent Lab synthetic conversation",
+            conversation_id=session_id,
+            metadata={
+                "agent_lab": True,
+                "agent_lab_mode": mode,
+                "synthetic": True,
+                "agent_lab_transport": transport,
+                **({"mock_sender": mock_sender} if mock_sender else {}),
+            },
+        )
+        return session_id
+
+    async def create_session(
+        self,
+        mode: str = "mock",
+        *,
+        transport: str = "playground",
+        mock_sender: str | None = None,
+    ) -> dict[str, Any]:
+        self._validate_session_config(mode, transport, mock_sender)
         async with self._uow() as uow:
-            await self._ensure_tenant(uow)
-            await uow.repo.get_or_create_user(
-                LAB_TENANT_ID,
-                user_id=user_id,
-                display_name="Synthetic traveler",
-            )
-            await uow.repo.create_conversation(
-                LAB_TENANT_ID,
-                owner_user_id=user_id,
-                provider=LAB_PROVIDER,
-                channel=Channel.APP,
-                external_thread_id=self._thread_id(session_id),
-                subject="Agent Lab synthetic conversation",
-                conversation_id=session_id,
-                metadata={
-                    "agent_lab": True,
-                    "agent_lab_mode": mode,
-                    "synthetic": True,
-                    "agent_lab_transport": transport,
-                    **({"mock_sender": mock_sender} if mock_sender else {}),
-                },
-            )
+            session_id = await self._create_session_in_uow(uow, mode, transport, mock_sender)
         return {
             "session_id": str(session_id),
             "mode": mode,
@@ -1145,25 +1155,73 @@ class AgentLab:
             return conversation, user_id, mode
 
     async def reset_session(self, session_id: UUID) -> dict[str, Any]:
-        _conversation, _user_id, mode = await self._session(session_id)
+        user_id = self._user_id(session_id)
         async with self._uow() as uow:
             conversation = await uow.session.scalar(
-                select(Conversation).where(
+                select(Conversation)
+                .where(
                     Conversation.tenant_id == LAB_TENANT_ID,
                     Conversation.id == session_id,
-                    Conversation.owner_user_id == _user_id,
-                    Conversation.status == "active",
+                    Conversation.owner_user_id == user_id,
+                    Conversation.provider == LAB_PROVIDER,
+                    Conversation.channel == Channel.APP,
+                    Conversation.status.in_(("active", "reset")),
                 )
+                .with_for_update()
             )
-            if conversation is None:
+            if conversation is None or conversation.metadata_json.get("agent_lab") is not True:
                 raise NotFoundError("agent lab session not found")
+            metadata = dict(conversation.metadata_json or {})
+            replacement_id = metadata.get("reset_session_id")
+            if replacement_id:
+                try:
+                    replacement_uuid = UUID(str(replacement_id))
+                except (TypeError, ValueError):
+                    replacement_uuid = None
+                replacement = (
+                    await uow.session.scalar(
+                        select(Conversation).where(
+                            Conversation.tenant_id == LAB_TENANT_ID,
+                            Conversation.id == replacement_uuid,
+                            Conversation.owner_user_id == self._user_id(replacement_uuid),
+                            Conversation.provider == LAB_PROVIDER,
+                            Conversation.channel == Channel.APP,
+                            Conversation.status.in_(("active", "reset")),
+                        )
+                    )
+                    if replacement_uuid is not None
+                    else None
+                )
+                if replacement is not None:
+                    replacement_metadata = dict(replacement.metadata_json or {})
+                    return {
+                        "session_id": str(replacement.id),
+                        "mode": replacement_metadata.get("agent_lab_mode", "mock"),
+                        "transport": replacement_metadata.get("agent_lab_transport", "playground"),
+                        "mock_sender": replacement_metadata.get("mock_sender"),
+                        "live_available": self.live_available(),
+                        "synthetic": True,
+                    }
+            mode = str(metadata.get("agent_lab_mode") or "mock")
+            transport = str(metadata.get("agent_lab_transport") or "playground")
+            mock_sender = metadata.get("mock_sender")
+            self._validate_session_config(mode, transport, mock_sender)
+            replacement_uuid = await self._create_session_in_uow(uow, mode, transport, mock_sender)
             conversation.status = "reset"
             conversation.metadata_json = {
-                **conversation.metadata_json,
+                **metadata,
                 "reset": True,
                 "reset_at": datetime.now(UTC).isoformat(),
+                "reset_session_id": str(replacement_uuid),
             }
-        return await self.create_session(mode)
+            return {
+                "session_id": str(replacement_uuid),
+                "mode": mode,
+                "transport": transport,
+                "mock_sender": mock_sender,
+                "live_available": self.live_available(),
+                "synthetic": True,
+            }
 
     async def send_message(
         self,
@@ -1245,6 +1303,150 @@ class AgentLab:
                 "mock_sender": sender,
             },
         )
+
+    async def record_luna_consumer_review(
+        self, session_id: UUID, review: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Persist one authenticated, review-only Luna result for this itinerary."""
+
+        from .consumer_review import (
+            CONSUMER_REVIEW_MODEL,
+            CONSUMER_REVIEW_SOURCE,
+            build_consumer_review,
+            itinerary_fingerprint,
+            review_payload_digest,
+        )
+
+        await self._session(session_id)
+        idempotency_key = str(review.get("idempotency_key") or "")
+        if not idempotency_key:
+            raise ValueError("consumer review idempotency_key is required")
+        if str(review.get("model") or "") != CONSUMER_REVIEW_MODEL:
+            raise ValueError(f"consumer review model must be {CONSUMER_REVIEW_MODEL}")
+        review_status = str(review.get("status") or "")
+        if review_status not in {"ready", "blocked", "unavailable"}:
+            raise ValueError("consumer review status is invalid")
+        suggestions = review.get("suggestions")
+        if not isinstance(suggestions, list):
+            raise ValueError("consumer review suggestions must be a list")
+        if review_status == "ready" and not suggestions:
+            raise ValueError("a ready Luna review requires at least one suggestion")
+        if review_status != "ready" and suggestions:
+            raise ValueError("blocked or unavailable Luna reviews cannot include suggestions")
+        reason = str(review.get("reason") or "") or None
+        if review_status != "ready" and not reason:
+            raise ValueError("blocked or unavailable Luna reviews require a reason")
+        summary = str(review.get("summary") or "")
+        if not summary:
+            raise ValueError("consumer review summary is required")
+
+        async with self._uow() as uow:
+            lab_tenant = await uow.session.scalar(
+                select(Tenant).where(Tenant.id == LAB_TENANT_ID).with_for_update()
+            )
+            if lab_tenant is None:
+                raise NotFoundError("agent lab tenant not found")
+            conversation = await uow.session.scalar(
+                select(Conversation)
+                .where(
+                    Conversation.tenant_id == LAB_TENANT_ID,
+                    Conversation.id == session_id,
+                    Conversation.owner_user_id == self._user_id(session_id),
+                    Conversation.provider == LAB_PROVIDER,
+                    Conversation.channel == Channel.APP,
+                    Conversation.status == "active",
+                )
+                .with_for_update()
+            )
+            if conversation is None or conversation.metadata_json.get("agent_lab") is not True:
+                raise NotFoundError("agent lab session not found")
+            view = await self.view(session_id)
+            fingerprint = itinerary_fingerprint(view)
+            if str(review.get("itinerary_fingerprint") or "") != fingerprint:
+                raise ValueError(
+                    "consumer review itinerary fingerprint does not match the current itinerary"
+                )
+            normalized_review = {
+                "itinerary_fingerprint": fingerprint,
+                "model": CONSUMER_REVIEW_MODEL,
+                "status": review_status,
+                "summary": summary,
+                "suggestions": _json_safe(suggestions),
+                "reason": reason,
+            }
+            payload_digest = review_payload_digest(normalized_review)
+            metadata = dict(conversation.metadata_json or {})
+            history = metadata.get("luna_consumer_reviews")
+            history = (
+                [item for item in history if isinstance(item, Mapping)]
+                if isinstance(history, list)
+                else []
+            )
+            tenant_metadata = dict(lab_tenant.metadata_json or {})
+            global_records = tenant_metadata.get("luna_consumer_review_idempotency")
+            global_records = (
+                {
+                    str(key): value
+                    for key, value in global_records.items()
+                    if isinstance(value, Mapping)
+                }
+                if isinstance(global_records, Mapping)
+                else {}
+            )
+            previous = global_records.get(idempotency_key) or next(
+                (item for item in history if item.get("idempotency_key") == idempotency_key),
+                None,
+            )
+            if previous is not None:
+                if previous.get("itinerary_fingerprint") != fingerprint:
+                    raise ValueError("idempotency_key was already used for another itinerary")
+                if (
+                    previous.get("payload_digest", review_payload_digest(previous))
+                    != payload_digest
+                ):
+                    raise ValueError(
+                        "idempotency_key was already used for a different review payload"
+                    )
+                recorded = dict(previous)
+                outcome = "replayed"
+                if not any(item.get("idempotency_key") == idempotency_key for item in history):
+                    history = [*history, recorded]
+                metadata["luna_consumer_reviews"] = history
+                metadata["luna_consumer_review"] = recorded
+                global_records[idempotency_key] = recorded
+                tenant_metadata["luna_consumer_review_idempotency"] = global_records
+                lab_tenant.metadata_json = tenant_metadata
+                conversation.metadata_json = metadata
+            else:
+                recorded = {
+                    "schema": "vayca-luna-consumer-review.v1",
+                    "status": review_status,
+                    "source": CONSUMER_REVIEW_SOURCE,
+                    "model": CONSUMER_REVIEW_MODEL,
+                    "review_only": True,
+                    "idempotency_key": idempotency_key,
+                    "itinerary_fingerprint": fingerprint,
+                    "payload_digest": payload_digest,
+                    "summary": summary,
+                    "suggestions": normalized_review["suggestions"],
+                    "reason": reason,
+                    "recorded_at": datetime.now(UTC).isoformat(),
+                }
+                # ponytail: one locked tenant metadata map keeps fresh-session retries durable;
+                # use a unique table if review volume grows beyond operator scale.
+                metadata["luna_consumer_reviews"] = [*history, recorded]
+                metadata["luna_consumer_review"] = recorded
+                global_records[idempotency_key] = recorded
+                tenant_metadata["luna_consumer_review_idempotency"] = global_records
+                lab_tenant.metadata_json = tenant_metadata
+                conversation.metadata_json = metadata
+                outcome = "recorded"
+        return {
+            "status": outcome,
+            "session_id": str(session_id),
+            "idempotency_key": idempotency_key,
+            "consumer_review": build_consumer_review(view, recorded),
+        }
 
     async def job(self, session_id: UUID, work_id: UUID) -> dict[str, Any]:
         _conversation, user_id, _mode = await self._session(session_id)
@@ -1564,6 +1766,8 @@ class AgentLab:
             for row in deliveries
         )
         transcript.sort(key=lambda item: (item["at"], item["id"]))
+        from .consumer_review import build_consumer_review
+
         pending = conversation_metadata.get("pending_trip_creation")
         pending_flow = None
         if isinstance(pending, Mapping):
@@ -1583,6 +1787,13 @@ class AgentLab:
                 "trip_id": planning_state.get("trip_id"),
             }
         itinerary = draft.get("itinerary") if isinstance(draft, Mapping) else None
+        itinerary_revision = None
+        itinerary_draft_id = None
+        itinerary_version = None
+        if isinstance(draft, Mapping):
+            itinerary_revision = draft.get("updated_at")
+            itinerary_draft_id = draft.get("draft_id") or draft.get("id")
+            itinerary_version = draft.get("version")
         preferences = (
             itinerary.get("preferences")
             if isinstance(itinerary, Mapping)
@@ -1602,6 +1813,9 @@ class AgentLab:
             "destination": trip.destination if trip is not None else None,
             "starts_on": str(trip.starts_on) if trip is not None else None,
             "ends_on": str(trip.ends_on) if trip is not None else None,
+            "itinerary_revision": itinerary_revision,
+            "itinerary_draft_id": itinerary_draft_id,
+            "itinerary_version": itinerary_version,
             "trip_count": len(trips),
             "trip_destinations": [item.destination for item in trips],
             "preferences": preferences or {},
@@ -1704,6 +1918,9 @@ class AgentLab:
                 for item in feedback
             ],
             "final_state": final_state,
+            "consumer_review": build_consumer_review(
+                {"final_state": final_state}, conversation_metadata.get("luna_consumer_review")
+            ),
         }
 
     async def export_case(
