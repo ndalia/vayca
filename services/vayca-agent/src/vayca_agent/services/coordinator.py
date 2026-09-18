@@ -67,6 +67,7 @@ from .impact_analysis import ImpactAnalysis, ImpactAnalysisService
 from .messaging import MessagingFormatter
 from .modeling import ModelRequest
 from .outbox import queue_reply
+from .plans import itinerary_revision
 from .policy_engine import PolicyEngine
 from .recommendation_store import RecommendationStore
 from .reservation_extractor import (
@@ -2151,9 +2152,7 @@ class ApplicationCoordinator:
             owner = await repo.get_user(tenant_id, trip.owner_user_id)
             trip_projection["access_mode"] = access["mode"]
             trip_projection["owner_label"] = owner.display_name if shared_view and owner else None
-            trip_projection["revision"] = max(
-                (item.updated_at for item in items), default=trip.updated_at
-            ).isoformat()
+            trip_projection["revision"] = itinerary_revision(items, trip).isoformat()
             items_projection = [_item_projection(item) for item in items]
             travelers_projection = [_traveler_projection(item) for item in travelers]
             if shared_view:

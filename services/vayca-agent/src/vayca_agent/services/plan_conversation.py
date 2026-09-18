@@ -2219,6 +2219,7 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             external_thread_id=envelope.external_thread_id,
         )
         revision = conversation.updated_at
+        itinerary_revision = view["trip"]["revision"]
         metadata = dict(conversation.metadata_json)
         if answering_interests:
             if revision != interest_revision:
@@ -2418,6 +2419,20 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                     uow.repository,
                     envelope,
                     "Your trip preferences changed while I searched. Please ask again.",
+                )
+            current_view = await agenda(
+                uow.repository,
+                envelope.tenant_id,
+                envelope.user_id,
+                trip_id,
+                for_update=True,
+            )
+            if current_view["trip"]["revision"] != itinerary_revision:
+                return await queue_reply(
+                    coordinator,
+                    uow.repository,
+                    envelope,
+                    "Your itinerary changed while I searched. Please ask again.",
                 )
             await owned_trip(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
             if answering_interests:

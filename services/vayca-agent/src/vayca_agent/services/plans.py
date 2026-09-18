@@ -197,15 +197,25 @@ def item_view(row, default_timezone):
     }
 
 
-async def agenda(repo, tenant_id, user_id, trip_id):
+async def agenda(repo, tenant_id, user_id, trip_id, *, for_update=False):
     decision = await authorized_trip(repo, tenant_id, user_id, trip_id)
     trip = decision["trip"]
+    if for_update:
+        await repo.session.refresh(trip, with_for_update=True)
+        rows = list(
+            (
+                await repo.session.execute(
+                    select(TripItem)
+                    .where(TripItem.tenant_id == tenant_id, TripItem.trip_id == trip_id)
+                    .with_for_update()
+                )
+            ).scalars()
+        )
+    else:
+        rows = await repo.list_trip_items(tenant_id, trip_id)
+    revision_rows = rows
     owner = await repo.get_user(tenant_id, trip.owner_user_id)
-    rows = [
-        row
-        for row in await repo.list_trip_items(tenant_id, trip_id)
-        if not _is_hidden_duplicate(row)
-    ]
+    rows = [row for row in rows if not _is_hidden_duplicate(row)]
     items = [item_view(row, trip.timezone) for row in rows]
     if decision["mode"] not in {"owner", "edit"}:
         for item in items:
@@ -238,7 +248,7 @@ async def agenda(repo, tenant_id, user_id, trip_id):
             "owner_label": owner.display_name if decision["mode"] != "owner" and owner else None,
             "actor_user_id": str(user_id),
             "access_id": str(decision["access_id"]) if decision["access_id"] else None,
-            "revision": max((row.updated_at for row in rows), default=trip.updated_at).isoformat(),
+            "revision": itinerary_revision(revision_rows, trip).isoformat(),
         },
         "items": items,
         "warnings": warnings[:10],
@@ -390,8 +400,14 @@ def _snapshot_row(row):
     }
 
 
+def itinerary_revision(rows, trip):
+    """Return the revision shared by agenda reads and itinerary mutations."""
+
+    return max((trip.updated_at, *(row.updated_at for row in rows)))
+
+
 def _revision(rows, trip):
-    return max((row.updated_at for row in rows), default=trip.updated_at)
+    return itinerary_revision(rows, trip)
 
 
 def _same_instant(left, right):

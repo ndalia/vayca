@@ -993,6 +993,7 @@ def fit_meal(
     *,
     destination_leg_index=None,
     option_leg_indices=None,
+    route_matrix=None,
 ):
     from vayca_agent.recommendation.intent import parse_recommendation_query
 
@@ -1022,8 +1023,17 @@ def fit_meal(
             continue
         protected = list(busy)
         for stop in schedule:
-            mode = preferred_leg_mode(option, options[stop["option_index"]], preferences)
-            transfer = travel_minutes(option, options[stop["option_index"]], mode)
+            stop_index = stop["option_index"]
+            before_meal = minute(stop["starts_local"]) <= meal_window[0]
+            first_index, second_index = (stop_index, index) if before_meal else (index, stop_index)
+            mode = preferred_leg_mode(options[first_index], options[second_index], preferences)
+            transfer, _, _ = _route_details(
+                options,
+                first_index,
+                second_index,
+                mode,
+                route_matrix,
+            )
             protected.append(
                 (minute(stop["starts_local"]) - transfer, minute(stop["ends_local"]) + transfer)
             )
@@ -1363,6 +1373,7 @@ def build_day_draft(
                 meal_slot,
                 destination_leg_index=day_leg_index if multi_destination else None,
                 option_leg_indices=option_leg_indices if multi_destination else None,
+                route_matrix=route_matrix,
             )
             if meal:
                 meal["timezone"] = day_timezone
