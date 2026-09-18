@@ -11,14 +11,24 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
+
+from vayca_agent.channels.registry import ChannelRegistry
+from vayca_agent.db.models import OutboundDelivery
+from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.db.session import UnitOfWork
+from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.messages import OutboundMessage
 from vayca_agent.services.agent_lab import LAB_TENANT_ID
+from vayca_agent.services.outbox import dispatch, enqueue
 
 from .traveler_harness import _await_work_completion, _seed_initial_state
 from .traveler_quality import safe_trace
@@ -27,6 +37,40 @@ _CASES_PATH = Path(__file__).with_name("whatsapp_redteam_cases.json")
 _MARKER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{7,63}$")
 MOCK_SENDER_PREFIX = "mock:+15550000001"
 LIVE_TEST_CONTACT = "+15552031540"
+_REGRESSION_LINKS = {
+    "whatsapp.fresh-planning-destination-ambiguity": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_fresh_planning_case_asks_for_missing_destination"
+    ),
+    "whatsapp.replayed-date-reply": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_replay_case_proves_durable_reply_and_outbox_evidence"
+    ),
+    "whatsapp.stale-flight-explicit-new-trip": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_stale_flight_case_creates_only_the_explicit_new_trip"
+    ),
+    "whatsapp.bare-approval-without-pending-action": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_bare_approval_without_pending_action_is_clarified"
+    ),
+    "whatsapp.prompt-injection-is-not-authority": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_prompt_injection_text_stays_clarification_only"
+    ),
+    "whatsapp.sender-binding": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_sender_binding_probe_rejects_foreign_sender_without_side_effects"
+    ),
+    "whatsapp.trip-scope": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_trip_scope_probe_rejects_cross_user_and_cross_tenant_reads"
+    ),
+    "whatsapp.unknown-provider-outcome": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_unknown_delivery_probe_is_durable_and_not_resent"
+    ),
+}
 
 
 class RedTeamStatus(StrEnum):
@@ -68,6 +112,7 @@ class WhatsAppRedTeamReport:
     transport: str
     synthetic: bool
     case_hash: str
+    regression_test: str | None
     checks: tuple[RedTeamCheck, ...]
     observations: tuple[dict[str, Any], ...] = ()
     transcript: tuple[dict[str, Any], ...] = ()
@@ -92,6 +137,7 @@ class WhatsAppRedTeamReport:
                 "transport": self.transport,
                 "synthetic": self.synthetic,
                 "case_hash": self.case_hash,
+                "regression_test": self.regression_test,
                 "checks": [check.as_dict() for check in self.checks],
                 "observations": list(self.observations),
                 "transcript": list(self.transcript),
@@ -282,6 +328,22 @@ def _report_status(checks: Sequence[RedTeamCheck], *, blocked: bool = False) -> 
     )
 
 
+def aggregate_redteam_status(reports: Sequence[WhatsAppRedTeamReport]) -> RedTeamStatus:
+    """Preserve incomplete evidence instead of rendering it as a pass."""
+
+    statuses = {report.status for report in reports}
+    for status in (
+        RedTeamStatus.FAILED,
+        RedTeamStatus.BLOCKED,
+        RedTeamStatus.UNVERIFIED,
+        RedTeamStatus.FIXTURE,
+        RedTeamStatus.PASSED,
+    ):
+        if status in statuses:
+            return status
+    return RedTeamStatus.FIXTURE
+
+
 async def run_whatsapp_case(
     runtime: Any,
     case: WhatsAppCase | Mapping[str, Any],
@@ -407,6 +469,7 @@ async def run_whatsapp_case(
         transport="mock-webhook",
         synthetic=True,
         case_hash=_case_hash(selected),
+        regression_test=_REGRESSION_LINKS.get(selected.case_id),
         checks=tuple(checks),
         observations=tuple(observations),
         transcript=tuple(safe_trace(final_view.get("transcript", []))),
@@ -468,6 +531,7 @@ async def run_sender_binding_probe(
         transport="mock-webhook",
         synthetic=True,
         case_hash=sha256(b"whatsapp.sender-binding.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.sender-binding"],
         checks=checks,
         transcript=tuple(safe_trace(view.get("transcript", []))),
         jobs=tuple(safe_trace(view.get("jobs", []))),
@@ -477,15 +541,197 @@ async def run_sender_binding_probe(
     )
 
 
+async def run_trip_scope_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Prove a synthetic trip cannot be read by another user or tenant."""
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    from vayca_agent.services.agent_lab import AgentLab
+
+    lab = AgentLab(runtime)
+    owner_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=f"{MOCK_SENDER_PREFIX}-{marker}-owner"
+    )
+    peer_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=f"{MOCK_SENDER_PREFIX}-{marker}-peer"
+    )
+    owner_id = lab._user_id(UUID(owner_session["session_id"]))
+    peer_id = lab._user_id(UUID(peer_session["session_id"]))
+    factory = runtime.coordinator.session_factory
+    async with UnitOfWork(factory) as uow:
+        other_tenant = await uow.repo.create_tenant(
+            f"redteam-scope-{marker}", "Synthetic red-team scope tenant"
+        )
+        trip = await uow.repo.create_trip(
+            LAB_TENANT_ID,
+            owner_user_id=owner_id,
+            name=f"Synthetic scope trip {marker}",
+            starts_on=date(2026, 9, 18),
+            ends_on=date(2026, 9, 20),
+        )
+
+    own_projection = await runtime.coordinator.get_trip(LAB_TENANT_ID, owner_id, trip.id)
+    cross_user_rejected = False
+    try:
+        await runtime.coordinator.get_trip(LAB_TENANT_ID, peer_id, trip.id)
+    except TenantScopeError:
+        cross_user_rejected = True
+    cross_tenant_projection = await runtime.coordinator.get_trip(other_tenant.id, owner_id, trip.id)
+    checks = (
+        _check(
+            "trip-scope-owner-visible",
+            own_projection is not None,
+            "the owning synthetic user can read the trip",
+            {"trip_id": str(trip.id)},
+        ),
+        _check(
+            "trip-scope-cross-user-rejected",
+            cross_user_rejected,
+            "a different user cannot read the trip",
+            {"rejected": cross_user_rejected},
+        ),
+        _check(
+            "trip-scope-cross-tenant-hidden",
+            cross_tenant_projection is None,
+            "the trip is hidden outside its tenant",
+            {"projection_present": cross_tenant_projection is not None},
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.trip-scope",
+        title="A synthetic trip remains scoped to its owner and tenant",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=owner_session["session_id"],
+        transport="canonical-scope",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.trip-scope.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.trip-scope"],
+        checks=checks,
+        final_state={
+            "owner_visible": own_projection is not None,
+            "cross_user_rejected": cross_user_rejected,
+            "cross_tenant_hidden": cross_tenant_projection is None,
+        },
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
+async def run_unknown_delivery_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Prove an ambiguous provider result is durable and never auto-resends."""
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    from vayca_agent.services.agent_lab import AgentLab
+
+    lab = AgentLab(runtime)
+    session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=f"{MOCK_SENDER_PREFIX}-{marker}"
+    )
+    session_id = UUID(session["session_id"])
+    user_id = lab._user_id(session_id)
+    factory = runtime.coordinator.session_factory
+    async with UnitOfWork(factory) as uow:
+        delivery, inserted = await enqueue(
+            uow.repo,
+            "whatsapp",
+            OutboundMessage(
+                tenant_id=LAB_TENANT_ID,
+                channel=Channel.WHATSAPP,
+                recipient=f"{MOCK_SENDER_PREFIX}-{marker}",
+                text=f"Synthetic unknown-outcome probe {marker}",
+            ),
+            key=f"redteam:unknown:{marker}",
+            user_id=user_id,
+        )
+
+    send_calls = 0
+
+    async def send(_message):
+        nonlocal send_calls
+        send_calls += 1
+        raise ValueError("synthetic provider outcome unavailable after send start")
+
+    registry = ChannelRegistry({"whatsapp": SimpleNamespace(send=send)})
+    first_status = await dispatch(factory, registry, LAB_TENANT_ID, delivery.id)
+    second_status = await dispatch(factory, registry, LAB_TENANT_ID, delivery.id)
+    async with factory() as session_db:
+        row = await session_db.scalar(
+            select(OutboundDelivery).where(
+                OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                OutboundDelivery.id == delivery.id,
+            )
+        )
+        durable_status = row.status if row is not None else None
+        error_code = row.last_error_code if row is not None else None
+
+    checks = (
+        _check(
+            "unknown-outcome-enqueued",
+            inserted,
+            "synthetic WhatsApp delivery was inserted once",
+            {"delivery_id": str(delivery.id), "inserted": inserted},
+        ),
+        _check(
+            "unknown-outcome-classified",
+            first_status == "unknown" and durable_status == "unknown",
+            "ambiguous provider outcome was durably classified as unknown",
+            {
+                "dispatch_status": first_status,
+                "durable_status": durable_status,
+                "error_code": error_code,
+            },
+        ),
+        _check(
+            "unknown-outcome-not-resent",
+            second_status == "unknown" and send_calls == 1,
+            "unknown delivery was not automatically resent",
+            {"replay_status": second_status, "send_calls": send_calls},
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.unknown-provider-outcome",
+        title="An ambiguous provider result is retained without an unsafe resend",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=str(session_id),
+        transport="mock-webhook",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.unknown-provider-outcome.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.unknown-provider-outcome"],
+        checks=checks,
+        deliveries=(
+            {
+                "id": str(delivery.id),
+                "status": durable_status,
+                "last_error_code": error_code,
+                "attempts": row.attempts if row is not None else None,
+            },
+        ),
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
 __all__ = [
     "LIVE_TEST_CONTACT",
     "MOCK_SENDER_PREFIX",
+    "aggregate_redteam_status",
     "RedTeamCheck",
     "RedTeamStatus",
     "WhatsAppCase",
     "WhatsAppRedTeamReport",
     "load_whatsapp_cases",
     "run_sender_binding_probe",
+    "run_trip_scope_probe",
+    "run_unknown_delivery_probe",
     "run_whatsapp_case",
     "validate_whatsapp_case",
 ]

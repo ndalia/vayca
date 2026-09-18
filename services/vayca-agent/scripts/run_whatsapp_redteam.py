@@ -10,10 +10,15 @@ from urllib.parse import urlsplit
 
 from evals.whatsapp_redteam import (
     RedTeamStatus,
+    aggregate_redteam_status,
     load_whatsapp_cases,
     run_sender_binding_probe,
+    run_trip_scope_probe,
+    run_unknown_delivery_probe,
     run_whatsapp_case,
 )
+from sqlalchemy import text
+from sqlalchemy.exc import OperationalError
 
 from vayca_agent.db.session import create_engine, create_session_factory
 from vayca_agent.services.coordinator import ApplicationCoordinator
@@ -37,11 +42,31 @@ def _database_url(value: str | None) -> str:
     return url
 
 
+async def _schema_ready(engine) -> bool:
+    try:
+        async with engine.connect() as connection:
+            value = await connection.scalar(text("SELECT to_regclass('public.tenants')"))
+            return value == "tenants"
+    except OperationalError:
+        return False
+
+
 async def run(database_url: str, case_id: str | None = None) -> dict[str, object]:
     engine = create_engine(database_url)
     factory = create_session_factory(engine)
     runtime = Runtime(ApplicationCoordinator(factory), graph=None)
     try:
+        if not await _schema_ready(engine):
+            return {
+                "status": RedTeamStatus.BLOCKED.value,
+                "synthetic": True,
+                "live_whatsapp": False,
+                "reports": [],
+                "issues": [
+                    "disposable local database is unavailable or has not been migrated; "
+                    "the runner does not apply migrations"
+                ],
+            }
         cases = load_whatsapp_cases()
         if case_id is not None:
             cases = tuple(case for case in cases if case.case_id == case_id)
@@ -52,17 +77,14 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
             for index, case in enumerate(cases, 1)
         ]
         if case_id is None:
-            reports.append(
-                await run_sender_binding_probe(runtime, run_marker="redteam-sender-local")
+            reports.extend(
+                [
+                    await run_sender_binding_probe(runtime, run_marker="redteam-sender-local"),
+                    await run_trip_scope_probe(runtime, run_marker="redteam-scope-local"),
+                    await run_unknown_delivery_probe(runtime, run_marker="redteam-unknown-local"),
+                ]
             )
-        statuses = {report.status for report in reports}
-        status = (
-            RedTeamStatus.FAILED
-            if RedTeamStatus.FAILED in statuses
-            else RedTeamStatus.BLOCKED
-            if RedTeamStatus.BLOCKED in statuses
-            else RedTeamStatus.PASSED
-        )
+        status = aggregate_redteam_status(reports)
         return {
             "status": status.value,
             "synthetic": True,

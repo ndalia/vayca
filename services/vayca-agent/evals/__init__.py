@@ -36,8 +36,11 @@ from .whatsapp_redteam import (
     RedTeamStatus,
     WhatsAppCase,
     WhatsAppRedTeamReport,
+    aggregate_redteam_status,
     load_whatsapp_cases,
     run_sender_binding_probe,
+    run_trip_scope_probe,
+    run_unknown_delivery_probe,
     run_whatsapp_case,
     validate_whatsapp_case,
 )
@@ -73,8 +76,11 @@ __all__ = [
     "RedTeamStatus",
     "WhatsAppCase",
     "WhatsAppRedTeamReport",
+    "aggregate_redteam_status",
     "load_whatsapp_cases",
     "run_sender_binding_probe",
+    "run_trip_scope_probe",
+    "run_unknown_delivery_probe",
     "run_whatsapp_case",
     "validate_whatsapp_case",
 ]

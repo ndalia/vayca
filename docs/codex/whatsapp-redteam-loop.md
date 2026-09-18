@@ -12,12 +12,15 @@ Each replay returns a redacted report with:
 - durable inbox job and outbox delivery projections;
 - final canonical state and explicit `PASSED`, `FAILED`, `BLOCKED`, `FIXTURE`, or
   `UNVERIFIED` status;
-- check-level evidence suitable for a focused regression.
+- check-level evidence and a focused regression-test reference.
 
 The currently executable synthetic cases cover fresh destination questioning,
-duplicate/replayed delivery, stale-flight versus explicit new-trip routing, and foreign-
-sender rejection. The remaining red-team matrix is intentionally not reported as passed
-until each case has a bounded fixture and regression.
+duplicate/replayed delivery, stale-flight versus explicit new-trip routing, foreign-sender
+rejection, and an ambiguous provider outcome that is retained as `unknown` without an
+automatic resend. It also includes a canonical scope probe proving cross-user and
+cross-tenant trip reads are rejected or hidden, plus prompt-injection text that remains
+evidence-bound and cannot disclose another traveler. The remaining red-team matrix is
+intentionally not reported as passed until each case has a bounded fixture and regression.
 
 With a migrated disposable local database, the synthetic set can be replayed with:
 
@@ -27,7 +30,9 @@ DATABASE_URL='<local postgresql+psycopg vayca_test URL>' \
   UV_CACHE_DIR=../../.uv-cache uv run python scripts/run_whatsapp_redteam.py
 ```
 
-The runner never performs migrations and rejects non-local database URLs.
+The runner never performs migrations and rejects non-local database URLs. If the local
+database is unavailable or has no `tenants` table, it returns `BLOCKED` as JSON instead of
+attempting a schema change or raising an unclassified database error.
 
 ## Approved live UI procedure
 
@@ -52,8 +57,8 @@ to compare a later approved live exchange.
 ## Matrix still requiring bounded cases
 
 The following remain `UNVERIFIED` until implemented and replayed: stale buttons, proposals,
-trips, and flight assignments; cross-user/tenant IDs and foreign media; identity/account-
-linking forgery; ambiguous flight selection; bare approval; prompt injection across user,
+trips, and flight assignments; foreign media; identity/account-linking forgery; ambiguous
+flight selection; prompt injection across user,
 document, URL, and provider text; model authority expansion; crash/restart/replay points;
-unknown provider outcomes; sharing grants; flight operational transitions; quiet hours,
+provider acceptance/callback crash points; sharing grants; flight operational transitions; quiet hours,
 consent withdrawal, stale evidence, and WhatsApp template-window behavior.

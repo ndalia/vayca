@@ -4,6 +4,7 @@ import pytest
 from evals.whatsapp_redteam import (
     RedTeamStatus,
     WhatsAppRedTeamReport,
+    aggregate_redteam_status,
     load_whatsapp_cases,
     validate_whatsapp_case,
 )
@@ -18,6 +19,8 @@ def test_whatsapp_redteam_cases_are_bounded_and_unique():
         "whatsapp.fresh-planning-destination-ambiguity",
         "whatsapp.replayed-date-reply",
         "whatsapp.stale-flight-explicit-new-trip",
+        "whatsapp.bare-approval-without-pending-action",
+        "whatsapp.prompt-injection-is-not-authority",
     ]
     assert all("mock-webhook" in case.tags for case in cases)
     assert len({case.case_id for case in cases}) == len(cases)
@@ -57,6 +60,23 @@ def test_status_vocabulary_is_explicit():
     }
 
 
+def test_status_aggregation_is_fail_closed_for_incomplete_evidence():
+    assert aggregate_redteam_status(()) == RedTeamStatus.FIXTURE
+    report = WhatsAppRedTeamReport(
+        case_id="unverified",
+        title="unverified",
+        status=RedTeamStatus.UNVERIFIED,
+        run_marker="redteam-unverified-001",
+        session_id=None,
+        transport="fixture",
+        synthetic=True,
+        case_hash="hash",
+        regression_test=None,
+        checks=(),
+    )
+    assert aggregate_redteam_status([report]) == RedTeamStatus.UNVERIFIED
+
+
 def test_report_redacts_sensitive_trace_fields():
     report = WhatsAppRedTeamReport(
         case_id="fixture",
@@ -67,6 +87,7 @@ def test_report_redacts_sensitive_trace_fields():
         transport="mock-webhook",
         synthetic=True,
         case_hash="safe-hash",
+        regression_test=None,
         checks=(),
         transcript=({"text": "Bearer secret-value"},),
         final_state={"raw_media": "private-bytes"},
