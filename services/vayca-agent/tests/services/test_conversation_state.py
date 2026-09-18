@@ -25,6 +25,19 @@ def test_date_answer_binds_to_active_creation_flow():
     assert decision.pending_question == "dates"
 
 
+def test_flight_confirmation_wins_over_stale_trip_creation_flow():
+    decision = decide_turn(
+        "Confirm",
+        {
+            "pending_trip_assignment": {"flight": "AA1739"},
+            "pending_trip_creation": {"destination": "Chicago", "awaiting": "dates"},
+        },
+    )
+
+    assert decision.route == "flight_assignment"
+    assert decision.reason_codes == ("pending_flight_assignment",)
+
+
 def test_ignore_flight_is_a_stop_route_before_other_flows():
     decision = decide_turn(
         "ignore this flight",

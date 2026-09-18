@@ -16,6 +16,7 @@ from vayca_agent.db.models import (
     Base,
     Conversation,
     InboundWork,
+    Message,
     MonitoringObservation,
     MonitoringSubscription,
     OutboundDelivery,
@@ -33,6 +34,7 @@ from vayca_agent.domain.enums import (
 )
 from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment
 from vayca_agent.domain.providers import FlightObservation
+from vayca_agent.services.conversation_state import decide_turn
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.flight_alerts import FlightAlertNotifier
 from vayca_agent.services.reservation_extractor import (
@@ -898,6 +900,118 @@ async def test_uncertain_photo_does_not_overwrite_or_silently_join_trip(engine, 
             connection = next(item for item in items if item.external_id == "DL1571")
             assert connection.starts_at == datetime(2026, 9, 25, 12, 20, tzinfo=UTC)
             assert connection.metadata_json["date_inferred"] is True
+
+
+@pytest.mark.asyncio
+async def test_current_photo_review_does_not_resurrect_an_older_trip_flow(engine):
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("review-context", "Review context")
+        user = await repo.create_user(tenant.id, display_name="Traveler")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="St Louis",
+            destination="STL",
+            starts_on=date(2026, 9, 25),
+            ends_on=date(2026, 9, 28),
+        )
+        await session.commit()
+
+    coordinator = ApplicationCoordinator(factory)
+    base = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=user.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="review-context-base",
+        external_thread_id="review-context-thread",
+        sender="15555550123",
+        text="",
+        attachments=[MessageAttachment(filename="flight.jpg", content_type="image/jpeg")],
+        timestamp=datetime(2026, 9, 1, tzinfo=UTC),
+    )
+    old = base.model_copy(update={"external_message_id": "old-flight", "envelope_id": uuid4()})
+    current = base.model_copy(
+        update={
+            "external_message_id": "current-flight",
+            "envelope_id": uuid4(),
+            "timestamp": datetime(2026, 9, 2, tzinfo=UTC),
+        }
+    )
+    old_row, _ = await coordinator.persist_message(old, thread_id=old.external_thread_id)
+    current_row, _ = await coordinator.persist_message(
+        current, thread_id=current.external_thread_id
+    )
+
+    def pending(extraction):
+        return {
+            "pending_trip_assignment": {
+                "attachment_index": 0,
+                "segment_index": 0,
+                "candidate_ids": [str(trip.id)],
+                "extraction": extraction.model_dump(mode="json"),
+            }
+        }
+
+    old_extraction = ReservationExtraction(
+        kind=TripItemKind.FLIGHT,
+        external_id="AA1725",
+        departure_airport="ORD",
+        arrival_airport="PHL",
+        departure_date=date(2026, 10, 13),
+    )
+    current_extraction = ReservationExtraction(
+        kind=TripItemKind.FLIGHT,
+        external_id="AA1739",
+        departure_airport="PHL",
+        arrival_airport="STL",
+        departure_date=date(2026, 9, 25),
+    )
+    async with factory() as session:
+        old_message = await session.get(Message, old_row.id)
+        current_message = await session.get(Message, current_row.id)
+        old_message.metadata_json = pending(old_extraction)
+        current_message.metadata_json = pending(current_extraction)
+        conversation = await session.get(Conversation, current_message.conversation_id)
+        conversation.metadata_json = {
+            "pending_trip_creation": {"destination": "Chicago", "awaiting": "dates"}
+        }
+        await session.commit()
+
+    question = await coordinator.pending_trip_question(
+        current,
+        message_ids=[current_row.id],
+        activate=True,
+    )
+    assert "AA1739" in question
+    assert "AA1725" not in question
+    assert await coordinator.pending_trip_question(current, message_ids=[]) is None
+
+    confirm = current.model_copy(
+        update={"text": "Confirm", "external_message_id": "confirm-flight"}
+    )
+    state = await Runtime(coordinator, None)._turn_state_metadata(confirm)
+    assert state["pending_trip_assignment"]["extraction"]["external_id"] == "AA1739"
+    assert decide_turn(confirm.text, state).route == "flight_assignment"
+    reply = await coordinator.intake_reply(confirm)
+    assert "AA1739" in reply
+    assert "AA1725" not in reply
+    assert "Chicago" not in reply
+
+    saved = await coordinator.intake_reply(
+        current.model_copy(
+            update={
+                "text": "trip 1",
+                "external_message_id": "select-current-flight",
+                "envelope_id": uuid4(),
+            }
+        )
+    )
+    assert "selected trip" in saved
+    assert "AA1725" not in saved
+    assert "AA1725" in await coordinator.pending_trip_question(current)
 
 
 @pytest.mark.asyncio

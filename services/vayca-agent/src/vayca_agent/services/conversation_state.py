@@ -55,6 +55,23 @@ def _date_answer_candidate(text: str) -> bool:
     )
 
 
+def is_flight_assignment_reply(text: str, interactive_reply_id: str | None = None) -> bool:
+    """Recognize replies to the flight-review question, not a planning request."""
+
+    clicked = str(interactive_reply_id or "")
+    return bool(
+        clicked.startswith(("vayca:new:", "vayca:join:"))
+        or re.fullmatch(
+            r"(?:confirm(?:ed)?|correct|looks right|that(?:'s| is) right)[!. ]*",
+            text,
+            re.I,
+        )
+        or re.search(r"\b(new|separate)\s+trip\b", text, re.I)
+        or re.fullmatch(r"trip\s*#?\s*\d+|\d{4}-\d{2}-\d{2}", text, re.I)
+        or _date_answer_candidate(text)
+    )
+
+
 def decide_turn(text: str, metadata: Mapping[str, Any] | None = None) -> TurnDecision:
     """Apply the routing precedence without asking a model to choose a flow."""
 
@@ -63,6 +80,7 @@ def decide_turn(text: str, metadata: Mapping[str, Any] | None = None) -> TurnDec
     pending_creation = metadata.get("pending_trip_creation")
     planning = metadata.get("itinerary_question")
     pending_assignment = bool(metadata.get("pending_trip_assignment"))
+    clicked = str(metadata.get("interactive_reply_id") or "")
     if _stop(text):
         return TurnDecision("stop", reason_codes=("security_or_stop_command",))
     if is_trip_creation_request(text):
@@ -74,6 +92,8 @@ def decide_turn(text: str, metadata: Mapping[str, Any] | None = None) -> TurnDec
             if (pending_creation or planning or pending_assignment)
             else ("explicit_new_trip",),
         )
+    if pending_assignment and is_flight_assignment_reply(text, clicked):
+        return TurnDecision("flight_assignment", reason_codes=("pending_flight_assignment",))
     if pending_creation and _date_answer_candidate(text):
         return TurnDecision(
             "trip_creation_answer",
@@ -86,7 +106,6 @@ def decide_turn(text: str, metadata: Mapping[str, Any] | None = None) -> TurnDec
             else "dates",
             reason_codes=("answer_active_creation_flow",),
         )
-    clicked = str(metadata.get("interactive_reply_id") or "")
     if re.fullmatch(r"vayca:trip:[0-9a-fA-F-]{36}", clicked):
         return TurnDecision(
             "trip_selection",
@@ -146,4 +165,4 @@ def state_diff(before: Mapping[str, Any], after: Mapping[str, Any]) -> dict[str,
     }
 
 
-__all__ = ["TurnDecision", "decide_turn", "state_diff"]
+__all__ = ["TurnDecision", "decide_turn", "is_flight_assignment_reply", "state_diff"]

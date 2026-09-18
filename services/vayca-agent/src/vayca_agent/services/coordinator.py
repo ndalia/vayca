@@ -61,6 +61,7 @@ from vayca_agent.graph.types import (
 )
 from vayca_agent.providers.registry import ProviderRegistry, build_provider_registry
 
+from .conversation_state import is_flight_assignment_reply
 from .experience import ExperienceStore
 from .flight import FlightService
 from .impact_analysis import ImpactAnalysis, ImpactAnalysisService
@@ -1943,7 +1944,7 @@ class ApplicationCoordinator:
             choices = []
             prefix = "vayca:trip:"
             if assigning:
-                pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+                pending = await self._pending_trip_message(repo, envelope)
                 if pending is None:
                     return []
                 candidates = pending.metadata_json["pending_trip_assignment"]["candidate_ids"]
@@ -2215,14 +2216,84 @@ class ApplicationCoordinator:
             trip_id = latest.id if latest is not None else None
         return await self.get_trip(tenant_id, user_id, trip_id) if trip_id else None
 
-    async def pending_trip_question(self, envelope: Any, *, repo=None) -> str | None:
+    async def _pending_trip_message(
+        self,
+        repo,
+        envelope: Any,
+        *,
+        message_ids: Sequence[UUID] | None = None,
+    ):
+        if message_ids is not None:
+            return await repo.get_pending_trip_message(
+                envelope.tenant_id,
+                envelope.user_id,
+                message_ids=message_ids,
+            )
+
+        conversation = await repo.find_conversation_by_thread(
+            envelope.tenant_id,
+            owner_user_id=envelope.user_id,
+            provider=envelope.provider,
+            channel=envelope.channel,
+            external_thread_id=envelope.external_thread_id,
+        )
+        marker = (
+            conversation.metadata_json.get("pending_trip_assignment_message_id")
+            if conversation is not None
+            else None
+        )
+        if marker:
+            try:
+                pending = await repo.get_pending_trip_message(
+                    envelope.tenant_id,
+                    envelope.user_id,
+                    message_ids=[UUID(str(marker))],
+                )
+            except (TypeError, ValueError):
+                pending = None
+            if pending is not None and pending.conversation_id == conversation.id:
+                return pending
+            conversation_metadata = dict(conversation.metadata_json or {})
+            conversation.metadata_json = {
+                key: value
+                for key, value in conversation_metadata.items()
+                if key != "pending_trip_assignment_message_id"
+            }
+            return None
+        return await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+
+    async def pending_trip_question(
+        self,
+        envelope: Any,
+        *,
+        repo=None,
+        message_ids: Sequence[UUID] | None = None,
+        activate: bool = False,
+    ) -> str | None:
         if repo is None:
             async with self._unit_of_work() as uow:
-                return await self._pending_trip_question(_repo(uow), envelope)
-        return await self._pending_trip_question(repo, envelope)
+                return await self._pending_trip_question(
+                    _repo(uow),
+                    envelope,
+                    message_ids=message_ids,
+                    activate=activate,
+                )
+        return await self._pending_trip_question(
+            repo,
+            envelope,
+            message_ids=message_ids,
+            activate=activate,
+        )
 
-    async def _pending_trip_question(self, repo, envelope: Any) -> str | None:
-        pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+    async def _pending_trip_question(
+        self,
+        repo,
+        envelope: Any,
+        *,
+        message_ids: Sequence[UUID] | None = None,
+        activate: bool = False,
+    ) -> str | None:
+        pending = await self._pending_trip_message(repo, envelope, message_ids=message_ids)
         if pending is None:
             return None
         draft = pending.metadata_json["pending_trip_assignment"]
@@ -2231,19 +2302,34 @@ class ApplicationCoordinator:
             f"{extraction.external_id or 'Flight'} · "
             f"{extraction.departure_airport or '?'} → {extraction.arrival_airport or '?'}"
         )
+        conversation = None
+        if activate:
+            conversation = await repo.find_conversation_by_thread(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is not None and conversation.owner_user_id == envelope.user_id:
+                conversation.metadata_json = {
+                    **dict(conversation.metadata_json or {}),
+                    "pending_trip_assignment_message_id": str(pending.id),
+                }
         if extraction.departure_date is None and extraction.starts_at is None:
             return f"I read {label}. What date does this flight depart? Reply YYYY-MM-DD."
         trips = await repo.list_trips(envelope.tenant_id, owner_user_id=envelope.user_id)
         candidates = {str(trip.id): trip for trip in trips}
         ordered = [candidates[value] for value in draft["candidate_ids"] if value in candidates]
         user = await repo.get_user(envelope.tenant_id, envelope.user_id)
-        conversation = await repo.find_conversation_by_thread(
-            envelope.tenant_id,
-            owner_user_id=envelope.user_id,
-            provider=envelope.provider,
-            channel=envelope.channel,
-            external_thread_id=envelope.external_thread_id,
-        )
+        if conversation is None:
+            conversation = await repo.find_conversation_by_thread(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
         home = (
             user.home_airport
             if user and conversation and conversation.metadata_json.get("home_base_confirmed")
@@ -2343,7 +2429,7 @@ class ApplicationCoordinator:
     async def _ignore_pending_trip_assignment(self, envelope: Any) -> str | None:
         async with self._unit_of_work() as uow:
             repo = _repo(uow)
-            pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+            pending = await self._pending_trip_message(repo, envelope)
             if pending is None:
                 return None
             metadata = dict(pending.metadata_json or {})
@@ -2755,12 +2841,32 @@ class ApplicationCoordinator:
             # Photo assignment must not consume another feature's interactive buttons.
             if clicked and not str(clicked).startswith(("vayca:new:", "vayca:join:")):
                 return None
-            if not clicked and not (
-                re.search(r"\b(new|separate)\s+trip\b", text, re.I)
-                or re.fullmatch(r"trip\s*#?\s*\d+|\d{4}-\d{2}-\d{2}", text, re.I)
-            ):
+            confirmation = re.fullmatch(
+                r"(?:confirm(?:ed)?|correct|looks right|that(?:'s| is) right)[!. ]*",
+                text,
+                re.I,
+            )
+            if not clicked and confirmation:
+                pending = await self._pending_trip_message(repo, envelope)
+                if pending is None:
+                    return await queue_reply(
+                        self,
+                        repo,
+                        envelope,
+                        "I don't have an unassigned flight waiting for confirmation. "
+                        "Send the flight screenshot again if it still needs review.",
+                    )
+                question = await self._pending_trip_question(repo, envelope)
+                return await queue_reply(
+                    self,
+                    repo,
+                    envelope,
+                    "Got it — those flight details look right. I won't mix them into another "
+                    "trip.\n\n" + (question or "Which trip should I attach them to?"),
+                )
+            if not is_flight_assignment_reply(text, clicked):
                 return None
-            pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+            pending = await self._pending_trip_message(repo, envelope)
             if pending is None:
                 if clicked:
                     return "That photo choice has already been handled. Ask “show my trips”."

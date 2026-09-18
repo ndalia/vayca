@@ -630,7 +630,7 @@ class Runtime:
                 for key in ("pending_trip_creation", "itinerary_question", "active_trip_id"):
                     if key in state:
                         metadata[key] = state[key]
-            pending = await repo.get_pending_trip_message(envelope.tenant_id, envelope.user_id)
+            pending = await self.coordinator._pending_trip_message(repo, envelope)
             if pending is not None:
                 assignment = (pending.metadata_json or {}).get("pending_trip_assignment")
                 if assignment is not None:
@@ -1325,6 +1325,7 @@ def _attachment_reply(
     extractions: list[ReservationExtraction],
     *,
     trip: Mapping[str, object] | None = None,
+    assignment_pending: bool = False,
 ) -> str:
     if trip is not None:
         rendered = _trip_reply(trip)
@@ -1340,7 +1341,7 @@ def _attachment_reply(
             "Send a clearer screenshot showing the flight number, airports, and departure time."
         )
 
-    return _flight_card(flights)
+    return _flight_card(flights, assignment_pending=assignment_pending)
 
 
 def _is_whatsapp(envelope: IncomingEnvelope) -> bool:
@@ -1626,7 +1627,7 @@ def _trip_reply(trip: Mapping[str, object]) -> str | None:
     return "\n".join(lines)
 
 
-def _flight_card(flights: list[ReservationExtraction]) -> str:
+def _flight_card(flights: list[ReservationExtraction], *, assignment_pending: bool = False) -> str:
     lines = ["✈️ Reconstructed trip so far", "", "Flight legs"]
     missing: list[str] = []
     for index, flight in enumerate(flights, start=1):
@@ -1645,7 +1646,14 @@ def _flight_card(flights: list[ReservationExtraction]) -> str:
     lines.extend(
         [
             "",
-            "Send “confirm” when it looks right, or send a clearer screenshot for a flagged field.",
+            (
+                "These flight details are not assigned yet. Choose a trip below before I add them."
+                if assignment_pending
+                else (
+                    "Send “confirm” when it looks right, or send a clearer screenshot "
+                    "for a flagged field."
+                )
+            ),
         ]
     )
     return "\n".join(lines)

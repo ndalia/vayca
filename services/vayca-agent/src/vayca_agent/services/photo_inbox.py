@@ -362,6 +362,7 @@ async def summarize(runtime, envelope):
             raise ValueError("photo batch membership is outside its owner scope")
     if "summary_text" not in state:
         extractions, trip_ids = [], []
+        source_message_ids = [UUID(str(member.result["message_id"])) for member in members]
         run_ids = []
         total = unreadable = unresolved = 0
         for member in members:
@@ -402,14 +403,21 @@ async def summarize(runtime, envelope):
                             trip_ids.append(result["trip_id"])
                     elif extraction.kind is TripItemKind.FLIGHT and not result.get("ignored"):
                         unresolved += 1
-        question = await runtime.coordinator.pending_trip_question(envelope)
+        question = await runtime.coordinator.pending_trip_question(
+            envelope,
+            message_ids=source_message_ids,
+            activate=True,
+        )
         cards = []
         for trip_id in trip_ids:
             trip = await runtime.coordinator.get_trip(
                 envelope.tenant_id, envelope.user_id, UUID(trip_id)
             )
             cards.append(_attachment_reply([], trip=trip))
-        reply = "\n\n".join(cards) or _attachment_reply(extractions)
+        reply = "\n\n".join(cards) or _attachment_reply(
+            extractions,
+            assignment_pending=bool(question),
+        )
         if len(reply) > 3000:
             reply = reply[:3000].rsplit("\n", 1)[0] + (
                 "\n… Ask me to show your itinerary for all flight details."
