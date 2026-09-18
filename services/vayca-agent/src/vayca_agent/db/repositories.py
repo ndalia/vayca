@@ -863,18 +863,22 @@ class Repository:
         )
         return list(result.mappings())
 
-    async def get_pending_trip_message(self, tenant_id, user_id):
+    async def get_pending_trip_message(
+        self,
+        tenant_id,
+        user_id,
+        *,
+        message_ids: Sequence[UUID] | None = None,
+    ):
+        statement = select(Message).where(
+            Message.tenant_id == tenant_id,
+            Message.sender_user_id == user_id,
+            Message.metadata_json["pending_trip_assignment"].as_string().is_not(None),
+        )
+        if message_ids is not None:
+            statement = statement.where(Message.id.in_(message_ids))
         return (
-            await self.session.execute(
-                select(Message)
-                .where(
-                    Message.tenant_id == tenant_id,
-                    Message.sender_user_id == user_id,
-                    Message.metadata_json["pending_trip_assignment"].as_string().is_not(None),
-                )
-                .order_by(Message.created_at)
-                .limit(1)
-            )
+            await self.session.execute(statement.order_by(Message.created_at).limit(1))
         ).scalar_one_or_none()
 
     async def list_trip_members(self, tenant_id: UUID, trip_id: UUID) -> list[TripMember]:

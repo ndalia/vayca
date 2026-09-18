@@ -424,6 +424,25 @@ def test_attachment_reply_renders_a_consolidated_trip_card() -> None:
     assert "Saved" not in reply
 
 
+def test_attachment_reply_explains_unassigned_flight_choice() -> None:
+    reply = _attachment_reply(
+        [
+            ReservationExtraction(
+                kind=TripItemKind.FLIGHT,
+                external_id="AA1739",
+                departure_airport="PHL",
+                arrival_airport="STL",
+                departure_date=date(2026, 9, 25),
+            )
+        ],
+        assignment_pending=True,
+    )
+
+    assert "AA1739  PHL → STL" in reply
+    assert "not assigned yet" in reply
+    assert "Send “confirm”" not in reply
+
+
 def test_circular_journey_route_uses_first_leg_destination() -> None:
     origin, destination = _trip_route(
         {"trip": {"destination": "Philadelphia"}},
