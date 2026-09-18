@@ -47,6 +47,7 @@ async def conversation_state(factory):
     + [
         ("interest_link", "changed"),
         ("recommend_text", "owner_changed"),
+        ("recommend_text", "trip_changed"),
         ("interest_link", "provider_crash"),
     ],
 )
@@ -131,6 +132,17 @@ async def test_plan_reply_state_is_atomic(engine, monkeypatch, command, fault): 
                 }
             if fault == "owner_changed":
                 (await uow.repo.get_trip(tenant, trip.id)).owner_user_id = peer
+            if fault == "trip_changed":
+                await uow.repo.create_trip_item(
+                    tenant,
+                    trip_id=trip.id,
+                    kind=TripItemKind.ACTIVITY,
+                    title="Changed while searching",
+                    starts_at=datetime(2026, 9, 12, 17, tzinfo=UTC),
+                    ends_at=datetime(2026, 9, 12, 18, tzinfo=UTC),
+                    timezone="America/Los_Angeles",
+                    metadata={"plan_managed": True, "plan_status": "planned"},
+                )
         if fault == "provider_crash":
             raise asyncio.CancelledError
         if command == "interest_error":
@@ -174,7 +186,7 @@ async def test_plan_reply_state_is_atomic(engine, monkeypatch, command, fault): 
         source.external_thread_id,
     )
     work_id = UUID(job["work_id"])
-    if fault in {"changed", "owner_changed", "provider_crash"}:
+    if fault in {"changed", "owner_changed", "trip_changed", "provider_crash"}:
         if fault == "provider_crash":
             with pytest.raises(asyncio.CancelledError):
                 await process(runtime, tenant, work_id)
@@ -182,21 +194,27 @@ async def test_plan_reply_state_is_atomic(engine, monkeypatch, command, fault): 
             assert await process(runtime_for(factory, sent), tenant, work_id) == "review"
         else:
             assert await process(runtime, tenant, work_id) == (
-                "completed" if fault == "changed" else "review"
+                "completed" if fault in {"changed", "trip_changed"} else "review"
             )
         after = await conversation_state(factory)
-        if fault == "changed":
+        if fault in {"changed", "trip_changed"}:
             metadata = next(row[1] for row in after if row[0] == message.conversation_id)
-            assert metadata["trip_interests"][str(trip.id)]["text"] == "Outdoors instead"
             assert "recommendation_options" not in metadata
-            assert metadata["recommendation_question"]
+            if fault == "changed":
+                assert metadata["trip_interests"][str(trip.id)]["text"] == "Outdoors instead"
+                assert metadata["recommendation_question"]
         else:
             assert after == before
         async with factory() as session:
             reply = await session.scalar(select(OutboundDelivery))
-            assert (
-                "preferences changed" if fault == "changed" else "interrupted"
-            ) in reply.message["text"]
+            expected = (
+                "preferences changed"
+                if fault == "changed"
+                else "itinerary changed"
+                if fault == "trip_changed"
+                else "interrupted"
+            )
+            assert expected in reply.message["text"]
             assert "whatsapp_cta" not in reply.message["metadata"]
         assert len(calls) == 1 and not sent
         return

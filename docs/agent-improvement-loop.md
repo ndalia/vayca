@@ -34,6 +34,23 @@ claim that arbitrary prose has been anonymized.
 - Credential-free tests demonstrate deterministic/SDK behavior, not live provider
   accuracy or a successful paid model optimization.
 
+## Deferred product follow-ups
+
+- **Provider-neutral paid exclusion:** shelved until trip-generation reliability is
+  measured. The eventual slice should represent `exclude_paid` as a traveler-owned
+  hard constraint, filter paid candidates before ranking, preserve already-booked
+  commitments, and expose the provider-neutral field through each place adapter.
+  It should ship with candidate-filter and acceptance tests rather than being folded
+  into the replan optimizer.
+- **Cloud Run cost:** production intentionally keeps one CPU-active `vayca-agent`
+  instance because it runs the durable inbox/outbox worker in the service process.
+  Do not switch it to scale-to-zero or CPU throttling until live delivery and worker
+  heartbeat checks prove a separate worker path. First verify deployed services,
+  revisions, Cloud SQL tier, and any unused GKE/TypeScript resources with the
+  authenticated inventory commands in `docs/VAYCA_CLOUD_RUN.md`; idle duplicate
+  resources and rollout overlap are safer savings targets than changing the worker
+  lifecycle.
+
 ## Upstream libraries
 
 - [Official MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk)

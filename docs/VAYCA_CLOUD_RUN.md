@@ -53,6 +53,32 @@ The script stages a candidate; verify it before promoting with `gcloud run servi
 
 The monthly budget is $100, measured before credits. Alerts are configured at 50%, 90%, 100%, and forecasted 100%, using the billing account's default recipients. This is an alert, not a hard spending cap. The service has a maximum of one instance; deployments can temporarily overlap revisions. Cloud SQL, build/storage usage and provider API costs are separate. Direct OpenAI/Meta/flight-provider charges are not covered by Google credits.
 
+The warm instance and instance-based CPU billing are intentional: the same
+`vayca-agent` process polls the durable inbox and drains the outbox. Switching
+`min=1` to scale-to-zero or enabling CPU throttling before moving that worker
+would trade cost for missed or delayed WhatsApp delivery. Before changing the
+runtime shape, verify what is actually deployed; the repository also contains
+optional TypeScript Cloud Run and GKE paths that may be dormant or duplicated:
+
+```sh
+gcloud run services describe vayca-agent \
+  --project="$PROJECT_ID" --region=us-west1 \
+  --format='yaml(spec.template.scaling,spec.template.maxInstanceRequestConcurrency,spec.template.containers[0].resources,spec.template.containers[0].resources.cpuIdle,status.traffic)'
+gcloud run revisions list \
+  --service=vayca-agent --project="$PROJECT_ID" --region=us-west1 \
+  --format='table(metadata.name,spec.scaling.minInstanceCount,spec.scaling.maxInstanceCount,status.traffic)'
+gcloud sql instances list --project="$PROJECT_ID" \
+  --format='table(name,region,tier,state)'
+gcloud container clusters list --project="$PROJECT_ID" \
+  --format='table(name,location,status,autopilot)'
+```
+
+The low-risk savings order is: pause confirmed unused resources, then reduce
+candidate/serving revision overlap during rollouts, and only then consider a
+separate worker service or job. Live utilization, billing, and authenticated
+resource inventory were not available from this checkout, so no production
+scaling change is claimed here.
+
 ## Initial verification — September 7, 2026
 
 - Source and restored database compared exactly: 557 rows across 32 tables, including checkpoints. Comparison is independent of operating-system collation.

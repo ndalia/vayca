@@ -147,6 +147,19 @@ def test_itinerary_timezone_labels_follow_the_event_date():
     assert item_view(row, "UTC")["timezone_label"] == "PDT"
 
 
+def test_itinerary_revision_includes_trip_and_item_updates():
+    from datetime import UTC, datetime
+
+    from vayca_agent.services.plans import itinerary_revision
+
+    trip = NS(updated_at=datetime(2026, 10, 1, 12, tzinfo=UTC))
+    item = NS(updated_at=datetime(2026, 10, 1, 11, tzinfo=UTC))
+
+    assert itinerary_revision([item], trip) == trip.updated_at
+    trip.updated_at = datetime(2026, 10, 1, 13, tzinfo=UTC)
+    assert itinerary_revision([item], trip) == trip.updated_at
+
+
 def test_itinerary_items_preserve_map_coordinates_for_saved_places():
     from datetime import UTC, datetime
     from uuid import uuid4
