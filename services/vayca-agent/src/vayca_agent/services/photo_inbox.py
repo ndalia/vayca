@@ -294,13 +294,14 @@ async def schedule(runtime, tenant_id):
                 raise ValueError("photo batch membership is outside its owner scope")
             if any(member.status in {"pending", "running"} for member in members):
                 continue
-            source = IncomingEnvelope.model_validate(members[-1].envelope)
+            sources = [IncomingEnvelope.model_validate(member.envelope) for member in members]
+            source = sources[-1]
             source = source.model_copy(
                 update={
                     "external_message_id": f"photo-batch:{batch.id}",
                     "attachments": [],
-                    "text": "",
-                    "metadata": {"channel_adapter": source.provider},
+                    "text": "\n".join(item.text for item in sources if item.text),
+                    "metadata": {**source.metadata, "channel_adapter": source.provider},
                 }
             )
             latest_run_id = next(

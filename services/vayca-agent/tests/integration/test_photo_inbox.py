@@ -261,6 +261,81 @@ async def test_batch_reconciles_undated_connection_counts_failure_and_recovers_s
 
 
 @pytest.mark.asyncio
+async def test_summary_preserves_photo_text_and_extracted_flights(engine, tmp_path):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    sent, calls = [], []
+    runtime = photo_runtime(factory, sent, tmp_path, calls)
+    first_source = envelope(tenant, "Can you help me plan this trip?").model_copy(
+        update={
+            "user_id": owner,
+            "attachments": [
+                MessageAttachment(
+                    filename="flight.jpg", content_type="image/jpeg", external_id="flight"
+                )
+            ],
+        }
+    )
+    first, _ = await queue(
+        runtime,
+        tenant,
+        owner,
+        source=first_source,
+    )
+    second_source = envelope(tenant, "This is St. Louis, not Chicago.").model_copy(
+        update={
+            "user_id": owner,
+            "metadata": {"reply_to_id": "last-message"},
+            "attachments": [
+                MessageAttachment(
+                    filename="connection.jpg",
+                    content_type="image/jpeg",
+                    external_id="connection",
+                )
+            ],
+        }
+    )
+    second, _ = await queue(
+        runtime,
+        tenant,
+        owner,
+        source=second_source,
+    )
+    assert await process(runtime, tenant, first) == "completed"
+    assert await process(runtime, tenant, second) == "completed"
+    async with factory() as session:
+        messages = list(
+            await session.scalars(
+                select(Message).where(
+                    Message.tenant_id == tenant,
+                    Message.external_message_id.in_(
+                        [first_source.external_message_id, second_source.external_message_id]
+                    ),
+                )
+            )
+        )
+        assert {message.external_message_id: message.text for message in messages} == {
+            first_source.external_message_id: first_source.text,
+            second_source.external_message_id: second_source.text,
+        }
+    await ready(factory)
+    await photo_inbox.schedule(runtime, tenant)
+    async with factory() as session:
+        summary = await session.scalar(
+            select(InboundWork).where(InboundWork.provider == photo_inbox.SUMMARY_PROVIDER)
+        )
+        assert summary.envelope["text"] == (
+            "Can you help me plan this trip?\nThis is St. Louis, not Chicago."
+        )
+        assert summary.envelope["metadata"] == {
+            "channel_adapter": "whatsapp",
+            "reply_to_id": "last-message",
+        }
+    assert await process(runtime, tenant, summary.id) == "completed"
+    assert all(value in sent[0].text for value in ("DL101", "DL102"))
+    await runtime.attachment_service.aclose()
+
+
+@pytest.mark.asyncio
 async def test_batch_ownership_and_nondestructive_migration(engine, tmp_path):  # noqa: F811
     migration = importlib.import_module("migrations.versions.0007_photo_batches")
 

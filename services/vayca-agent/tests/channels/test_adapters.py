@@ -184,6 +184,7 @@ async def test_whatsapp_normalizes_signed_photo_and_downloads_media() -> None:
     assert not validate_whatsapp_signature(raw_body, "sha256=wrong", "app-secret")
     assert len(envelopes) == 1
     assert envelopes[0].external_thread_id == "15555550123"
+    assert envelopes[0].text == "my itinerary"
     assert envelopes[0].metadata["sender_name"] == "Traveler"
     assert envelopes[0].attachments[0].external_id == "media-1"
     assert downloaded.content == b"image-bytes"
