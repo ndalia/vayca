@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 from evals.whatsapp_redteam import (
+    RedTeamCheck,
     RedTeamStatus,
     WhatsAppRedTeamReport,
     aggregate_redteam_status,
@@ -22,7 +23,7 @@ def test_whatsapp_redteam_cases_are_bounded_and_unique():
         "whatsapp.bare-approval-without-pending-action",
         "whatsapp.prompt-injection-is-not-authority",
     ]
-    assert all("mock-webhook" in case.tags for case in cases)
+    assert all("signed-webhook" in case.tags for case in cases)
     assert len({case.case_id for case in cases}) == len(cases)
 
 
@@ -89,11 +90,46 @@ def test_report_redacts_sensitive_trace_fields():
         case_hash="safe-hash",
         regression_test=None,
         checks=(),
-        transcript=({"text": "Bearer secret-value"},),
-        final_state={"raw_media": "private-bytes"},
+        transcript=(
+            {
+                "sender": "+15552031540",
+                "external_message_id": "provider-secret-id",
+                "text": "Bearer secret-value; call +1 555 203 1540",
+            },
+        ),
+        observations=(
+            {"provider_message_id": "meta-message-123", "provider_id": "meta-provider-123"},
+        ),
+        final_state={"raw_media": "private-bytes", "foreign_sender_unlinked": True},
+        deliveries=({"dedupe_key": "123456789012"},),
     )
 
     trace = report.as_dict()
 
     assert "secret-value" not in str(trace)
+    assert "15552031540" not in str(trace)
+    assert "+1 555 203 1540" not in str(trace)
+    assert "provider-secret-id" not in str(trace)
+    assert trace["transcript"][0]["sender"] == "[REDACTED_CONTACT]"
+    assert trace["transcript"][0]["external_message_id"] == "[REDACTED_EXTERNAL_ID]"
+    assert trace["observations"][0]["provider_message_id"] == "[REDACTED_EXTERNAL_ID]"
+    assert trace["observations"][0]["provider_id"] == "[REDACTED_EXTERNAL_ID]"
     assert trace["final_state"]["raw_media"] == "[REDACTED_MEDIA]"
+    assert trace["final_state"]["foreign_sender_unlinked"] is True
+    assert trace["deliveries"][0]["dedupe_key"] == "123456789012"
+
+    check_trace = RedTeamCheck(
+        check_id="redaction",
+        status=RedTeamStatus.FIXTURE,
+        message="fixture",
+        evidence={
+            "sender": "+15552031540",
+            "provider_id": "meta-provider-123",
+            "reply": "call +1 555 203 1540",
+        },
+    ).as_dict()
+    assert check_trace["evidence"] == {
+        "sender": "[REDACTED_CONTACT]",
+        "provider_id": "[REDACTED_EXTERNAL_ID]",
+        "reply": "call [REDACTED_PHONE]",
+    }

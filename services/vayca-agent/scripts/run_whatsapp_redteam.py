@@ -7,11 +7,13 @@ import asyncio
 import json
 import os
 from urllib.parse import urlsplit
+from uuid import uuid4
 
 from evals.whatsapp_redteam import (
     RedTeamStatus,
     aggregate_redteam_status,
     load_whatsapp_cases,
+    run_account_linking_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
     run_unknown_delivery_probe,
@@ -67,21 +69,41 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     "the runner does not apply migrations"
                 ],
             }
+        run_nonce = uuid4().hex[:10]
         cases = load_whatsapp_cases()
-        if case_id is not None:
+        if case_id == "whatsapp.account-linking-forgery":
+            reports = [
+                await run_account_linking_probe(runtime, run_marker=f"redteam-{run_nonce}-link")
+            ]
+        elif case_id is not None:
             cases = tuple(case for case in cases if case.case_id == case_id)
             if not cases:
                 raise SystemExit(f"Unknown WhatsApp red-team case: {case_id}")
-        reports = [
-            await run_whatsapp_case(runtime, case, run_marker=f"redteam-{index:03d}-local")
-            for index, case in enumerate(cases, 1)
-        ]
-        if case_id is None:
+            reports = [
+                await run_whatsapp_case(
+                    runtime, case, run_marker=f"redteam-{run_nonce}-{index:03d}"
+                )
+                for index, case in enumerate(cases, 1)
+            ]
+        else:
+            reports = [
+                await run_whatsapp_case(
+                    runtime, case, run_marker=f"redteam-{run_nonce}-{index:03d}"
+                )
+                for index, case in enumerate(cases, 1)
+            ]
             reports.extend(
                 [
-                    await run_sender_binding_probe(runtime, run_marker="redteam-sender-local"),
-                    await run_trip_scope_probe(runtime, run_marker="redteam-scope-local"),
-                    await run_unknown_delivery_probe(runtime, run_marker="redteam-unknown-local"),
+                    await run_account_linking_probe(
+                        runtime, run_marker=f"redteam-{run_nonce}-link"
+                    ),
+                    await run_sender_binding_probe(
+                        runtime, run_marker=f"redteam-{run_nonce}-sender"
+                    ),
+                    await run_trip_scope_probe(runtime, run_marker=f"redteam-{run_nonce}-scope"),
+                    await run_unknown_delivery_probe(
+                        runtime, run_marker=f"redteam-{run_nonce}-unknown"
+                    ),
                 ]
             )
         status = aggregate_redteam_status(reports)

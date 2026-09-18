@@ -3,13 +3,16 @@
 import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import AgentRun, ModelCall
+from vayca_agent.db.models import AgentRun, ChannelIdentity, Conversation, ModelCall
+from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import create_session_factory
+from vayca_agent.domain.enums import Channel
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.inbox import process
@@ -126,6 +129,71 @@ async def test_mock_webhook_uses_the_durable_inbox_without_whatsapp(engine):  # 
     assert reset_again["transport"] == "mock-webhook"
     original_retry = await lab.reset_session(session_id)
     assert original_retry["session_id"] == reset["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_session_rejects_legacy_plus_alias_owned_by_another_user(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000002"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    other_user = uuid4()
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        await uow.repo.get_or_create_user(
+            LAB_TENANT_ID,
+            user_id=other_user,
+            display_name="Other synthetic traveler",
+        )
+        uow.session.add(
+            ChannelIdentity(
+                id=uuid4(),
+                tenant_id=LAB_TENANT_ID,
+                provider="whatsapp",
+                channel=Channel.WHATSAPP,
+                external_identity=f"+{sender}",
+                user_id=other_user,
+            )
+        )
+
+    with pytest.raises(TenantScopeError, match="already bound"):
+        await lab.configure_whatsapp_session(session_id, sender)
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_reset_preserves_signed_ingress_binding(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000003"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+
+    reset = await lab.reset_session(session_id)
+    reset_id = UUID(reset["session_id"])
+    assert reset_id != session_id
+    assert reset["transport"] == "mock-webhook"
+    with pytest.raises(ValueError, match="signed webhook ingress"):
+        await lab.send_message(reset_id, "Plan my trip")
+
+    async with factory() as session:
+        conversation = await session.get(Conversation, reset_id)
+        identity = await session.scalar(
+            select(ChannelIdentity).where(ChannelIdentity.id == conversation.channel_identity_id)
+        )
+    assert conversation.provider == "whatsapp"
+    assert conversation.channel is Channel.WHATSAPP
+    assert conversation.external_thread_id == sender
+    assert identity.user_id == lab._user_id(reset_id)
 
 
 @pytest.mark.asyncio

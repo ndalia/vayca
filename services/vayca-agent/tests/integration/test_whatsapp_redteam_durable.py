@@ -1,9 +1,12 @@
 """Durable synthetic WhatsApp red-team coverage; skipped without disposable Postgres."""
 
+from uuid import UUID
+
 import pytest
 from evals.whatsapp_redteam import (
     RedTeamStatus,
     load_whatsapp_cases,
+    run_account_linking_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
     run_unknown_delivery_probe,
@@ -12,6 +15,7 @@ from evals.whatsapp_redteam import (
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
 from vayca_agent.db.session import create_session_factory
+from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.runtime import Runtime
 
@@ -27,12 +31,21 @@ async def test_replay_case_proves_durable_reply_and_outbox_evidence(engine):  # 
 
     assert report.status == RedTeamStatus.PASSED
     assert report.synthetic is True
-    assert report.transport == "mock-webhook"
+    assert report.transport == "signed-webhook"
     assert report.session_id is not None
     assert report.final_state["trip_count"] == 1
     assert len(report.deliveries) >= 2
     assert report.observations[-1]["idempotent_replay"] is True
     assert not report.issues
+
+    lab = AgentLab(runtime)
+    job = await runtime.get_message_job(
+        LAB_TENANT_ID,
+        lab._user_id(UUID(report.session_id)),
+        UUID(report.observations[-1]["work_id"]),
+    )
+    assert job["delivery"] == "whatsapp"
+    assert job["response"]["status"] == "available"
 
 
 @pytest.mark.asyncio
@@ -106,14 +119,41 @@ async def test_prompt_injection_text_stays_clarification_only(engine):  # noqa: 
 
 
 @pytest.mark.asyncio
-async def test_sender_binding_probe_rejects_foreign_sender_without_side_effects(engine):  # noqa: F811
+async def test_sender_binding_probe_isolates_foreign_sender(engine):  # noqa: F811
     runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
 
     report = await run_sender_binding_probe(runtime, run_marker="redteam-sender-001")
 
     assert report.status == RedTeamStatus.PASSED
+    assert report.transport == "signed-webhook"
     assert report.jobs == ()
     assert report.transcript == ()
+    assert report.final_state == {
+        "identity_collision_rejected": True,
+        "owner_session_isolated": True,
+        "foreign_work_owner_bound": True,
+    }
+
+
+@pytest.mark.asyncio
+async def test_account_linking_probe_rejects_forgery_and_binds_owner(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+
+    report = await run_account_linking_probe(runtime, run_marker="redteam-linking-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.final_state == {
+        "signed_ingress_rejected": True,
+        "owner_linked": True,
+        "foreign_sender_unlinked": True,
+        "foreign_tenant_unlinked": True,
+        "duplicate_webhook_idempotent": True,
+        "replay_rejected": True,
+    }
+    assert report.deliveries[0]["count"] == 4
+    assert report.regression_test.endswith(
+        "::test_account_linking_probe_rejects_forgery_and_binds_owner"
+    )
 
 
 @pytest.mark.asyncio

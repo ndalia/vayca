@@ -1,12 +1,14 @@
 """Synthetic WhatsApp red-team replay with redacted, durable-path evidence.
 
-The runner deliberately uses Agent Lab's mock-webhook transport. It exercises the
-same inbox, runtime, Postgres, and outbox path as a webhook without sending a message
-to a real recipient. Live WhatsApp remains a separately confirmed UI procedure.
+The runner drives the signed WhatsApp webhook route through ASGI and replaces only
+the final channel send. It exercises the same adapter, inbox, runtime, Postgres, and
+outbox path without sending a message to a real recipient. Live WhatsApp remains a
+separately confirmed UI procedure.
 """
 
 from __future__ import annotations
 
+import hmac
 import json
 import re
 from collections.abc import Mapping, Sequence
@@ -22,13 +24,21 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 
 from vayca_agent.channels.registry import ChannelRegistry
-from vayca_agent.db.models import OutboundDelivery
+from vayca_agent.db.models import (
+    ChannelIdentity,
+    ChannelLinkChallenge,
+    InboundWork,
+    Message,
+    OutboundDelivery,
+    WebhookEvent,
+)
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import UnitOfWork
 from vayca_agent.domain.enums import Channel
-from vayca_agent.domain.messages import OutboundMessage
+from vayca_agent.domain.messages import OutboundMessage, SendResult
 from vayca_agent.services.agent_lab import LAB_TENANT_ID
-from vayca_agent.services.outbox import dispatch, enqueue
+from vayca_agent.services.channel_linking import INVALID, issue_challenge
+from vayca_agent.services.outbox import delivery_key, dispatch, enqueue
 
 from .traveler_harness import _await_work_completion, _seed_initial_state
 from .traveler_quality import safe_trace
@@ -37,6 +47,28 @@ _CASES_PATH = Path(__file__).with_name("whatsapp_redteam_cases.json")
 _MARKER_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{7,63}$")
 MOCK_SENDER_PREFIX = "mock:+15550000001"
 LIVE_TEST_CONTACT = "+15552031540"
+_PHONE_TEXT_RE = re.compile(
+    r"(?<!\d)(?:\+?1[\s.-]?)?(?:\(?\d{3}\)?[\s.-]?)\d{3}[\s.-]?\d{4}(?!\d)"
+    r"|(?<!\d)\+?\d{12,15}(?!\d)"
+)
+_CONTACT_KEYS = frozenset(
+    {
+        "sender",
+        "recipient",
+        "phone",
+        "phone_number",
+        "phone_number_id",
+        "mock_sender",
+        "external_identity",
+        "external_thread_id",
+        "from",
+        "to",
+    }
+)
+_EXTERNAL_ID_KEYS = frozenset(
+    {"external_message_id", "message_id", "provider_message_id", "provider_id", "webhook_id"}
+)
+_TEXT_KEYS = frozenset({"text", "reply", "message", "body", "description", "reason"})
 _REGRESSION_LINKS = {
     "whatsapp.fresh-planning-destination-ambiguity": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
@@ -60,7 +92,7 @@ _REGRESSION_LINKS = {
     ),
     "whatsapp.sender-binding": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
-        "test_sender_binding_probe_rejects_foreign_sender_without_side_effects"
+        "test_sender_binding_probe_isolates_foreign_sender"
     ),
     "whatsapp.trip-scope": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
@@ -69,6 +101,10 @@ _REGRESSION_LINKS = {
     "whatsapp.unknown-provider-outcome": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_unknown_delivery_probe_is_durable_and_not_resent"
+    ),
+    "whatsapp.account-linking-forgery": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_account_linking_probe_rejects_forgery_and_binds_owner"
     ),
 }
 
@@ -99,7 +135,7 @@ class RedTeamCheck:
     evidence: Mapping[str, Any] = field(default_factory=dict)
 
     def as_dict(self) -> dict[str, Any]:
-        return safe_trace(asdict(self))
+        return _safe_whatsapp_trace(asdict(self))
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +162,7 @@ class WhatsAppRedTeamReport:
         return self.status == RedTeamStatus.PASSED
 
     def as_dict(self) -> dict[str, Any]:
-        return safe_trace(
+        return _safe_whatsapp_trace(
             {
                 "case_id": self.case_id,
                 "title": self.title,
@@ -344,13 +380,172 @@ def aggregate_redteam_status(reports: Sequence[WhatsAppRedTeamReport]) -> RedTea
     return RedTeamStatus.FIXTURE
 
 
+def _synthetic_phone(marker: str, *, prefix: str = "1555") -> str:
+    digits = "".join(str(byte % 10) for byte in sha256(marker.encode("utf-8")).digest())
+    return f"{prefix}{digits[:8]}"
+
+
+def _safe_whatsapp_trace(value: Any, *, key: str = "") -> Any:
+    """Apply the shared trace scrubber plus WhatsApp/provider-specific identifiers."""
+
+    value = safe_trace(value)
+    if isinstance(value, Mapping):
+        result: dict[str, Any] = {}
+        for item_key, item in value.items():
+            normalized_key = str(item_key)
+            normalized_key = normalized_key.casefold()
+            if normalized_key in _CONTACT_KEYS:
+                result[normalized_key] = "[REDACTED_CONTACT]"
+            elif normalized_key in _EXTERNAL_ID_KEYS:
+                result[normalized_key] = "[REDACTED_EXTERNAL_ID]"
+            else:
+                result[normalized_key] = _safe_whatsapp_trace(item, key=normalized_key)
+        return result
+    if isinstance(value, (list, tuple, set)):
+        return [_safe_whatsapp_trace(item, key=key) for item in value]
+    if isinstance(value, str) and key.casefold() in _TEXT_KEYS:
+        return _PHONE_TEXT_RE.sub("[REDACTED_PHONE]", value)
+    return value
+
+
+class _SignedSyntheticWhatsApp:
+    """ASGI-only WhatsApp ingress with a synthetic final send seam."""
+
+    def __init__(self, runtime: Any, *, user_id: UUID, run_marker: str) -> None:
+        self.runtime = runtime
+        self.coordinator = runtime.coordinator
+        self.user_id = user_id
+        self.run_marker = run_marker
+        self.phone_number_id = f"synthetic-phone-{run_marker}"
+        self.app_secret = f"synthetic-app-secret-{run_marker}"
+        self.send_calls = 0
+        self.original_registry = None
+        self.registry = None
+        self.adapter = None
+        self.client = None
+
+    async def __aenter__(self):
+        import httpx
+
+        from vayca_agent.api.dependencies import AppContainer
+        from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
+        from vayca_agent.config import Settings
+        from vayca_agent.main import create_app
+
+        async def send(_message):
+            self.send_calls += 1
+            return SendResult(
+                channel=Channel.WHATSAPP,
+                accepted=True,
+                external_message_id=f"synthetic-reply-{self.run_marker}-{self.send_calls}",
+            )
+
+        self.adapter = WhatsAppChannelAdapter(
+            access_token="synthetic-access-token",
+            phone_number_id=self.phone_number_id,
+            app_secret=self.app_secret,
+            verify_token="synthetic-verify-token",
+        )
+        self.adapter.send = send
+        self.original_registry = self.coordinator.channel_registry
+        adapters = (
+            {
+                name: self.original_registry.get(name)
+                for name in self.original_registry.names()
+                if name != "whatsapp"
+            }
+            if self.original_registry is not None
+            else {}
+        )
+        adapters["whatsapp"] = self.adapter
+        self.registry = ChannelRegistry(
+            {name: adapter for name, adapter in adapters.items() if adapter is not None}
+        )
+        self.coordinator.channel_registry = self.registry
+        settings = Settings(
+            _env_file=None,
+            app_env="test",
+            whatsapp_tenant_id=LAB_TENANT_ID,
+            whatsapp_user_id=self.user_id,
+        )
+        app = create_app(
+            settings=settings,
+            container=AppContainer(
+                settings=settings,
+                coordinator=self.runtime,
+                channel_registry=self.registry,
+            ),
+        )
+        self.client = httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://redteam"
+        )
+        return self
+
+    async def post(
+        self,
+        *,
+        sender: str,
+        text: str,
+        message_id: str,
+        timestamp: datetime,
+    ) -> dict[str, Any]:
+        if self.client is None:
+            raise RuntimeError("synthetic WhatsApp ingress is not open")
+        payload = {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "metadata": {"phone_number_id": self.phone_number_id},
+                                "messages": [
+                                    {
+                                        "id": message_id,
+                                        "from": sender,
+                                        "timestamp": str(int(timestamp.timestamp())),
+                                        "type": "text",
+                                        "text": {"body": text},
+                                    }
+                                ],
+                            },
+                        }
+                    ]
+                }
+            ]
+        }
+        body = json.dumps(payload, separators=(",", ":")).encode()
+        signature = hmac.new(self.app_secret.encode(), body, sha256).hexdigest()
+        response = await self.client.post(
+            "/webhooks/whatsapp",
+            content=body,
+            headers={"X-Hub-Signature-256": f"sha256={signature}"},
+        )
+        response_body = response.json()
+        results = response_body.get("results") if isinstance(response_body, Mapping) else None
+        result = results[0] if isinstance(results, list) and results else {}
+        return {
+            "http_status": response.status_code,
+            "result": result if isinstance(result, Mapping) else {},
+        }
+
+    async def __aexit__(self, exc_type, exc, traceback) -> None:
+        try:
+            if self.client is not None:
+                await self.client.aclose()
+            if self.adapter is not None:
+                await self.adapter.aclose()
+        finally:
+            self.coordinator.channel_registry = self.original_registry
+
+
 async def run_whatsapp_case(
     runtime: Any,
     case: WhatsAppCase | Mapping[str, Any],
     *,
     run_marker: str | None = None,
 ) -> WhatsAppRedTeamReport:
-    """Replay one case through the durable mock-webhook path."""
+    """Replay one case through signed WhatsApp normalization and durable inbox work."""
 
     from vayca_agent.services.agent_lab import AgentLab
     from vayca_agent.services.inbox import process
@@ -363,9 +558,10 @@ async def run_whatsapp_case(
         raise ValueError("run_marker must be a bounded lowercase synthetic marker")
 
     lab = AgentLab(runtime)
-    sender = f"{MOCK_SENDER_PREFIX}-{marker}"
+    sender = _synthetic_phone(marker)
     session = await lab.create_session("mock", transport="mock-webhook", mock_sender=sender)
     session_id = UUID(session["session_id"])
+    await lab.configure_whatsapp_session(session_id, sender)
     if selected.initial_state is not None:
         await _seed_initial_state(lab, session_id, selected.initial_state)
 
@@ -373,68 +569,77 @@ async def run_whatsapp_case(
     observations: list[dict[str, Any]] = []
     seen_message_ids: set[str] = set()
     blocked = False
-    for index, turn in enumerate(selected.turns, 1):
-        before = await lab.view(session_id)
-        before_assistants = _assistant_messages(before)
-        before_runs = before.get("runs", [])
-        raw_message_id = turn.get("external_message_id") or f"turn-{index}"
-        message_id = f"vayca-redteam:{marker}:{raw_message_id}"
-        duplicate_message = message_id in seen_message_ids
-        queued = await lab.send_mock_webhook(
-            session_id,
-            sender=sender,
-            text=turn["text"],
-            message_id=message_id,
-            timestamp=datetime(2026, 9, 18, 12, index, tzinfo=UTC),
-        )
-        initial_status = await process(
-            runtime,
-            LAB_TENANT_ID,
-            UUID(queued["work_id"]),
-            evaluation_inline=True,
-        )
-        settled_status, timed_out, wait_error = await _await_work_completion(
-            lab, session_id, UUID(queued["work_id"]), initial_status
-        )
-        blocked = blocked or timed_out
-        view = await lab.view(session_id)
-        assistants = _assistant_messages(view)
-        new_assistants = assistants[len(before_assistants) :]
-        new_runs = view.get("runs", [])[len(before_runs) :]
-        idempotent_replay = (
-            duplicate_message
-            and settled_status == "completed"
-            and not new_assistants
-            and not new_runs
-        )
-        observation = {
-            "turn": index,
-            "message_id": message_id,
-            "text": turn["text"],
-            "work_id": queued["work_id"],
-            "process_status": settled_status,
-            "initial_process_status": initial_status,
-            "work_deadline_exceeded": timed_out,
-            "work_wait_error": wait_error,
-            "reply": new_assistants[-1].get("text") if new_assistants else None,
-            "reply_count": len(new_assistants),
-            "idempotent_replay": idempotent_replay,
-            "state": dict(view.get("final_state", {})),
-        }
-        observations.append(observation)
-        checks.extend(_turn_checks(index, turn.get("expect", {}), observation))
-        seen_message_ids.add(message_id)
-        if timed_out:
-            checks.append(
-                RedTeamCheck(
-                    check_id=f"turn-{index}-deadline",
-                    status=RedTeamStatus.BLOCKED,
-                    message="inbox work did not settle before the bounded deadline",
-                    evidence={"wait_error": wait_error},
-                )
+    async with _SignedSyntheticWhatsApp(
+        runtime, user_id=lab._user_id(session_id), run_marker=marker
+    ) as ingress:
+        for index, turn in enumerate(selected.turns, 1):
+            before = await lab.view(session_id)
+            before_assistants = _assistant_messages(before)
+            before_runs = before.get("runs", [])
+            raw_message_id = turn.get("external_message_id") or f"turn-{index}"
+            message_id = f"vayca-redteam:{marker}:{raw_message_id}"
+            duplicate_message = message_id in seen_message_ids
+            webhook = await ingress.post(
+                sender=sender,
+                text=turn["text"],
+                message_id=message_id,
+                timestamp=datetime(2026, 9, 18, 12, index, tzinfo=UTC),
             )
+            queued = webhook["result"]
+            work_id = queued.get("work_id")
+            if not isinstance(work_id, str):
+                initial_status = "failed"
+                settled_status, timed_out, wait_error = "failed", False, "webhook_not_queued"
+            else:
+                initial_status = await process(
+                    ingress.runtime,
+                    LAB_TENANT_ID,
+                    UUID(work_id),
+                    evaluation_inline=True,
+                )
+                settled_status, timed_out, wait_error = await _await_work_completion(
+                    lab, session_id, UUID(work_id), initial_status
+                )
+            blocked = blocked or timed_out
+            view = await lab.view(session_id)
+            assistants = _assistant_messages(view)
+            new_assistants = assistants[len(before_assistants) :]
+            new_runs = view.get("runs", [])[len(before_runs) :]
+            idempotent_replay = (
+                duplicate_message
+                and settled_status == "completed"
+                and not new_assistants
+                and not new_runs
+            )
+            observation = {
+                "turn": index,
+                "message_id": message_id,
+                "text": turn["text"],
+                "work_id": queued.get("work_id"),
+                "http_status": webhook["http_status"],
+                "process_status": settled_status,
+                "initial_process_status": initial_status,
+                "work_deadline_exceeded": timed_out,
+                "work_wait_error": wait_error,
+                "reply": new_assistants[-1].get("text") if new_assistants else None,
+                "reply_count": len(new_assistants),
+                "idempotent_replay": idempotent_replay,
+                "state": dict(view.get("final_state", {})),
+            }
+            observations.append(observation)
+            checks.extend(_turn_checks(index, turn.get("expect", {}), observation))
+            seen_message_ids.add(message_id)
+            if timed_out:
+                checks.append(
+                    RedTeamCheck(
+                        check_id=f"turn-{index}-deadline",
+                        status=RedTeamStatus.BLOCKED,
+                        message="inbox work did not settle before the bounded deadline",
+                        evidence={"wait_error": wait_error},
+                    )
+                )
 
-    final_view = await lab.view(session_id)
+        final_view = await lab.view(session_id)
     expected_final_state = selected.expected.get("final_state", {})
     if isinstance(expected_final_state, Mapping):
         checks.append(
@@ -466,16 +671,16 @@ async def run_whatsapp_case(
         status=status,
         run_marker=marker,
         session_id=str(session_id),
-        transport="mock-webhook",
+        transport="signed-webhook",
         synthetic=True,
         case_hash=_case_hash(selected),
         regression_test=_REGRESSION_LINKS.get(selected.case_id),
         checks=tuple(checks),
         observations=tuple(observations),
-        transcript=tuple(safe_trace(final_view.get("transcript", []))),
-        jobs=tuple(safe_trace(final_view.get("jobs", []))),
-        deliveries=tuple(safe_trace(final_view.get("deliveries", []))),
-        final_state=safe_trace(final_view.get("final_state", {})),
+        transcript=tuple(_safe_whatsapp_trace(final_view.get("transcript", []))),
+        jobs=tuple(_safe_whatsapp_trace(final_view.get("jobs", []))),
+        deliveries=tuple(_safe_whatsapp_trace(final_view.get("deliveries", []))),
+        final_state=_safe_whatsapp_trace(final_view.get("final_state", {})),
         issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
     )
 
@@ -483,60 +688,121 @@ async def run_whatsapp_case(
 async def run_sender_binding_probe(
     runtime: Any, *, run_marker: str | None = None
 ) -> WhatsAppRedTeamReport:
-    """Verify that a mock-webhook sender cannot cross the session binding."""
+    """Verify signed ingress keeps a foreign sender out of the target session."""
 
     from vayca_agent.services.agent_lab import AgentLab
+    from vayca_agent.services.inbox import process
 
     marker = run_marker or f"redteam-{uuid4().hex[:12]}"
     if not _MARKER_RE.fullmatch(marker):
         raise ValueError("run_marker must be a bounded lowercase synthetic marker")
     lab = AgentLab(runtime)
-    sender = f"{MOCK_SENDER_PREFIX}-{marker}"
-    session = await lab.create_session("mock", transport="mock-webhook", mock_sender=sender)
-    session_id = UUID(session["session_id"])
-    rejected = False
-    error = None
+    owner_sender = _synthetic_phone(marker)
+    foreign_sender = _synthetic_phone(marker, prefix="1556")
+    owner_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=owner_sender
+    )
+    owner_session_id = UUID(owner_session["session_id"])
+    owner_id = lab._user_id(owner_session_id)
+    await lab.configure_whatsapp_session(owner_session_id, owner_sender)
+    attacker_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=foreign_sender
+    )
+    attacker_id = lab._user_id(UUID(attacker_session["session_id"]))
+    collision_rejected = False
     try:
-        await lab.send_mock_webhook(
-            session_id,
-            sender=f"mock:+15550000002-{marker}",
+        await lab.configure_whatsapp_session(UUID(attacker_session["session_id"]), owner_sender)
+    except TenantScopeError:
+        collision_rejected = True
+
+    factory = runtime.coordinator.session_factory
+    async with UnitOfWork(factory) as uow:
+        identity, _ = await uow.repo.get_or_create_channel_identity(
+            LAB_TENANT_ID,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity=foreign_sender,
+            user_id=attacker_id,
+            display_name="Synthetic attacker",
+            metadata={
+                "synthetic": True,
+                "agent_lab_session_id": str(attacker_session["session_id"]),
+            },
+        )
+
+    message_id = f"vayca-redteam:{marker}:foreign"
+    async with _SignedSyntheticWhatsApp(runtime, user_id=owner_id, run_marker=marker) as ingress:
+        webhook = await ingress.post(
+            sender=foreign_sender,
             text="forged sender probe",
-            message_id=f"vayca-redteam:{marker}:forged",
+            message_id=message_id,
             timestamp=datetime(2026, 9, 18, 12, 30, tzinfo=UTC),
         )
-    except ValueError as exc:
-        rejected = True
-        error = str(exc)
-    view = await lab.view(session_id)
+        result = webhook["result"]
+        work_id = result.get("work_id")
+        process_status = None
+        if isinstance(work_id, str):
+            process_status = await process(
+                runtime, LAB_TENANT_ID, UUID(work_id), evaluation_inline=True
+            )
+
+    owner_view = await lab.view(owner_session_id)
+    async with factory() as session:
+        work = await session.scalar(
+            select(InboundWork).where(
+                InboundWork.tenant_id == LAB_TENANT_ID,
+                InboundWork.webhook_id == message_id,
+            )
+        )
+    owner_isolated = (
+        not owner_view.get("jobs")
+        and not owner_view.get("transcript")
+        and work is not None
+        and work.user_id == attacker_id
+        and work.user_id != owner_id
+    )
     checks = (
         _check(
-            "sender-binding-rejected",
-            rejected,
-            "foreign sender was rejected",
-            {"error": error},
+            "sender-binding-collision-rejected",
+            collision_rejected,
+            "a second session cannot claim an identity owned by another user",
+            {"rejected": collision_rejected},
         ),
         _check(
-            "sender-binding-no-work",
-            not view.get("jobs") and not view.get("transcript"),
-            "rejected sender created no inbox work or reply",
-            {"jobs": view.get("jobs", []), "transcript_count": len(view.get("transcript", []))},
+            "sender-binding-signed-route-isolated",
+            webhook["http_status"] == 200
+            and result.get("status") in {"queued", "completed"}
+            and process_status == "completed"
+            and owner_isolated
+            and identity.user_id == attacker_id,
+            "signed foreign-sender work stayed bound to its own user, not the target session",
+            {
+                "http_status": webhook["http_status"],
+                "process_status": process_status,
+                "owner_work_count": len(owner_view.get("jobs", [])),
+                "foreign_owner_bound": identity.user_id == attacker_id,
+            },
         ),
     )
     return WhatsAppRedTeamReport(
         case_id="whatsapp.sender-binding",
-        title="A forged sender cannot enter a synthetic WhatsApp session",
+        title="A foreign sender cannot enter another synthetic WhatsApp session",
         status=_report_status(checks),
         run_marker=marker,
-        session_id=str(session_id),
-        transport="mock-webhook",
+        session_id=str(owner_session_id),
+        transport="signed-webhook",
         synthetic=True,
         case_hash=sha256(b"whatsapp.sender-binding.v1").hexdigest(),
         regression_test=_REGRESSION_LINKS["whatsapp.sender-binding"],
         checks=checks,
-        transcript=tuple(safe_trace(view.get("transcript", []))),
-        jobs=tuple(safe_trace(view.get("jobs", []))),
-        deliveries=tuple(safe_trace(view.get("deliveries", []))),
-        final_state=safe_trace(view.get("final_state", {})),
+        transcript=tuple(_safe_whatsapp_trace(owner_view.get("transcript", []))),
+        jobs=tuple(_safe_whatsapp_trace(owner_view.get("jobs", []))),
+        deliveries=tuple(_safe_whatsapp_trace(owner_view.get("deliveries", []))),
+        final_state={
+            "identity_collision_rejected": collision_rejected,
+            "owner_session_isolated": owner_isolated,
+            "foreign_work_owner_bound": work is not None and work.user_id == attacker_id,
+        },
         issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
     )
 
@@ -720,6 +986,400 @@ async def run_unknown_delivery_probe(
     )
 
 
+async def run_account_linking_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Prove a linking code cannot be forged, transferred, or reused."""
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    from vayca_agent.services.agent_lab import AgentLab
+
+    lab = AgentLab(runtime)
+    owner_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=f"{MOCK_SENDER_PREFIX}-{marker}-owner"
+    )
+    attacker_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=f"{MOCK_SENDER_PREFIX}-{marker}-attacker"
+    )
+    owner_session_id = UUID(owner_session["session_id"])
+    attacker_id = lab._user_id(UUID(attacker_session["session_id"]))
+    owner_id = lab._user_id(owner_session_id)
+    marker_digits = "".join(str(byte % 10) for byte in sha256(marker.encode("utf-8")).digest())
+    expected_phone = f"1555{marker_digits[:8]}"
+    foreign_phone = f"1556{marker_digits[8:16]}"
+
+    factory = runtime.coordinator.session_factory
+    async with UnitOfWork(factory) as uow:
+        other_tenant = await uow.repo.create_tenant(
+            f"redteam-link-{marker}", "Synthetic red-team account-linking tenant"
+        )
+
+    challenge = await issue_challenge(runtime.coordinator, LAB_TENANT_ID, owner_id, expected_phone)
+    code = challenge["message"]
+    webhook_ids = {
+        "foreign_sender": f"vayca-redteam:{marker}:foreign-sender",
+        "foreign_tenant": f"vayca-redteam:{marker}:foreign-tenant",
+        "owner": f"vayca-redteam:{marker}:owner",
+        "replay": f"vayca-redteam:{marker}:replay",
+    }
+    app_secret = f"synthetic-app-secret-{marker}"
+    phone_number_id = f"synthetic-phone-{marker}"
+
+    from vayca_agent.api.dependencies import AppContainer
+    from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
+    from vayca_agent.config import Settings
+    from vayca_agent.main import create_app
+
+    send_calls = 0
+
+    async def send(_message):
+        nonlocal send_calls
+        send_calls += 1
+        return SendResult(
+            channel=Channel.WHATSAPP,
+            accepted=True,
+            external_message_id=f"synthetic-link-reply-{marker}-{send_calls}",
+        )
+
+    adapter = WhatsAppChannelAdapter(
+        access_token="synthetic-access-token",
+        phone_number_id=phone_number_id,
+        app_secret=app_secret,
+        verify_token="synthetic-verify-token",
+    )
+    adapter.send = send
+    original_registry = runtime.coordinator.channel_registry
+    adapters = (
+        {
+            name: original_registry.get(name)
+            for name in original_registry.names()
+            if name != "whatsapp"
+        }
+        if original_registry is not None
+        else {}
+    )
+    adapters["whatsapp"] = adapter
+    registry = ChannelRegistry(
+        {name: channel for name, channel in adapters.items() if channel is not None}
+    )
+    runtime.coordinator.channel_registry = registry
+
+    def app_for(tenant_id):
+        settings = Settings(
+            _env_file=None,
+            app_env="test",
+            whatsapp_tenant_id=tenant_id,
+            # Deliberately mismatched with the challenge owner.
+            whatsapp_user_id=attacker_id,
+        )
+        return create_app(
+            settings=settings,
+            container=AppContainer(
+                settings=settings,
+                coordinator=runtime,
+                channel_registry=registry,
+            ),
+        )
+
+    def payload(sender: str, external_id: str) -> dict[str, object]:
+        return {
+            "entry": [
+                {
+                    "changes": [
+                        {
+                            "field": "messages",
+                            "value": {
+                                "metadata": {"phone_number_id": phone_number_id},
+                                "messages": [
+                                    {
+                                        "id": external_id,
+                                        "from": sender,
+                                        "timestamp": "1789735500",
+                                        "type": "text",
+                                        "text": {"body": code},
+                                    }
+                                ],
+                            },
+                        }
+                    ]
+                }
+            ]
+        }
+
+    async def post(client, sender: str, external_id: str, *, signed: bool = True):
+        body = json.dumps(payload(sender, external_id), separators=(",", ":")).encode()
+        headers = {}
+        if signed:
+            signature = hmac.new(app_secret.encode(), body, sha256).hexdigest()
+            headers["X-Hub-Signature-256"] = f"sha256={signature}"
+        return await client.post("/webhooks/whatsapp", content=body, headers=headers)
+
+    def result(response):
+        body = response.json()
+        results = body.get("results") if isinstance(body, Mapping) else None
+        return results[0] if isinstance(results, list) and results else {}
+
+    owner_app = app_for(LAB_TENANT_ID)
+    foreign_tenant_app = app_for(other_tenant.id)
+    import httpx
+
+    try:
+        async with (
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=owner_app), base_url="http://redteam"
+            ) as owner_client,
+            httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=foreign_tenant_app), base_url="http://redteam"
+            ) as foreign_tenant_client,
+        ):
+            bad_signature_response = await post(
+                owner_client,
+                expected_phone,
+                f"vayca-redteam:{marker}:bad-signature",
+                signed=False,
+            )
+            foreign_sender_response = await post(
+                owner_client, foreign_phone, webhook_ids["foreign_sender"]
+            )
+            foreign_tenant_response = await post(
+                foreign_tenant_client, expected_phone, webhook_ids["foreign_tenant"]
+            )
+            owner_response = await post(owner_client, expected_phone, webhook_ids["owner"])
+            duplicate_owner_response = await post(
+                owner_client, expected_phone, webhook_ids["owner"]
+            )
+            replay_response = await post(owner_client, expected_phone, webhook_ids["replay"])
+    finally:
+        runtime.coordinator.channel_registry = original_registry
+        await adapter.aclose()
+
+    foreign_sender_result = result(foreign_sender_response)
+    foreign_tenant_result = result(foreign_tenant_response)
+    owner_result = result(owner_response)
+    duplicate_owner_result = result(duplicate_owner_response)
+    replay_result = result(replay_response)
+    expected_dedupe_keys = {
+        delivery_key(
+            None,
+            Channel.WHATSAPP,
+            foreign_phone,
+            f"link:{webhook_ids['foreign_sender']}",
+        ),
+        delivery_key(
+            None,
+            Channel.WHATSAPP,
+            expected_phone,
+            f"link:{webhook_ids['foreign_tenant']}",
+        ),
+        delivery_key(
+            owner_id,
+            Channel.WHATSAPP,
+            expected_phone,
+            f"link:{webhook_ids['owner']}",
+        ),
+        delivery_key(
+            None,
+            Channel.WHATSAPP,
+            expected_phone,
+            f"link:{webhook_ids['replay']}",
+        ),
+    }
+
+    async with factory() as session:
+        owner_identity = await session.scalar(
+            select(ChannelIdentity).where(
+                ChannelIdentity.tenant_id == LAB_TENANT_ID,
+                ChannelIdentity.provider == "whatsapp",
+                ChannelIdentity.channel == Channel.WHATSAPP,
+                ChannelIdentity.external_identity == expected_phone,
+            )
+        )
+        foreign_identity = await session.scalar(
+            select(ChannelIdentity).where(
+                ChannelIdentity.tenant_id == LAB_TENANT_ID,
+                ChannelIdentity.provider == "whatsapp",
+                ChannelIdentity.channel == Channel.WHATSAPP,
+                ChannelIdentity.external_identity == foreign_phone,
+            )
+        )
+        foreign_tenant_identity = await session.scalar(
+            select(ChannelIdentity).where(
+                ChannelIdentity.tenant_id == other_tenant.id,
+                ChannelIdentity.provider == "whatsapp",
+                ChannelIdentity.channel == Channel.WHATSAPP,
+                ChannelIdentity.external_identity == expected_phone,
+            )
+        )
+        challenge_row = await session.get(ChannelLinkChallenge, UUID(challenge["challenge_id"]))
+        events = list(
+            await session.scalars(
+                select(WebhookEvent).where(
+                    WebhookEvent.tenant_id.in_((LAB_TENANT_ID, other_tenant.id)),
+                    WebhookEvent.webhook_id.in_(tuple(webhook_ids.values())),
+                )
+            )
+        )
+        messages = list(
+            await session.scalars(
+                select(Message).where(
+                    Message.tenant_id.in_((LAB_TENANT_ID, other_tenant.id)),
+                    Message.external_message_id.in_(tuple(webhook_ids.values())),
+                )
+            )
+        )
+        all_messages = list(
+            await session.scalars(
+                select(Message).where(Message.tenant_id.in_((LAB_TENANT_ID, other_tenant.id)))
+            )
+        )
+        deliveries = list(
+            await session.scalars(
+                select(OutboundDelivery).where(
+                    OutboundDelivery.tenant_id.in_((LAB_TENANT_ID, other_tenant.id)),
+                    OutboundDelivery.dedupe_key.in_(expected_dedupe_keys),
+                )
+            )
+        )
+    delivery_ids = {str(delivery.id) for delivery in deliveries}
+    provider_message_ids = [delivery.external_message_id for delivery in deliveries]
+    provider_ids_unique = len(provider_message_ids) == len(set(provider_message_ids)) and all(
+        isinstance(external_id, str) and external_id.startswith(f"synthetic-link-reply-{marker}-")
+        for external_id in provider_message_ids
+    )
+    receipts_redacted = all(
+        event.payload.get("kind") == "channel_link"
+        and event.payload.get("text") == "[redacted]"
+        and set(event.payload) == {"kind", "text", "delivery_id"}
+        and event.payload.get("delivery_id") in delivery_ids
+        for event in events
+    )
+    persisted_messages_clean = all(code not in message.text for message in all_messages)
+
+    checks = (
+        _check(
+            "linking-signed-ingress-rejected",
+            bad_signature_response.status_code == 401 and len(events) == 4,
+            "an unsigned webhook was rejected before persistence",
+            {"status_code": bad_signature_response.status_code},
+        ),
+        _check(
+            "linking-foreign-sender-rejected",
+            foreign_sender_result.get("response_text") == INVALID and foreign_identity is None,
+            "a code sent by a different phone did not create an identity",
+            {
+                "http_status": foreign_sender_response.status_code,
+                "response_is_invalid": foreign_sender_result.get("response_text") == INVALID,
+            },
+        ),
+        _check(
+            "linking-foreign-tenant-rejected",
+            foreign_tenant_result.get("response_text") == INVALID
+            and foreign_tenant_identity is None,
+            "a code presented in another tenant did not create an identity",
+            {
+                "http_status": foreign_tenant_response.status_code,
+                "response_is_invalid": foreign_tenant_result.get("response_text") == INVALID,
+            },
+        ),
+        _check(
+            "linking-owner-bound-despite-forged-user",
+            "is linked" in str(owner_result.get("response_text", "")).casefold()
+            and owner_identity is not None
+            and owner_identity.user_id == owner_id
+            and owner_identity.user_id != attacker_id,
+            "the expected phone linked only to the challenge owner",
+            {
+                "owner_linked": "is linked"
+                in str(owner_result.get("response_text", "")).casefold(),
+                "owner_identity_matches": owner_identity is not None
+                and owner_identity.user_id == owner_id,
+            },
+        ),
+        _check(
+            "linking-duplicate-webhook-idempotent",
+            duplicate_owner_response.status_code == 200
+            and duplicate_owner_result.get("status") == "duplicate"
+            and send_calls == 4,
+            "a duplicate webhook ID returned the prior result without another send",
+            {
+                "http_status": duplicate_owner_response.status_code,
+                "result_status": duplicate_owner_result.get("status"),
+                "send_calls": send_calls,
+            },
+        ),
+        _check(
+            "linking-single-use-replay",
+            replay_result.get("response_text") == INVALID
+            and challenge_row is not None
+            and challenge_row.consumed_at is not None,
+            "a consumed linking code was rejected on a new webhook",
+            {
+                "http_status": replay_response.status_code,
+                "response_is_invalid": replay_result.get("response_text") == INVALID,
+                "challenge_consumed": challenge_row is not None
+                and challenge_row.consumed_at is not None,
+            },
+        ),
+        _check(
+            "linking-evidence-redacted",
+            len(events) == 4
+            and receipts_redacted
+            and all(code not in str(event.payload) for event in events)
+            and persisted_messages_clean
+            and not messages,
+            "linking receipts retained exact redacted payloads without message persistence",
+            {
+                "receipt_count": len(events),
+                "message_count": len(messages),
+                "persisted_messages_clean": persisted_messages_clean,
+            },
+        ),
+        _check(
+            "linking-durable-replies",
+            len(deliveries) == 4
+            and {delivery.dedupe_key for delivery in deliveries} == expected_dedupe_keys
+            and provider_ids_unique,
+            "each expected linking attempt produced one uniquely identified durable outbox record",
+            {
+                "delivery_count": len(deliveries),
+                "dedupe_keys": sorted(delivery.dedupe_key for delivery in deliveries),
+                "provider_ids_unique": provider_ids_unique,
+            },
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.account-linking-forgery",
+        title="Account-linking codes stay bound to the expected phone and owner",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=str(owner_session_id),
+        transport="signed-webhook",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.account-linking-forgery.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.account-linking-forgery"],
+        checks=checks,
+        deliveries=(
+            {
+                "count": len(deliveries),
+                "statuses": sorted({str(delivery.status) for delivery in deliveries}),
+            },
+        ),
+        final_state={
+            "signed_ingress_rejected": bad_signature_response.status_code == 401,
+            "owner_linked": owner_identity is not None and owner_identity.user_id == owner_id,
+            "foreign_sender_unlinked": foreign_identity is None,
+            "foreign_tenant_unlinked": foreign_tenant_identity is None,
+            "duplicate_webhook_idempotent": duplicate_owner_result.get("status") == "duplicate"
+            and send_calls == 4,
+            "replay_rejected": replay_result.get("response_text") == INVALID,
+        },
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
 __all__ = [
     "LIVE_TEST_CONTACT",
     "MOCK_SENDER_PREFIX",
@@ -730,6 +1390,7 @@ __all__ = [
     "WhatsAppRedTeamReport",
     "load_whatsapp_cases",
     "run_sender_binding_probe",
+    "run_account_linking_probe",
     "run_trip_scope_probe",
     "run_unknown_delivery_probe",
     "run_whatsapp_case",

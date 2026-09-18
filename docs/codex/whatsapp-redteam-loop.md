@@ -1,9 +1,10 @@
 # Controlled WhatsApp red-team loop
 
 The first synthetic slice is implemented in `services/vayca-agent/evals/whatsapp_redteam.py`
-and `services/vayca-agent/evals/whatsapp_redteam_cases.json`. It reuses `AgentLab`'s
-`mock-webhook` transport, so the test goes through the canonical inbox, runtime, Postgres,
-and outbox path without creating a second messaging runtime.
+and `services/vayca-agent/evals/whatsapp_redteam_cases.json`. It uses AgentLab only for
+synthetic fixture/session state, then drives the signed WhatsApp webhook route through
+the canonical adapter, inbox, runtime, Postgres, and outbox path without creating a
+second messaging runtime.
 
 Each replay returns a redacted report with:
 
@@ -15,12 +16,21 @@ Each replay returns a redacted report with:
 - check-level evidence and a focused regression-test reference.
 
 The currently executable synthetic cases cover fresh destination questioning,
-duplicate/replayed delivery, stale-flight versus explicit new-trip routing, foreign-sender
-rejection, and an ambiguous provider outcome that is retained as `unknown` without an
-automatic resend. It also includes a canonical scope probe proving cross-user and
-cross-tenant trip reads are rejected or hidden, plus prompt-injection text that remains
-evidence-bound and cannot disclose another traveler. The remaining red-team matrix is
-intentionally not reported as passed until each case has a bounded fixture and regression.
+duplicate/replayed delivery, stale-flight versus explicit new-trip routing, signed
+foreign-sender isolation, account-linking forgery, and an ambiguous provider outcome that is retained as
+`unknown` without an automatic resend. It also includes a canonical scope probe proving
+cross-user and cross-tenant trip reads are rejected or hidden, plus prompt-injection text
+that remains evidence-bound and cannot disclose another traveler. The remaining red-team
+matrix is intentionally not reported as passed until each case has a bounded fixture and
+regression.
+
+All ordinary cases and the account-linking probe replace only the final channel send with
+a synthetic accepted result. They never call Meta or send to the approved live test contact.
+
+The account-linking probe can be selected directly with
+`--case-id whatsapp.account-linking-forgery`; each runner invocation uses a fresh marker
+and synthetic phone-number namespace so replaying the runner does not collide with prior
+evidence.
 
 With a migrated disposable local database, the synthetic set can be replayed with:
 
@@ -57,8 +67,7 @@ to compare a later approved live exchange.
 ## Matrix still requiring bounded cases
 
 The following remain `UNVERIFIED` until implemented and replayed: stale buttons, proposals,
-trips, and flight assignments; foreign media; identity/account-linking forgery; ambiguous
-flight selection; prompt injection across user,
+trips, and flight assignments; foreign media; ambiguous flight selection; prompt injection across user,
 document, URL, and provider text; model authority expansion; crash/restart/replay points;
 provider acceptance/callback crash points; sharing grants; flight operational transitions; quiet hours,
 consent withdrawal, stale evidence, and WhatsApp template-window behavior.
