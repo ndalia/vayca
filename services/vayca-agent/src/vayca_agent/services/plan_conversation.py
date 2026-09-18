@@ -21,6 +21,7 @@ from .itinerary_replanning import (
     ReplanInput,
     apply_replan,
     create_replan_proposal,
+    fetch_replan_weather,
     is_replan_request,
     replan_text,
 )
@@ -725,8 +726,13 @@ If the input is a question unrelated to adding/editing plans, return action=none
 
 def plan_intent(text):
     text = text.casefold().replace("’", "'")
-    # Keep live flight/weather questions on their existing read-only routes.
-    if re.search(r"\b(?:weather|forecast|flight status|flight delayed)\b", text):
+    # Keep read-only weather questions on their existing route while allowing
+    # an actionable weather change to enter targeted replanning.
+    if re.search(
+        r"\b(?:weather|forecast|rain|raining|rainy|storm|snow|wind|heat|"
+        r"flight status|flight delayed)\b",
+        text,
+    ) and not is_replan_request(text):
         return None
     if is_replan_request(text):
         return "replan"
@@ -1033,6 +1039,7 @@ async def _replan_proposal_reply(coordinator, envelope, trip_id, text):
             return None
         await uow.repository.session.refresh(conversation, with_for_update=True)
         view = await agenda(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
+        data = ReplanInput(text=text, request_id=_replan_message_id(envelope, "proposal"))
         proposal = await create_replan_proposal(
             uow.repository,
             conversation,
@@ -1040,7 +1047,8 @@ async def _replan_proposal_reply(coordinator, envelope, trip_id, text):
             user_id=envelope.user_id,
             trip_id=trip_id,
             view=view,
-            data=ReplanInput(text=text, request_id=_replan_message_id(envelope, "proposal")),
+            data=data,
+            weather=await fetch_replan_weather(coordinator, view, data),
         )
         choices = [
             {

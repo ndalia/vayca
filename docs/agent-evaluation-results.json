@@ -250,8 +250,8 @@
       "baseline_passed": false,
       "case_hash": "479122b0492dbab24b4e8f08f025427c478983a82bb9415c8b47a3e854125d35",
       "case_id": "replan-train-24",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "train"
     },
     {
@@ -277,32 +277,32 @@
       "baseline_passed": false,
       "case_hash": "e17ebcc4e7fdc9d577a84a9841e1929608be440c662db3ca24dc974830457ca7",
       "case_id": "replan-train-27",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "train"
     },
     {
       "baseline_passed": false,
       "case_hash": "5192d45167b1ec14d27ea39e1614e07249f12105d8bec2b543e7cd8e57c68864",
       "case_id": "replan-validation-28",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "validation"
     },
     {
       "baseline_passed": false,
       "case_hash": "e14bc65b81a4bdeb353286c7a03ad8dd43cadbb45c3d9d6ef604897c65a3a07d",
       "case_id": "replan-train-29",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "train"
     },
     {
       "baseline_passed": false,
       "case_hash": "6e0a2cd091ffd449ba90a3f006a8786bba4f5a768981c1aab964a88a6f70f38b",
       "case_id": "replan-train-30",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "train"
     },
     {
@@ -333,8 +333,8 @@
       "baseline_passed": false,
       "case_hash": "fae1ec4e381bb51e9949ca48c8bf025cb7a749d3b4b4f8baf4aa8186ebe0a158",
       "case_id": "replan-train-34",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "train"
     },
     {
@@ -349,8 +349,8 @@
       "baseline_passed": false,
       "case_hash": "0adbd7c10d8b7620f8937395bcd9a0f511ec86027fab532ca4b85febc6ef3b2c",
       "case_id": "replan-validation-36",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "validation"
     },
     {
@@ -365,8 +365,8 @@
       "baseline_passed": false,
       "case_hash": "0307b0c573fc85e50a452513779b2be15c399293e58f9009a9df7a3f0187a412",
       "case_id": "replan-train-38",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "train"
     },
     {
@@ -404,8 +404,8 @@
       "baseline_passed": false,
       "case_hash": "9d3a9bf17edf286c916aa8d81590ae94ab13a374306fb0acee39d5ef31b25aa3",
       "case_id": "replan-validation-42",
-      "current_passed": false,
-      "failures": ["unsupported_constraint:weather"],
+      "current_passed": true,
+      "failures": [],
       "split": "validation"
     },
     {
@@ -456,24 +456,24 @@
   "comparison": {
     "metric_deltas": {
       "case_count": 0,
-      "change_satisfaction": 0.018999999999999906,
+      "change_satisfaction": 0.08099999999999996,
       "collateral": 0.13,
       "collateral_change_rate": -0.12999999999999998,
       "estimated_cost": 0.0,
-      "failed_cases": -11,
-      "hard_constraint_pass_rate": 0.22899999999999998,
-      "hard_failure_count": -17,
+      "failed_cases": -20,
+      "hard_constraint_pass_rate": 0.41700000000000004,
+      "hard_failure_count": -26,
       "intent_field_match": 0.07200000000000006,
       "invalidated_decision_recall": -0.04200000000000004,
       "latency_ms": 0,
       "model_calls": 0,
-      "passed_cases": 11,
+      "passed_cases": 20,
       "preservation": 0.07799999999999996,
       "preservation_rate": 0.07799999999999996,
       "recall": -0.04200000000000004,
-      "satisfaction": 0.018999999999999906,
+      "satisfaction": 0.08099999999999996,
       "schedule_validity": 0.0,
-      "score": 0.22899999999999998,
+      "score": 0.41700000000000004,
       "unsupported_case_count": 0
     },
     "production_activated": false,
@@ -482,30 +482,30 @@
   },
   "current_metrics": {
     "case_count": 48,
-    "change_satisfaction": 0.704,
+    "change_satisfaction": 0.766,
     "collateral": 0.783,
     "collateral_change_rate": 0.217,
     "estimated_cost": 0.0,
-    "failed_cases": 31,
+    "failed_cases": 22,
     "failure_categories": {
       "affected_item_missed": 3,
       "parser_returned_no_actionable_intent": 3,
       "protected_item_affected": 18,
-      "unsupported_constraint": 24
+      "unsupported_constraint": 15
     },
-    "hard_constraint_pass_rate": 0.354,
-    "hard_failure_count": 48,
+    "hard_constraint_pass_rate": 0.542,
+    "hard_failure_count": 39,
     "intent_field_match": 0.91,
     "invalidated_decision_recall": 0.875,
     "latency_ms": 1,
     "model_calls": 0,
-    "passed_cases": 17,
+    "passed_cases": 26,
     "preservation": 0.862,
     "preservation_rate": 0.862,
     "recall": 0.875,
-    "satisfaction": 0.704,
+    "satisfaction": 0.766,
     "schedule_validity": 1.0,
-    "score": 0.354,
+    "score": 0.542,
     "unsupported_case_count": 30
   },
   "dataset_version": "replan-intent-v3",
@@ -521,9 +521,9 @@
     "reason": "OPENAI_API_KEY unavailable",
     "status": "BLOCKED"
   },
-  "implementation_branch": "codex/agent-eval-tools",
+  "implementation_branch": "codex/weather-replan",
   "limits": [
-    "31 of 48 selection cases still fail",
+    "22 of 48 selection cases still fail",
     "No paid judge or live optimization was run",
     "No new trip-generation prompt benchmark or GEPA adapter",
     "No live travel provider accuracy verified"
@@ -534,26 +534,26 @@
     "tools_exercised": 6,
     "transport": "stdio"
   },
-  "scope": "Deterministic intent and invalidation selection, not complete itinerary repair or model prompt improvement",
+  "scope": "Deterministic weather-aware intent and invalidation selection; provider capability, authority, target-date, and acceptance behavior are covered by focused service tests",
   "source_sha256": {
-    "services/vayca-agent/evals/replan_evaluation.py": "eb1349e3731b23f4e1214a0e3918c575b5aec5d58820af56dbf61c3377d3cbf2",
-    "services/vayca-agent/src/vayca_agent/services/itinerary_replanning.py": "9c0c318e0bb1d70e926c54acdb78ac6a5bd5bd6948fffff7bdb289fbc5d8e342"
+    "services/vayca-agent/evals/replan_evaluation.py": "5fd0e837685e88f9c06ccef2c71213523b5d39575ced7f5916089b6675d86049",
+    "services/vayca-agent/src/vayca_agent/services/itinerary_replanning.py": "056b9d828f8f50983d4e5467cc99c8e4a91fb75ef41dd0c413548d4e6a59dd8b"
   },
   "splits": {
     "test": {
-      "baseline_passed": 1,
       "cases": 12,
+      "baseline_passed": 1,
       "current_passed": 6
     },
     "train": {
-      "baseline_passed": 2,
       "cases": 24,
-      "current_passed": 6
+      "baseline_passed": 2,
+      "current_passed": 12
     },
     "validation": {
-      "baseline_passed": 3,
       "cases": 12,
-      "current_passed": 5
+      "baseline_passed": 3,
+      "current_passed": 8
     }
   }
 }

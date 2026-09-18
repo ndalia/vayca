@@ -671,7 +671,7 @@ def _failure_categories(failures: Iterable[str]) -> tuple[str, ...]:
 
 def _constraint_supported(intent: ReplanIntent, constraint: str) -> bool:
     aliases = {
-        "weather": ("weather", "weather_delay", "weather_signal"),
+        "weather": ("weather_change", "weather", "weather_delay", "weather_signal"),
         "closed_attraction": ("closed", "closure", "closed_attraction"),
         "cancellation": ("cancellation", "cancelled", "canceled"),
         "paid_exclusion": ("exclude_paid", "paid_exclusion", "exclude_terms"),

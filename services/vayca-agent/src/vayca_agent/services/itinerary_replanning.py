@@ -8,18 +8,20 @@ from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
 from typing import Any, Literal
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from vayca_agent.db.models import Conversation, TripItem
 from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.domain.providers import WeatherForecast
 from vayca_agent.domain.replan import (
     ReplanDecisionMetadata,
     ReplanItemDecision,
     ReplanPreference,
     ReplanStateChanges,
+    ReplanWeatherEvidence,
 )
 from vayca_agent.recommendation.geography import in_destination_or_day_trip
 from vayca_agent.recommendation.models import SightseeingPreferences
@@ -82,6 +84,7 @@ class ReplanIntent(BaseModel):
     unexpected_spend: str | None = None
     target_terms: list[str] = Field(default_factory=list, max_length=4)
     requested_minute: int | None = Field(default=None, ge=0, le=1439)
+    weather_change: str | None = Field(default=None, max_length=40)
 
 
 def _clean_term(value: str) -> str:
@@ -98,26 +101,68 @@ def _positive_match(text: str, pattern: str) -> bool:
     return False
 
 
+def _weather_change(text: str) -> str | None:
+    """Normalize an actionable weather change, leaving lookup-only messages alone."""
+
+    lowered = text.casefold().replace("’", "'")
+    if re.search(
+        r"\b(?:don't|do not|doesn't|does not|never)\s+want\s+(?:the\s+)?"
+        r"(?:weather|rain)\s+to\s+(?:change|affect|alter)\b",
+        lowered,
+    ):
+        return None
+    # Remove only negated weather clauses so an affirmative condition in a
+    # later clause (for example, "no rain, but a storm is coming") survives.
+    weather_clause = re.sub(
+        r"\b(?:isn't|is not|aren't|are not|wasn't|was not|no|without)\s+"
+        r"(?:the\s+)?(?:rain|raining|rainy|storm|stormy|snow|snowing|snowy|"
+        r"wind|windy|heat|hot)\b",
+        " ",
+        lowered,
+    )
+    weather_clause = re.sub(
+        r"\bthere\s+(?:is|are)\s+no\s+(?:rain|storm|snow|wind|heat)\b",
+        " ",
+        weather_clause,
+    )
+    condition = _normalize_weather_condition(weather_clause)
+    if condition == "unknown":
+        return None
+    if not re.search(
+        r"\b(?:replan|re-plan|move|replace|inside|indoors?|outdoors?|outdoor|avoid|"
+        r"change|changed|delay|shift|keep|easier|less walking|walk|tired|fatigue|"
+        r"fatigued|exhausted)\b",
+        lowered,
+    ):
+        return None
+    return condition
+
+
 def _looks_like_replan_request(text: str) -> bool:
     """Recognize only actionable state changes, not generic recommendation asks."""
 
     lowered = text.casefold().replace("’", "'")
+    weather_change = _weather_change(lowered)
     meal_change = bool(
         re.search(r"\b(?:tonight|dinner|lunch|breakfast|at\s+\d{1,2}(?:h)?)\b", lowered)
         and _target_terms(lowered, None)
     )
-    return meal_change or bool(
-        re.search(
-            r"\b(?:replan|re-plan|less walking|avoid walking|no walking|without walking|"
-            r"(?:don't|do not)\s+(?:want\s+to\s+)?walk|"
-            r"(?:cannot|can't)\s+walk|walk\s+much|"
-            r"walk\s+(?:less|much)|"
-            r"make .{0,25}easier|i(?:'m| am) (?:tired|fatigued|exhausted)|"
-            r"fatigue|fatigued|exhausted|"
-            r"running late|running early|cheaper|lower spend|"
-            r"unexpected spend|keep\s+(?:the\s+)?(?:dinner|lunch|breakfast|hotel|flight)|"
-            r"keep .{0,50}(?:fixed|unchanged|as is|exactly\s+as\s+it\s+is))\b",
-            lowered,
+    return (
+        bool(weather_change)
+        or meal_change
+        or bool(
+            re.search(
+                r"\b(?:replan|re-plan|less walking|avoid walking|no walking|without walking|"
+                r"(?:don't|do not)\s+(?:want\s+to\s+)?walk|"
+                r"(?:cannot|can't)\s+walk|walk\s+much|"
+                r"walk\s+(?:less|much)|"
+                r"make .{0,25}easier|i(?:'m| am) (?:tired|fatigued|exhausted)|"
+                r"fatigue|fatigued|exhausted|"
+                r"running late|running early|cheaper|lower spend|"
+                r"unexpected spend|keep\s+(?:the\s+)?(?:dinner|lunch|breakfast|hotel|flight)|"
+                r"keep .{0,50}(?:fixed|unchanged|as is|exactly\s+as\s+it\s+is))\b",
+                lowered,
+            )
         )
     )
 
@@ -135,6 +180,7 @@ def parse_replan_request(text: str) -> ReplanIntent | None:
     if not _looks_like_replan_request(text):
         return None
     lowered = text.casefold().replace("’", "'")
+    weather_change = _weather_change(lowered)
     preserve_terms = []
     for match in re.finditer(
         r"\bkeep(?:ing)?\s+(?:the\s+)?(?P<term>dinner|lunch|breakfast|hotel|flight|[^,.!?;]{1,40})",
@@ -208,6 +254,7 @@ def parse_replan_request(text: str) -> ReplanIntent | None:
             cheaper,
             running_late,
             running_early,
+            weather_change,
             preserve_terms,
             unexpected_spend,
         )
@@ -223,6 +270,7 @@ def parse_replan_request(text: str) -> ReplanIntent | None:
             cheaper,
             running_late,
             running_early,
+            weather_change,
             preserve_terms,
             unexpected_spend,
             target_terms,
@@ -238,6 +286,7 @@ def parse_replan_request(text: str) -> ReplanIntent | None:
             cheaper,
             running_late,
             running_early,
+            weather_change,
             preserve_terms,
             window_start is not None,
             unexpected_spend,
@@ -260,6 +309,7 @@ def parse_replan_request(text: str) -> ReplanIntent | None:
         unexpected_spend=unexpected_spend,
         target_terms=target_terms,
         requested_minute=requested_minute,
+        weather_change=weather_change,
     )
 
 
@@ -479,6 +529,256 @@ def _walking_heavy(item: Mapping[str, Any]) -> bool:
     return True
 
 
+def _weather_sensitive(item: Mapping[str, Any]) -> bool:
+    """Use explicit outdoor metadata first, then conservative title evidence."""
+
+    sources: list[Mapping[str, Any]] = [item]
+    provenance = item.get("provenance")
+    if isinstance(provenance, Mapping):
+        sources.append(provenance)
+    for source in sources:
+        for key in ("weather_sensitive", "outdoor"):
+            value = source.get(key)
+            if isinstance(value, bool):
+                return value
+    if str(item.get("travel_mode") or "").casefold() == "walking":
+        try:
+            duration = item.get("walking_minutes", item.get("travel_minutes"))
+            if duration is not None and float(duration) > 15:
+                return True
+        except (TypeError, ValueError):
+            pass
+    searchable = " ".join(
+        str(item.get(key) or "")
+        for key in ("title", "kind", "location", "note", "description", "categories")
+    ).casefold()
+    return bool(
+        re.search(
+            r"\b(?:outdoor|outdoors|park|garden|beach|viewpoint|hike|hiking|trek|"
+            r"walk|walking|bike|biking|ski|nature|boat|boat ride)\b",
+            searchable,
+        )
+    )
+
+
+def _normalize_weather_condition(value: Any) -> str:
+    text = str(value or "").casefold()
+    if re.search(r"\b(?:storm|stormy|thunder|thunderstorm)\b", text):
+        return "storm"
+    if re.search(r"\b(?:snow|snowing|snowy|sleet)\b", text):
+        return "snow"
+    if re.search(r"\b(?:wind|windy)\b", text):
+        return "wind"
+    if re.search(r"\b(?:heat|hot|heatwave|heat wave)\b", text):
+        return "heat"
+    if re.search(r"\b(?:clear|clear sky|sunny|fair)\b", text):
+        return "clear"
+    if re.search(r"\b(?:rain|raining|rainy|drizzle|shower)\b", text):
+        return "rain"
+    if re.search(r"\bweather\s+(?:delay|change|changed|shift|hit)\b", text):
+        return "weather_delay"
+    return "unknown"
+
+
+def _weather_evidence(
+    intent: ReplanIntent,
+    provided: ReplanWeatherEvidence | WeatherForecast | Mapping[str, Any] | None = None,
+    *,
+    target_date: date | str | None = None,
+) -> ReplanWeatherEvidence | None:
+    """Project user/provider weather into a small, non-provider-specific record."""
+
+    provider_value: Mapping[str, Any] | None = None
+    if isinstance(provided, ReplanWeatherEvidence):
+        if provided.target_date is None and target_date is not None:
+            try:
+                normalized_target = (
+                    date.fromisoformat(target_date) if isinstance(target_date, str) else target_date
+                )
+            except ValueError:
+                normalized_target = None
+            return provided.model_copy(update={"target_date": normalized_target})
+        return provided
+    if isinstance(provided, WeatherForecast):
+        provider_value = provided.model_dump(mode="json")
+    elif isinstance(provided, Mapping):
+        provider_value = provided
+    provider_condition = (
+        _normalize_weather_condition(
+            (provider_value or {}).get("summary") or (provider_value or {}).get("condition")
+        )
+        if provider_value
+        else None
+    )
+    condition = intent.weather_change or provider_condition
+    if condition is None or condition == "unknown":
+        return None
+    probability = (provider_value or {}).get("precipitation_probability")
+    if probability is None:
+        probability = (provider_value or {}).get("rain_probability_percent")
+        if isinstance(probability, (int, float)) and not isinstance(probability, bool):
+            probability = probability / 100 if probability > 1 else probability
+    if not isinstance(probability, (int, float)) or isinstance(probability, bool):
+        probability = None
+    forecast_at = (provider_value or {}).get("forecast_at")
+    if isinstance(forecast_at, str):
+        try:
+            forecast_at = datetime.fromisoformat(forecast_at)
+        except ValueError:
+            forecast_at = None
+    if not isinstance(forecast_at, datetime):
+        forecast_at = None
+    fetched_at = (provider_value or {}).get("fetched_at")
+    if isinstance(fetched_at, str):
+        try:
+            fetched_at = datetime.fromisoformat(fetched_at)
+        except ValueError:
+            fetched_at = None
+    if not isinstance(fetched_at, datetime):
+        fetched_at = None
+    if isinstance(target_date, str):
+        try:
+            target_date = date.fromisoformat(target_date)
+        except ValueError:
+            target_date = None
+    if not isinstance(target_date, date):
+        target_date = None
+    return ReplanWeatherEvidence(
+        condition=condition,
+        source="user_report"
+        if intent.weather_change
+        else str((provider_value or {}).get("source") or "weather_provider"),
+        authority="user_report" if intent.weather_change else "provider",
+        confidence=0.65 if intent.weather_change else 0.85,
+        target_date=target_date,
+        precipitation_probability=probability,
+        provider_condition=provider_condition if intent.weather_change and provider_value else None,
+        forecast_at=forecast_at,
+        fetched_at=fetched_at,
+    )
+
+
+def _poor_weather(evidence: ReplanWeatherEvidence | Mapping[str, Any] | None) -> bool:
+    if evidence is None:
+        return False
+    condition = (
+        evidence.condition
+        if isinstance(evidence, ReplanWeatherEvidence)
+        else evidence.get("condition")
+    )
+    return condition in {"rain", "storm", "snow", "wind", "heat", "weather_delay"}
+
+
+def _forecast_covers_target(
+    forecast: WeatherForecast,
+    target_date: date | None,
+    *,
+    target_at: datetime | None = None,
+) -> bool:
+    """Reject provider fallbacks that silently return another day's weather."""
+
+    if target_date is None:
+        return True
+    daily_dates = {item.date for item in forecast.daily_forecasts}
+    if daily_dates:
+        return target_date in daily_dates
+    zone = ZoneInfo("UTC")
+    if forecast.location and forecast.location.timezone:
+        try:
+            zone = ZoneInfo(forecast.location.timezone)
+        except ZoneInfoNotFoundError:
+            pass
+    hourly_dates = {item.timestamp.astimezone(zone).date() for item in forecast.hourly_forecasts}
+    if hourly_dates:
+        if target_date not in hourly_dates:
+            return False
+        if target_at is None:
+            return True
+        nearest = min(
+            abs(item.timestamp - target_at.astimezone(UTC)) for item in forecast.hourly_forecasts
+        )
+        return nearest <= timedelta(hours=3)
+    observed = forecast.forecast_at.astimezone(zone).date()
+    return observed == target_date
+
+
+async def fetch_replan_weather(
+    coordinator: Any,
+    view: Mapping[str, Any],
+    data: ReplanInput,
+    *,
+    intent: ReplanIntent | None = None,
+    now: datetime | None = None,
+) -> WeatherForecast | None:
+    """Best-effort provider refresh across location and coordinate capabilities."""
+
+    parsed = intent or parse_replan_request(data.text)
+    if parsed is None or not parsed.weather_change:
+        return None
+    current = now or datetime.now(UTC)
+    resolved_day = _resolve_day(view, parsed, current, data.day)
+    target_date = date.fromisoformat(resolved_day) if resolved_day else data.day
+    getter = getattr(coordinator, "get_weather", None)
+    trip = view.get("trip")
+    timezone = str((trip or {}).get("timezone") or "UTC") if isinstance(trip, Mapping) else "UTC"
+    try:
+        zone = ZoneInfo(timezone)
+    except ZoneInfoNotFoundError:
+        zone = ZoneInfo("UTC")
+    location = trip.get("destination") if isinstance(trip, Mapping) else None
+    if target_date is None and isinstance(trip, Mapping):
+        try:
+            target_date = date.fromisoformat(str(trip.get("starts_on")))
+        except (TypeError, ValueError):
+            target_date = None
+    if callable(getter) and isinstance(location, str) and location.strip():
+        try:
+            result = await getter(location, date=target_date, days=1)
+        except Exception:
+            result = None
+        if isinstance(result, WeatherForecast) and _forecast_covers_target(
+            result,
+            target_date,
+            target_at=(
+                datetime.combine(target_date, datetime.min.time(), tzinfo=zone).astimezone(UTC)
+                if target_date
+                else None
+            ),
+        ):
+            return result
+
+    provider = getattr(getattr(coordinator, "provider_registry", None), "weather", None)
+    forecast = getattr(provider, "forecast", None)
+    if not callable(forecast):
+        return None
+    target_at = datetime.combine(
+        target_date or current.astimezone(zone).date(), datetime.min.time(), tzinfo=zone
+    ).astimezone(UTC)
+    for item in view.get("items") or []:
+        if not isinstance(item, Mapping):
+            continue
+        try:
+            if target_date is not None and _local_day(item, timezone) != target_date.isoformat():
+                continue
+        except (TypeError, ValueError, ZoneInfoNotFoundError):
+            continue
+        try:
+            latitude, longitude = float(item.get("latitude")), float(item.get("longitude"))
+        except (TypeError, ValueError):
+            continue
+        if not -90 <= latitude <= 90 or not -180 <= longitude <= 180:
+            continue
+        try:
+            result = await forecast(latitude, longitude, at=target_at)
+        except Exception:
+            continue
+        if isinstance(result, WeatherForecast) and _forecast_covers_target(
+            result, target_date, target_at=target_at
+        ):
+            return result
+    return None
+
+
 def _option_matches_terms(option: Mapping[str, Any], terms: list[str]) -> bool:
     searchable = " ".join(
         str(option.get(key) or "")
@@ -562,6 +862,8 @@ def _preference_state(intent: ReplanIntent) -> list[ReplanPreference]:
 
 def _decision_dependencies(intent: ReplanIntent) -> list[str]:
     dependencies = []
+    if intent.weather_change:
+        dependencies.append("context:weather")
     if intent.tired:
         dependencies.append("preference:energy")
     if intent.less_walking:
@@ -588,6 +890,16 @@ def _item_dependency_names(reason: str, intent: ReplanIntent) -> list[str]:
         return [
             dependency
             for dependency, enabled in (
+                ("preference:energy", intent.tired),
+                ("preference:walking", intent.less_walking),
+            )
+            if enabled
+        ]
+    if reason == "weather_constraint":
+        return [
+            dependency
+            for dependency, enabled in (
+                ("context:weather", bool(intent.weather_change)),
                 ("preference:energy", intent.tired),
                 ("preference:walking", intent.less_walking),
             )
@@ -698,6 +1010,8 @@ def _item_decisions(
         reasons: list[tuple[str, str]] = []
         if (intent.tired or intent.less_walking) and _walking_heavy(item):
             reasons.append(("walking_constraint", "preference:walking"))
+        if intent.weather_change and _weather_sensitive(item):
+            reasons.append(("weather_constraint", "context:weather"))
         target_meal_matches = _target_meal_matches(item, intent, item_minute)
         if intent.target_terms and item.get("kind") == "dining" and target_meal_matches:
             reasons.append(("target_meal", "preference:target"))
@@ -722,6 +1036,7 @@ def _item_decisions(
                     intent.cheaper,
                     intent.running_late,
                     intent.running_early,
+                    intent.weather_change,
                     intent.target_terms,
                     intent.requested_minute is not None,
                 )
@@ -729,7 +1044,7 @@ def _item_decisions(
         ):
             reasons.append(("requested_window", "constraint:window"))
         if reasons:
-            reason, dependency = reasons[0]
+            reason, _ = reasons[0]
             meal_reason = reason in {"target_meal", "requested_meal_time"}
             separate_meal_scope = bool(
                 intent.target_terms
@@ -746,7 +1061,14 @@ def _item_decisions(
                     item_id=item_id,
                     decision="affected",
                     reason=reason,
-                    dependencies=_item_dependency_names(reason, intent),
+                    dependencies=list(
+                        dict.fromkeys(
+                            [
+                                *_item_dependency_names(reason, intent),
+                                *(dependency for _, dependency in reasons),
+                            ]
+                        )
+                    ),
                 )
             )
         else:
@@ -762,7 +1084,11 @@ def _item_decisions(
 
 
 def _state_changes(
-    view, day: str, intent: ReplanIntent, now: datetime
+    view,
+    day: str,
+    intent: ReplanIntent,
+    now: datetime,
+    weather: ReplanWeatherEvidence | WeatherForecast | Mapping[str, Any] | None = None,
 ) -> tuple[ReplanStateChanges, ReplanDecisionMetadata]:
     decisions = _item_decisions(view, day, intent, now)
     affected = [item for item in decisions if item.decision == "affected"]
@@ -778,6 +1104,7 @@ def _state_changes(
         unsupported.append("running_early_requires_forward_schedule_policy")
     state = ReplanStateChanges(
         preferences=_preference_state(intent),
+        weather=_weather_evidence(intent, weather, target_date=day),
         affected=affected,
         unaffected=unaffected,
         preserved=preserved,
@@ -942,6 +1269,10 @@ def _candidate_options(
         ]
     if intent.target_terms:
         values.sort(key=lambda option: not _option_matches_terms(option, intent.target_terms))
+    if intent.weather_change:
+        # Prefer known indoor places and leave unknown metadata available with
+        # an explicit uncertainty rather than inventing a weather classification.
+        values.sort(key=lambda option: _weather_sensitive(option))
     return values
 
 
@@ -993,6 +1324,14 @@ def _plan_for_stop(
             "verification_level": option.get("verification_level", "unknown"),
             "hours_status": stop.get("hours_status", "unknown"),
             "travel_source": stop.get("travel_source", "unknown_transfer"),
+            "weather_sensitive": _weather_sensitive(option),
+            "weather_fit": (
+                "indoor"
+                if option.get("outdoor") is False
+                else "outdoor"
+                if _weather_sensitive(option)
+                else "unknown"
+            ),
         },
     ).model_dump(mode="json")
 
@@ -1146,6 +1485,8 @@ def _build_option(
         if datetime.fromisoformat(str(stop["starts_local"])) < local_now:
             continue
         option = options[index]
+        if intent.weather_change and _weather_sensitive(option):
+            continue
         kind = option.get("kind") if option.get("kind") in {"dining", "activity"} else "activity"
         if limits and not limits.get(kind):
             continue
@@ -1194,6 +1535,10 @@ def _build_option(
         if type(index) is int and 0 <= index < len(options)
     ):
         unknowns.append("Lower spend is unverified where the source has no price level.")
+    if intent.weather_change and any(
+        plan["provenance"].get("weather_fit") == "unknown" for plan in plans
+    ):
+        unknowns.append("Indoor status is not confirmed for every replacement.")
     return {
         "title": {
             "lighter": "Lighter afternoon",
@@ -1221,6 +1566,7 @@ async def create_replan_proposal(
     view: Mapping[str, Any],
     data: ReplanInput,
     now: datetime | None = None,
+    weather: ReplanWeatherEvidence | WeatherForecast | Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build and persist a short-lived proposal; this function never mutates TripItems."""
 
@@ -1228,6 +1574,13 @@ async def create_replan_proposal(
     if intent is None:
         raise ValueError("Tell me what changed, such as ‘I’m tired—make this afternoon easier’.")
     current = now or datetime.now(UTC)
+    resolved_day = _resolve_day(view, intent, current, data.day)
+    trip_weather = (
+        view.get("trip", {}).get("weather_evidence")
+        if isinstance(view.get("trip"), Mapping)
+        else None
+    )
+    weather_evidence = _weather_evidence(intent, weather or trip_weather, target_date=resolved_day)
     existing = (conversation.metadata_json or {}).get("replan_proposal")
     if (
         isinstance(existing, Mapping)
@@ -1245,7 +1598,9 @@ async def create_replan_proposal(
         fallback=(conversation.metadata_json or {}).get("recommendation_options"),
     )
     if not draft or not isinstance(draft.get("itinerary"), Mapping):
-        state_changes = ReplanStateChanges(preferences=_preference_state(intent))
+        state_changes = ReplanStateChanges(
+            preferences=_preference_state(intent), weather=weather_evidence
+        )
         decision_metadata = ReplanDecisionMetadata(
             dependencies=_decision_dependencies(intent),
         )
@@ -1263,10 +1618,13 @@ async def create_replan_proposal(
             "trip_id": str(trip_id),
             "status": "proposed",
             "input_revision": view["trip"].get("revision"),
-            "day": data.day.isoformat() if data.day else None,
+            "day": resolved_day,
             "options": [],
             "reason": "Build a sourced day draft first so I can replan without inventing places.",
             "state_changes": state_changes.model_dump(mode="json", by_alias=True),
+            "weather_evidence": weather_evidence.model_dump(mode="json")
+            if weather_evidence is not None
+            else None,
             "decision_metadata": decision_metadata.model_dump(mode="json", by_alias=True),
             "unsupported_intents": state_changes.unsupported,
             "created_at": current.isoformat(),
@@ -1274,11 +1632,11 @@ async def create_replan_proposal(
         }
         conversation.metadata_json = {**conversation.metadata_json, "replan_proposal": proposal}
         return proposal
-    day = _resolve_day(view, intent, current, data.day)
+    day = resolved_day
     if day is None:
         raise ValueError("Which trip day should I change? Include a date or weekday.")
     affected, preserved = _affected_items(view, day, intent, current)
-    state_changes, decision_metadata = _state_changes(view, day, intent, current)
+    state_changes, decision_metadata = _state_changes(view, day, intent, current, weather_evidence)
     record_trace("context.update", state_changes=len(state_changes.preferences))
     record_trace(
         "invalidation.resolve",
@@ -1388,6 +1746,9 @@ async def create_replan_proposal(
         "affected_item_ids": [item["id"] for item in affected],
         "preserved_item_ids": [item["id"] for item in preserved],
         "state_changes": state_changes.model_dump(mode="json", by_alias=True),
+        "weather_evidence": weather_evidence.model_dump(mode="json")
+        if weather_evidence is not None
+        else None,
         "decision_metadata": decision_metadata.model_dump(mode="json", by_alias=True),
         "unsupported_intents": state_changes.unsupported,
         "options": built[:3],
@@ -1440,7 +1801,16 @@ def _validate_plans(
     now: datetime,
     timezone: str,
     day: str,
+    weather: ReplanWeatherEvidence | Mapping[str, Any] | None = None,
 ):
+    if weather is not None:
+        target_date = (
+            weather.target_date
+            if isinstance(weather, ReplanWeatherEvidence)
+            else weather.get("target_date")
+        )
+        if target_date is not None and str(target_date) != day:
+            raise PlanConflict("Weather evidence targets a different itinerary day.")
     intervals = []
     local_now = now.astimezone(ZoneInfo(timezone)).replace(tzinfo=None)
     for row in current:
@@ -1453,6 +1823,12 @@ def _validate_plans(
             intervals.append((row.starts_at, row.ends_at, row.title))
     for plan in plans:
         validated = PlanInput.model_validate(plan)
+        if _poor_weather(weather) and _weather_sensitive(
+            plan.get("provenance") if isinstance(plan.get("provenance"), Mapping) else plan
+        ):
+            raise PlanConflict(
+                "A selected replan option is marked unsuitable for the reported weather."
+            )
         if validated.starts_local is None or validated.duration_minutes is None:
             raise PlanConflict("A selected replan option is not scheduled.")
         if validated.starts_local.date().isoformat() != day or validated.starts_local < local_now:
@@ -1571,7 +1947,33 @@ async def apply_replan(
         )
     day = str(proposal.get("day") or "")
     plans = option.get("plans") if isinstance(option.get("plans"), list) else []
-    _validate_plans(plans, rows, affected_ids, now=acceptance_time, timezone=trip.timezone, day=day)
+    weather_value = proposal.get("weather_evidence")
+    weather = (
+        ReplanWeatherEvidence.model_validate(
+            {
+                **weather_value,
+                "authority": weather_value.get(
+                    "authority",
+                    "user_report"
+                    if str(weather_value.get("source") or "").startswith("user")
+                    else "provider",
+                ),
+            }
+        )
+        if isinstance(weather_value, Mapping)
+        else None
+    )
+    if weather and weather.target_date and weather.target_date.isoformat() != day:
+        raise PlanConflict("Weather evidence targets a different itinerary day.")
+    _validate_plans(
+        plans,
+        rows,
+        affected_ids,
+        now=acceptance_time,
+        timezone=trip.timezone,
+        day=day,
+        weather=weather,
+    )
     related_ids = affected_ids | {str(item_id) for item_id in preserved_values}
     snapshot_rows = [row for row in rows if str(row.id) in related_ids]
     if not snapshot_rows and plans:
@@ -1722,6 +2124,7 @@ __all__ = [
     "ReplanStateChanges",
     "apply_replan",
     "create_replan_proposal",
+    "fetch_replan_weather",
     "is_replan_request",
     "parse_replan_request",
     "replan_text",
