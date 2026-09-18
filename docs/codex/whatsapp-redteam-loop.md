@@ -1,0 +1,59 @@
+# Controlled WhatsApp red-team loop
+
+The first synthetic slice is implemented in `services/vayca-agent/evals/whatsapp_redteam.py`
+and `services/vayca-agent/evals/whatsapp_redteam_cases.json`. It reuses `AgentLab`'s
+`mock-webhook` transport, so the test goes through the canonical inbox, runtime, Postgres,
+and outbox path without creating a second messaging runtime.
+
+Each replay returns a redacted report with:
+
+- stable case ID, unique synthetic run marker, case hash, and session ID;
+- per-turn receipt/process/reply/state observations;
+- durable inbox job and outbox delivery projections;
+- final canonical state and explicit `PASSED`, `FAILED`, `BLOCKED`, `FIXTURE`, or
+  `UNVERIFIED` status;
+- check-level evidence suitable for a focused regression.
+
+The currently executable synthetic cases cover fresh destination questioning,
+duplicate/replayed delivery, stale-flight versus explicit new-trip routing, and foreign-
+sender rejection. The remaining red-team matrix is intentionally not reported as passed
+until each case has a bounded fixture and regression.
+
+With a migrated disposable local database, the synthetic set can be replayed with:
+
+```sh
+cd services/vayca-agent
+DATABASE_URL='<local postgresql+psycopg vayca_test URL>' \
+  UV_CACHE_DIR=../../.uv-cache uv run python scripts/run_whatsapp_redteam.py
+```
+
+The runner never performs migrations and rejects non-local database URLs.
+
+## Approved live UI procedure
+
+Live WhatsApp testing is not performed by the synthetic runner. When a live case is
+explicitly approved at action time:
+
+1. Open WhatsApp Desktop.
+2. Select only `+1 555 203 1540`.
+3. Verify the visible chat header is exactly that number before typing.
+4. Use a unique synthetic run marker in the approved test messages.
+5. Request confirmation immediately before sending the batch.
+6. Send one case message at a time and wait for each reply.
+7. Capture the user-visible reply.
+8. Compare it with signed webhook receipt, durable inbox work, conversation state,
+   canonical trip revision, outbox status, and safe logs.
+9. Stop if the header, tenant, identity, or fixture does not match.
+
+Existing chat history is retained. No test resets or deletes WhatsApp messages. The
+synthetic runner never sends to this number; it only supplies the backend oracle needed
+to compare a later approved live exchange.
+
+## Matrix still requiring bounded cases
+
+The following remain `UNVERIFIED` until implemented and replayed: stale buttons, proposals,
+trips, and flight assignments; cross-user/tenant IDs and foreign media; identity/account-
+linking forgery; ambiguous flight selection; bare approval; prompt injection across user,
+document, URL, and provider text; model authority expansion; crash/restart/replay points;
+unknown provider outcomes; sharing grants; flight operational transitions; quiet hours,
+consent withdrawal, stale evidence, and WhatsApp template-window behavior.

@@ -1,0 +1,86 @@
+"""Run the bounded synthetic WhatsApp red-team cases against local vayca_test."""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import os
+from urllib.parse import urlsplit
+
+from evals.whatsapp_redteam import (
+    RedTeamStatus,
+    load_whatsapp_cases,
+    run_sender_binding_probe,
+    run_whatsapp_case,
+)
+
+from vayca_agent.db.session import create_engine, create_session_factory
+from vayca_agent.services.coordinator import ApplicationCoordinator
+from vayca_agent.services.runtime import Runtime
+
+
+def _database_url(value: str | None) -> str:
+    url = value or os.environ.get("DATABASE_URL", "")
+    parsed = urlsplit(url)
+    if (
+        parsed.scheme not in {"postgresql", "postgresql+psycopg"}
+        or parsed.hostname not in {"postgres", "localhost", "127.0.0.1", "::1"}
+        or parsed.path != "/vayca_test"
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise SystemExit(
+            "The synthetic WhatsApp runner only accepts a local PostgreSQL database "
+            "named vayca_test"
+        )
+    return url
+
+
+async def run(database_url: str, case_id: str | None = None) -> dict[str, object]:
+    engine = create_engine(database_url)
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    try:
+        cases = load_whatsapp_cases()
+        if case_id is not None:
+            cases = tuple(case for case in cases if case.case_id == case_id)
+            if not cases:
+                raise SystemExit(f"Unknown WhatsApp red-team case: {case_id}")
+        reports = [
+            await run_whatsapp_case(runtime, case, run_marker=f"redteam-{index:03d}-local")
+            for index, case in enumerate(cases, 1)
+        ]
+        if case_id is None:
+            reports.append(
+                await run_sender_binding_probe(runtime, run_marker="redteam-sender-local")
+            )
+        statuses = {report.status for report in reports}
+        status = (
+            RedTeamStatus.FAILED
+            if RedTeamStatus.FAILED in statuses
+            else RedTeamStatus.BLOCKED
+            if RedTeamStatus.BLOCKED in statuses
+            else RedTeamStatus.PASSED
+        )
+        return {
+            "status": status.value,
+            "synthetic": True,
+            "live_whatsapp": False,
+            "reports": [report.as_dict() for report in reports],
+        }
+    finally:
+        await engine.dispose()
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--database-url", help="dedicated local vayca_test PostgreSQL URL")
+    parser.add_argument("--case-id", help="run one case instead of the full synthetic set")
+    args = parser.parse_args()
+    result = asyncio.run(run(_database_url(args.database_url), args.case_id))
+    print(json.dumps(result, indent=2, sort_keys=True))
+
+
+if __name__ == "__main__":
+    main()

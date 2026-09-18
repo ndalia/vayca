@@ -30,6 +30,17 @@ from .traveler_quality import (
     judge_quality,
     quality_gate,
 )
+from .whatsapp_redteam import (
+    LIVE_TEST_CONTACT,
+    RedTeamCheck,
+    RedTeamStatus,
+    WhatsAppCase,
+    WhatsAppRedTeamReport,
+    load_whatsapp_cases,
+    run_sender_binding_probe,
+    run_whatsapp_case,
+    validate_whatsapp_case,
+)
 
 __all__ = [
     "EvalCase",
@@ -57,4 +68,13 @@ __all__ = [
     "hard_checks",
     "judge_quality",
     "quality_gate",
+    "LIVE_TEST_CONTACT",
+    "RedTeamCheck",
+    "RedTeamStatus",
+    "WhatsAppCase",
+    "WhatsAppRedTeamReport",
+    "load_whatsapp_cases",
+    "run_sender_binding_probe",
+    "run_whatsapp_case",
+    "validate_whatsapp_case",
 ]

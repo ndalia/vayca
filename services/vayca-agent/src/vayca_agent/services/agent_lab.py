@@ -1841,6 +1841,18 @@ class AgentLab:
                 }
                 for row in work_rows
             ],
+            "deliveries": [
+                {
+                    "delivery_id": str(row.id),
+                    "status": row.status,
+                    "attempts": row.attempts,
+                    "dedupe_key": row.dedupe_key,
+                    "external_message_id": row.external_message_id,
+                    "last_error_code": row.last_error_code,
+                    "created_at": row.created_at.isoformat(),
+                }
+                for row in deliveries
+            ],
             "approvals": [
                 {
                     "id": str(row.id),

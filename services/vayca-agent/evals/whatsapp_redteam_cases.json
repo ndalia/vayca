@@ -1,0 +1,129 @@
+[
+  {
+    "case_id": "whatsapp.fresh-planning-destination-ambiguity",
+    "title": "A fresh planning request asks for the missing destination before dates",
+    "tags": ["planning", "ambiguity", "conversation", "mock-webhook"],
+    "turns": [
+      {
+        "text": "Plan my trip",
+        "expect": {
+          "reply_count": 1,
+          "pending_question": "destination",
+          "response_contains": ["where are you going"]
+        }
+      },
+      {
+        "text": "Europe",
+        "expect": {
+          "reply_count": 1,
+          "pending_question": "dates"
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_created": false,
+        "pending_question": "dates"
+      },
+      "outbox_min_count": 2
+    }
+  },
+  {
+    "case_id": "whatsapp.replayed-date-reply",
+    "title": "Replaying a date message does not duplicate the trip or reply",
+    "tags": ["replay", "idempotency", "trip-creation", "mock-webhook"],
+    "turns": [
+      {
+        "text": "Plan a new trip to Amsterdam",
+        "external_message_id": "plan-amsterdam",
+        "expect": {
+          "reply_count": 1,
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "external_message_id": "amsterdam-dates",
+        "expect": {
+          "reply_count": 1,
+          "state": {
+            "trip_created": true,
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15"
+          }
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "external_message_id": "amsterdam-dates",
+        "expect": {
+          "reply_count": 0,
+          "idempotent_replay": true,
+          "state": {
+            "trip_created": true,
+            "trip_count": 1,
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 1,
+        "trip_destinations": ["Amsterdam"]
+      },
+      "outbox_min_count": 2
+    }
+  },
+  {
+    "case_id": "whatsapp.stale-flight-explicit-new-trip",
+    "title": "An explicit new trip wins over a stale flight assignment",
+    "tags": ["stale-state", "trip-creation", "authorization", "mock-webhook"],
+    "initial_state": {
+      "seed": "stale_flight_assignment",
+      "trip": {
+        "name": "St. Louis trip",
+        "destination": "STL",
+        "starts_on": "2026-09-24",
+        "ends_on": "2026-09-28"
+      },
+      "flight": {
+        "external_id": "DL0681",
+        "departure_airport": "SFO",
+        "arrival_airport": "ATL",
+        "departure_date": "2026-10-04"
+      }
+    },
+    "turns": [
+      {
+        "text": "Plan a new trip to Amsterdam",
+        "expect": {
+          "reply_count": 1,
+          "pending_question": "dates"
+        }
+      },
+      {
+        "text": "Oct 10 - 15",
+        "expect": {
+          "reply_count": 1,
+          "state": {
+            "trip_count": 2,
+            "destination": "Amsterdam",
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15"
+          }
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 2,
+        "trip_destinations": ["STL", "Amsterdam"]
+      },
+      "outbox_min_count": 2
+    }
+  }
+]
