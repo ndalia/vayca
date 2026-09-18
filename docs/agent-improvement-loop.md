@@ -64,6 +64,22 @@ real stdio MCP transport; production requests continue to use local provider
 calls and existing caches. The facade's `max_calls` limits operations, while the
 existing search request budget limits calls within the place adapter.
 
+Weather changes now project the existing normalized `WeatherForecast` into the
+request-scoped `ReplanWeatherEvidence` state. The API and WhatsApp replan paths
+make a best-effort provider refresh through either the location capability or an
+itinerary coordinate; if a provider is unavailable, the user's explicit report
+remains actionable as lower-confidence `authority=user_report` evidence. A
+provider result is retained as `provider_condition` when it disagrees rather than
+silently replacing the report. Future weather-sensitive items acquire a
+`context:weather` dependency, known indoor replacements are preferred, and
+acceptance rejects a replacement whose provenance still marks it as
+weather-sensitive during poor weather. Completed, fixed, and indoor items are
+preserved unless another dependency invalidates them. Provider refreshes are
+accepted only when the normalized forecast covers the resolved local target day;
+coordinate fallback is scoped to items on that day. Evidence carries the
+resolved local target date and provider fetch time, and acceptance rejects a
+mismatched target day.
+
 ## Reproducing the isolated checks
 
 From the repository root, with Python 3.12 and uv installed:
@@ -139,12 +155,12 @@ split, per-case failure, and source-hash evidence is in
 
 | Selection metric            | Baseline | Current implementation |
 | --------------------------- | -------: | ---------------------: |
-| Hard-pass cases             |   6 / 48 |                17 / 48 |
-| Score                       |    0.125 |                  0.354 |
+| Hard-pass cases             |   6 / 48 |                26 / 48 |
+| Score                       |    0.125 |                  0.542 |
 | Preservation rate           |    0.784 |                  0.862 |
 | Invalidated-decision recall |    0.917 |                  0.875 |
 | Collateral change rate      |    0.347 |                  0.217 |
-| Change satisfaction         |    0.685 |                  0.704 |
+| Change satisfaction         |    0.685 |                  0.766 |
 
 No baseline-passing case became a failure. Recall declined on unsupported explicit
 named-item moves, where the old broad invalidation selected requested items along
@@ -155,13 +171,18 @@ Version 3 fixes case-hash coverage and freezes seed 17. Entire wording families
 remain together. Validation holds out families 1, 3, 5 and 7; final-test families
 12–15 remain untouched and are excluded from optimization. Both train and
 validation contain supported and unsupported contexts. Current hard-pass counts
-are 6/24 train, 5/12 validation, and 6/12 test. No model optimization was performed
-before this split was finalized.
+are 12/24 train, 8/12 validation, and 6/12 test. No model optimization was
+performed before this split was finalized.
 
-The 31 failed cases include overlapping failure categories: 9 unsupported weather
-changes, 6 paid-exclusion requests, and 3 each for closures, cancellations and early
-arrival; named-item moves and some budget/walking selection cases also remain
-unresolved. A completed report exits with failure when these cases fail.
+The current 22 failed cases include overlapping failure categories: 6
+paid-exclusion requests, 3 closures, 3 cancellations, 3 early-arrival requests,
+and 3 explicit named-item moves; remaining budget and walking selections still
+need work. All nine weather-change cases now clear the unsupported-constraint gate
+and pass their affected-item expectations. Those nine rows exercise the
+deterministic parser/selection boundary; provider capability, disagreement,
+target-date, and acceptance behavior are covered by focused service tests rather
+than claimed by this selection-only report. A completed report exits with failure
+when these cases fail.
 
 A live judge and GEPA smoke optimization were blocked by the absent
 `OPENAI_API_KEY`; zero paid model calls were made and no optimized prompt candidate
@@ -171,11 +192,13 @@ These SDK checks do not establish model quality improvement.
 
 ## Verification of this implementation
 
-The full repository gate (`sh tools/check-ci.sh all`) passed with a dedicated local
-PostGIS database: 1,088 Python tests, a separate 9-test database harness, JavaScript
-checks, workspace formatting, lint, type checking, tests, and builds. Independent
-Luna max reviews passed canonical replanning, the MCP boundary, evaluator integrity,
-and offline GEPA safeguards. Six canonical operations passed a real MCP stdio
-round trip with fixture providers. The existing trip-generation fixture suite passed
-39 tests; this is not a new generation-prompt benchmark. No live travel provider,
-paid judge, or paid GEPA optimization was verified.
+The weather branch full repository gate (`sh tools/check-ci.sh all`) passed with a
+dedicated local PostGIS database: 1,116 Python tests, a separate 9-test database
+harness, JavaScript checks, workspace formatting, lint, type checking, tests, and
+builds. It includes focused parser, invalidation, provider-fallback,
+candidate-ordering, and acceptance tests.
+Independent Luna max reviews passed canonical replanning, the MCP boundary,
+evaluator integrity, and offline GEPA safeguards. Six canonical operations passed a
+real MCP stdio round trip with fixture providers. The existing trip-generation
+fixture suite passed 39 tests; this is not a new generation-prompt benchmark. No
+live travel provider, paid judge, or paid GEPA optimization was verified.

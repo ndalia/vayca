@@ -31,6 +31,7 @@ from vayca_agent.services.itinerary_replanning import (
     ReplanInput,
     apply_replan,
     create_replan_proposal,
+    fetch_replan_weather,
 )
 from vayca_agent.services.plans import (
     PlanConflict,
@@ -533,14 +534,16 @@ async def replan(data: ReplanInput, auth=Depends(access)):
             conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
             if conversation is None:
                 raise ValueError("Open the itinerary from WhatsApp before requesting a replan.")
+            view = await agenda(uow.repository, *scope)
             result = await create_replan_proposal(
                 uow.repository,
                 conversation,
                 tenant_id=scope[0],
                 user_id=scope[1],
                 trip_id=scope[2],
-                view=await agenda(uow.repository, *scope),
+                view=view,
                 data=data,
+                weather=await fetch_replan_weather(coordinator, view, data),
             )
         return JSONResponse(result, headers=HEADERS)
     except TenantScopeError as exc:

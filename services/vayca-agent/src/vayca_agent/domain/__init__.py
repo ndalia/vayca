@@ -36,6 +36,9 @@ from .replan import (
     ReplanItemDecision,
     ReplanPreference,
     ReplanStateChanges,
+    ReplanWeatherEvidence,
+    WeatherAuthority,
+    WeatherCondition,
 )
 from .trips import TripDependency, TripItem
 
@@ -69,6 +72,9 @@ __all__ = [
     "ReplanItemDecision",
     "ReplanPreference",
     "ReplanStateChanges",
+    "ReplanWeatherEvidence",
+    "WeatherAuthority",
+    "WeatherCondition",
     "SearchResult",
     "SendResult",
     "StoredObject",
