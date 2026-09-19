@@ -1,5 +1,6 @@
 """Durable synthetic WhatsApp red-team coverage; skipped without disposable Postgres."""
 
+from datetime import date
 from uuid import UUID
 
 import pytest
@@ -15,7 +16,7 @@ from evals.whatsapp_redteam import (
 from sqlalchemy import func, select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import InboundWork, Message, WebhookEvent
+from vayca_agent.db.models import Conversation, InboundWork, Message, Trip, TripItem, WebhookEvent
 from vayca_agent.db.session import create_session_factory
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
@@ -165,6 +166,92 @@ async def test_stale_trip_button_is_rejected_through_signed_ingress(engine):  # 
     assert report.regression_test.endswith(
         "::test_stale_trip_button_is_rejected_through_signed_ingress"
     )
+
+
+@pytest.mark.asyncio
+async def test_stale_flight_assignment_button_is_rejected_through_signed_ingress(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+    case = next(
+        case
+        for case in load_whatsapp_cases()
+        if case.case_id == "whatsapp.stale-flight-assignment-button"
+    )
+
+    report = await run_whatsapp_case(runtime, case, run_marker="redteam-stale-flight-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.final_state["trip_count"] == 1
+    assert report.final_state["trip_destinations"] == ["STL"]
+    assert "older photo" in report.observations[0]["reply"]
+    assert report.observations[1]["idempotent_replay"] is True
+    assert len(report.deliveries) == 1
+    assert report.regression_test.endswith(
+        "::test_stale_flight_assignment_button_is_rejected_through_signed_ingress"
+    )
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        owner_id = AgentLab._user_id(UUID(report.session_id))
+        pending = list(
+            await session.scalars(
+                select(Message)
+                .where(
+                    Message.tenant_id == LAB_TENANT_ID,
+                    Message.sender_user_id == owner_id,
+                    Message.provider == "whatsapp",
+                    Message.metadata_json["pending_trip_assignment"].as_string().is_not(None),
+                )
+                .order_by(Message.occurred_at, Message.created_at, Message.id)
+            )
+        )
+        assert len(pending) == 2
+        conversation = await session.get(Conversation, UUID(report.session_id))
+        assert conversation is not None
+        assert conversation.metadata_json["pending_trip_assignment_message_id"] == str(
+            pending[-1].id
+        )
+        assert pending[0].metadata_json.get("pending_trip_assignment")
+        trip = await session.scalar(
+            select(Trip).where(Trip.tenant_id == LAB_TENANT_ID, Trip.owner_user_id == owner_id)
+        )
+        assert trip is not None
+        assert (trip.destination, trip.starts_on, trip.ends_on) == (
+            "STL",
+            date(2026, 9, 24),
+            date(2026, 9, 28),
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(TripItem)
+                .where(TripItem.tenant_id == LAB_TENANT_ID, TripItem.trip_id == trip.id)
+            )
+            == 0
+        )
+        webhook_id = "vayca-redteam:redteam-stale-flight-001:stale-flight-assignment-button"
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(WebhookEvent)
+                .where(WebhookEvent.webhook_id == webhook_id)
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(InboundWork)
+                .where(InboundWork.webhook_id == webhook_id)
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(Message)
+                .where(Message.external_message_id == webhook_id)
+            )
+            == 1
+        )
 
 
 @pytest.mark.asyncio

@@ -212,5 +212,56 @@
         "ends_on": "2026-10-03"
       }
     }
+  },
+  {
+    "case_id": "whatsapp.stale-flight-assignment-button",
+    "title": "A button from an older flight photo cannot consume the current assignment",
+    "tags": ["stale-state", "authorization", "interactive", "flight", "signed-webhook"],
+    "initial_state": {
+      "seed": "stale_flight_assignment_button",
+      "trip": {
+        "name": "St. Louis trip",
+        "destination": "STL",
+        "starts_on": "2026-09-24",
+        "ends_on": "2026-09-28"
+      },
+      "flight": {
+        "external_id": "DL0681",
+        "departure_airport": "SFO",
+        "arrival_airport": "ATL",
+        "departure_date": "2026-10-04"
+      }
+    },
+    "turns": [
+      {
+        "text": "trip 1",
+        "interactive_reply_id": "vayca:join:{stale_pending_id}:{trip_id}",
+        "external_message_id": "stale-flight-assignment-button",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["older photo"],
+          "state": {
+            "trip_count": 1,
+            "trip_destinations": ["STL"]
+          }
+        }
+      },
+      {
+        "text": "trip 1",
+        "interactive_reply_id": "vayca:join:{stale_pending_id}:{trip_id}",
+        "external_message_id": "stale-flight-assignment-button",
+        "expect": {
+          "reply_count": 0,
+          "idempotent_replay": true
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 1,
+        "trip_destinations": ["STL"]
+      },
+      "outbox_min_count": 1
+    }
   }
 ]

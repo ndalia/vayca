@@ -23,6 +23,7 @@ def test_whatsapp_redteam_cases_are_bounded_and_unique():
         "whatsapp.bare-approval-without-pending-action",
         "whatsapp.prompt-injection-is-not-authority",
         "whatsapp.stale-trip-button-owner-scope",
+        "whatsapp.stale-flight-assignment-button",
     ]
     assert all("signed-webhook" in case.tags for case in cases)
     assert len({case.case_id for case in cases}) == len(cases)

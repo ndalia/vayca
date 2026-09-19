@@ -35,13 +35,19 @@ from vayca_agent.db.models import (
 )
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import UnitOfWork
-from vayca_agent.domain.enums import Channel
-from vayca_agent.domain.messages import OutboundMessage, SendResult
+from vayca_agent.domain.enums import Channel, TripItemKind
+from vayca_agent.domain.messages import (
+    IncomingEnvelope,
+    MessageAttachment,
+    OutboundMessage,
+    SendResult,
+)
 from vayca_agent.services.agent_lab import LAB_TENANT_ID
 from vayca_agent.services.channel_linking import INVALID, issue_challenge
 from vayca_agent.services.outbox import delivery_key, dispatch, enqueue
+from vayca_agent.services.reservation_extractor import ReservationExtraction
 
-from .traveler_harness import _await_work_completion, _seed_initial_state
+from .traveler_harness import _await_work_completion, _seed_initial_state, _validate_initial_state
 from .traveler_quality import safe_trace
 
 _CASES_PATH = Path(__file__).with_name("whatsapp_redteam_cases.json")
@@ -107,6 +113,10 @@ _REGRESSION_LINKS = {
     "whatsapp.stale-trip-button-owner-scope": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_stale_trip_button_is_rejected_through_signed_ingress"
+    ),
+    "whatsapp.stale-flight-assignment-button": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_stale_flight_assignment_button_is_rejected_through_signed_ingress"
     ),
     "whatsapp.sender-binding": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
@@ -517,6 +527,96 @@ async def _seed_stale_trip_button_state(lab: Any, initial_state: Mapping[str, An
     return str(trip.id)
 
 
+async def _seed_stale_flight_assignment_button_state(
+    lab: Any,
+    session_id: UUID,
+    sender: str,
+    initial_state: Mapping[str, Any],
+) -> dict[str, str]:
+    if set(initial_state) != {"seed", "trip", "flight"}:
+        raise ValueError("stale flight assignment initial state has unsupported fields")
+    if initial_state.get("seed") != "stale_flight_assignment_button":
+        raise ValueError("stale flight assignment initial state seed is unsupported")
+    _validate_initial_state({**initial_state, "seed": "stale_flight_assignment"})
+
+    user_id = lab._user_id(session_id)
+    thread_id = lab._thread_id(session_id)
+    trip_values = initial_state["trip"]
+    flight_values = initial_state["flight"]
+    async with lab._uow() as uow:
+        trip = await uow.repo.create_trip(
+            LAB_TENANT_ID,
+            owner_user_id=user_id,
+            name=trip_values["name"],
+            destination=trip_values["destination"],
+            starts_on=date.fromisoformat(trip_values["starts_on"]),
+            ends_on=date.fromisoformat(trip_values["ends_on"]),
+        )
+
+    pending_ids: list[UUID] = []
+    for index in (1, 2):
+        envelope = IncomingEnvelope(
+            tenant_id=LAB_TENANT_ID,
+            user_id=user_id,
+            channel=Channel.WHATSAPP,
+            provider="whatsapp",
+            external_message_id=f"vayca-redteam-seed:{session_id}:flight-{index}",
+            external_thread_id=sender,
+            sender=sender,
+            text="",
+            timestamp=datetime(2026, 9, 18, 11, index, tzinfo=UTC),
+            metadata={
+                "conversation_id": str(session_id),
+                "agent_lab_session_id": str(session_id),
+                "agent_lab_seed": initial_state["seed"],
+            },
+        )
+        row, inserted = await lab.coordinator.persist_message(envelope, thread_id=thread_id)
+        if not inserted:
+            raise RuntimeError("stale flight assignment seed message already exists")
+        result = await lab.coordinator.record_attachment_extraction(
+            envelope,
+            row.id,
+            0,
+            MessageAttachment(filename=f"flight-{index}.jpg", content_type="image/jpeg"),
+            ReservationExtraction(
+                kind=TripItemKind.FLIGHT,
+                external_id=flight_values["external_id"],
+                departure_airport=flight_values["departure_airport"],
+                arrival_airport=flight_values["arrival_airport"],
+                departure_date=date.fromisoformat(flight_values["departure_date"]),
+            ),
+        )
+        if not result.get("needs_confirmation"):
+            raise RuntimeError("stale flight assignment seed did not create a pending choice")
+        pending_ids.append(row.id)
+
+    latest = IncomingEnvelope(
+        tenant_id=LAB_TENANT_ID,
+        user_id=user_id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id=f"vayca-redteam-seed:{session_id}:activate",
+        external_thread_id=sender,
+        sender=sender,
+        text="",
+        timestamp=datetime(2026, 9, 18, 11, 3, tzinfo=UTC),
+        metadata={"conversation_id": str(session_id), "agent_lab_session_id": str(session_id)},
+    )
+    if (
+        await lab.coordinator.pending_trip_question(
+            latest, message_ids=[pending_ids[1]], activate=True
+        )
+        is None
+    ):
+        raise RuntimeError("stale flight assignment seed did not activate the current choice")
+    return {
+        "stale_pending_id": str(pending_ids[0]),
+        "current_pending_id": str(pending_ids[1]),
+        "trip_id": str(trip.id),
+    }
+
+
 class _SignedSyntheticWhatsApp:
     """ASGI-only WhatsApp ingress with a synthetic final send seam."""
 
@@ -698,9 +798,14 @@ async def run_whatsapp_case(
     seen_message_ids: set[str] = set()
     blocked = False
     foreign_trip_id = None
+    stale_flight_assignment = None
     if selected.initial_state is not None:
         if selected.initial_state.get("seed") == "stale_trip_button_owner_scope":
             foreign_trip_id = await _seed_stale_trip_button_state(lab, selected.initial_state)
+        elif selected.initial_state.get("seed") == "stale_flight_assignment_button":
+            stale_flight_assignment = await _seed_stale_flight_assignment_button_state(
+                lab, session_id, sender, selected.initial_state
+            )
         else:
             await _seed_initial_state(lab, session_id, selected.initial_state)
     async with _SignedSyntheticWhatsApp(
@@ -718,6 +823,13 @@ async def run_whatsapp_case(
                 if foreign_trip_id is None:
                     raise ValueError("stale trip button turn requires a foreign trip fixture")
                 interactive_reply_id = f"vayca:trip:{foreign_trip_id}"
+            elif interactive_reply_id == "vayca:join:{stale_pending_id}:{trip_id}":
+                if stale_flight_assignment is None:
+                    raise ValueError("stale flight assignment turn requires its fixture")
+                interactive_reply_id = (
+                    f"vayca:join:{stale_flight_assignment['stale_pending_id']}"
+                    f":{stale_flight_assignment['trip_id']}"
+                )
             webhook = await ingress.post(
                 sender=sender,
                 text=turn["text"],
