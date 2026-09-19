@@ -1177,6 +1177,12 @@ class AgentLab:
             identity = identities[0] if identities else None
             if identity is not None and identity.user_id not in (None, user_id):
                 raise TenantScopeError("WhatsApp identity is already bound to another user")
+            identity_metadata = (identity.metadata_json or {}) if identity is not None else {}
+            if identity is not None and (
+                identity_metadata.get("synthetic") is not True
+                or identity_metadata.get("agent_lab_session_id") != str(session_id)
+            ):
+                raise TenantScopeError("WhatsApp identity is not a synthetic Agent Lab identity")
             if identity is None:
                 identity, _ = await uow.repo.get_or_create_channel_identity(
                     LAB_TENANT_ID,
@@ -1226,6 +1232,8 @@ class AgentLab:
             return conversation, user_id, mode
 
     async def reset_session(self, session_id: UUID) -> dict[str, Any]:
+        from .channel_linking import phone_identities, phone_number
+
         user_id = self._user_id(session_id)
         async with self._uow() as uow:
             conversation = await uow.session.scalar(
@@ -1284,6 +1292,15 @@ class AgentLab:
             if is_whatsapp:
                 if conversation.channel_identity_id is None:
                     raise TenantScopeError("WhatsApp session has no channel identity")
+                try:
+                    sender = phone_number(
+                        str(conversation.external_thread_id or metadata.get("mock_sender") or "")
+                    )
+                except ValueError as exc:
+                    raise TenantScopeError("WhatsApp session has an invalid sender") from exc
+                identities = await phone_identities(uow.session, LAB_TENANT_ID, sender)
+                if len(identities) != 1 or identities[0].id != conversation.channel_identity_id:
+                    raise TenantScopeError("WhatsApp session identity binding changed")
                 identity = await uow.session.scalar(
                     select(ChannelIdentity)
                     .where(
@@ -1294,6 +1311,13 @@ class AgentLab:
                 )
                 if identity is None or identity.user_id != user_id:
                     raise TenantScopeError("WhatsApp session identity is not owner-bound")
+                identity_metadata = identity.metadata_json or {}
+                if identity_metadata.get("synthetic") is not True or identity_metadata.get(
+                    "agent_lab_session_id"
+                ) != str(session_id):
+                    raise TenantScopeError(
+                        "WhatsApp identity is not a synthetic Agent Lab identity"
+                    )
             replacement_uuid = await self._create_session_in_uow(
                 uow,
                 mode,
@@ -1309,6 +1333,10 @@ class AgentLab:
                 # Agent Lab reset creates a fresh synthetic user/session; keep the
                 # synthetic phone bound to that replacement, never a real account.
                 identity.user_id = self._user_id(replacement_uuid)
+                identity.metadata_json = {
+                    **identity.metadata_json,
+                    "agent_lab_session_id": str(replacement_uuid),
+                }
             conversation.status = "reset"
             conversation.metadata_json = {
                 **metadata,
@@ -1702,11 +1730,6 @@ class AgentLab:
                     )
                 ).all()
             )
-            deliveries = [
-                row
-                for row in deliveries
-                if (row.message or {}).get("thread_id") == conversation.external_thread_id
-            ]
             work_rows = list(
                 (
                     await uow.session.scalars(

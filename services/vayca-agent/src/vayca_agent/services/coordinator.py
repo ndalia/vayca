@@ -796,6 +796,19 @@ class ApplicationCoordinator:
                 if existing.sender_user_id != envelope.user_id:
                     raise TenantScopeError("message is not in user scope")
                 return existing, False
+            if envelope.provider == "whatsapp" and envelope.channel is Channel.WHATSAPP:
+                from .channel_linking import phone_identities, phone_number
+
+                try:
+                    sender_phone = phone_number(envelope.sender)
+                except ValueError:
+                    sender_phone = None
+                if sender_phone is not None:
+                    identities = await phone_identities(session, tenant_id, sender_phone)
+                    if len(identities) > 1 or (
+                        identities and identities[0].user_id != envelope.user_id
+                    ):
+                        raise TenantScopeError("WhatsApp sender binding changed; retry the webhook")
             metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
             conversation_id = _maybe_uuid(metadata.get("conversation_id"))
             conversation = (

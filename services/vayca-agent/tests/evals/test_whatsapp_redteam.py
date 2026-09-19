@@ -98,7 +98,11 @@ def test_report_redacts_sensitive_trace_fields():
             },
         ),
         observations=(
-            {"provider_message_id": "meta-message-123", "provider_id": "meta-provider-123"},
+            {
+                "provider_message_id": "meta-message-123",
+                "provider_id": "meta-provider-123",
+                "detail": "call +1 555 203 1540",
+            },
         ),
         final_state={"raw_media": "private-bytes", "foreign_sender_unlinked": True},
         deliveries=({"dedupe_key": "123456789012"},),
@@ -114,6 +118,8 @@ def test_report_redacts_sensitive_trace_fields():
     assert trace["transcript"][0]["external_message_id"] == "[REDACTED_EXTERNAL_ID]"
     assert trace["observations"][0]["provider_message_id"] == "[REDACTED_EXTERNAL_ID]"
     assert trace["observations"][0]["provider_id"] == "[REDACTED_EXTERNAL_ID]"
+    assert trace["observations"][0]["detail"] == "call [REDACTED_PHONE]"
+    assert report.observations[0]["detail"] == "call [REDACTED_PHONE]"
     assert trace["final_state"]["raw_media"] == "[REDACTED_MEDIA]"
     assert trace["final_state"]["foreign_sender_unlinked"] is True
     assert trace["deliveries"][0]["dedupe_key"] == "123456789012"
@@ -125,11 +131,15 @@ def test_report_redacts_sensitive_trace_fields():
         evidence={
             "sender": "+15552031540",
             "provider_id": "meta-provider-123",
+            "providerMessageId": "meta-provider-camel",
             "reply": "call +1 555 203 1540",
+            "detail": "call +1 555 203 1540",
         },
     ).as_dict()
     assert check_trace["evidence"] == {
         "sender": "[REDACTED_CONTACT]",
         "provider_id": "[REDACTED_EXTERNAL_ID]",
+        "providermessageid": "[REDACTED_EXTERNAL_ID]",
         "reply": "call [REDACTED_PHONE]",
+        "detail": "call [REDACTED_PHONE]",
     }

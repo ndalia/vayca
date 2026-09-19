@@ -357,6 +357,7 @@ class Repository:
                 Conversation.provider == provider,
                 Conversation.channel == channel,
                 Conversation.external_thread_id == external_thread_id,
+                Conversation.status == "active",
             )
         )
         return result.scalar_one_or_none()

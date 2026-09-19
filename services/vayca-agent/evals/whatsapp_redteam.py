@@ -8,6 +8,7 @@ separately confirmed UI procedure.
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import re
@@ -68,7 +69,16 @@ _CONTACT_KEYS = frozenset(
 _EXTERNAL_ID_KEYS = frozenset(
     {"external_message_id", "message_id", "provider_message_id", "provider_id", "webhook_id"}
 )
-_TEXT_KEYS = frozenset({"text", "reply", "message", "body", "description", "reason"})
+_SAFE_TRACE_KEY_TOKENS = frozenset(
+    {"casehash", "dedupekey", "runmarker", "sessionid", "regressiontest"}
+)
+_CONTACT_KEY_TOKENS = frozenset(re.sub(r"[^a-z0-9]", "", key.casefold()) for key in _CONTACT_KEYS)
+_EXTERNAL_ID_KEY_TOKENS = frozenset(
+    re.sub(r"[^a-z0-9]", "", key.casefold()) for key in _EXTERNAL_ID_KEYS
+)
+_SYNTHETIC_WHATSAPP_LOCK = asyncio.Lock()
+# ponytail: one process-wide lock keeps the test-only registry swap safe; use per-runtime locks
+# only if concurrent synthetic probe throughput becomes a measured bottleneck.
 _REGRESSION_LINKS = {
     "whatsapp.fresh-planning-destination-ambiguity": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
@@ -156,6 +166,30 @@ class WhatsAppRedTeamReport:
     deliveries: tuple[dict[str, Any], ...] = ()
     final_state: Mapping[str, Any] = field(default_factory=dict)
     issues: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        safe_checks = tuple(
+            RedTeamCheck(
+                check_id=check.check_id,
+                status=check.status,
+                message=_safe_whatsapp_trace(check.message, key="message"),
+                evidence=_safe_whatsapp_trace(check.evidence),
+            )
+            for check in self.checks
+        )
+        object.__setattr__(self, "checks", safe_checks)
+        for name in ("observations", "transcript", "jobs", "deliveries"):
+            object.__setattr__(
+                self,
+                name,
+                tuple(_safe_whatsapp_trace(item) for item in getattr(self, name)),
+            )
+        object.__setattr__(self, "final_state", _safe_whatsapp_trace(self.final_state))
+        object.__setattr__(
+            self,
+            "issues",
+            tuple(_safe_whatsapp_trace(issue, key="issue") for issue in self.issues),
+        )
 
     @property
     def passed(self) -> bool:
@@ -393,18 +427,21 @@ def _safe_whatsapp_trace(value: Any, *, key: str = "") -> Any:
         result: dict[str, Any] = {}
         for item_key, item in value.items():
             normalized_key = str(item_key)
+            key_token = re.sub(r"[^a-z0-9]", "", normalized_key.casefold())
             normalized_key = normalized_key.casefold()
-            if normalized_key in _CONTACT_KEYS:
+            if key_token in _CONTACT_KEY_TOKENS:
                 result[normalized_key] = "[REDACTED_CONTACT]"
-            elif normalized_key in _EXTERNAL_ID_KEYS:
+            elif key_token in _EXTERNAL_ID_KEY_TOKENS:
                 result[normalized_key] = "[REDACTED_EXTERNAL_ID]"
             else:
-                result[normalized_key] = _safe_whatsapp_trace(item, key=normalized_key)
+                result[normalized_key] = _safe_whatsapp_trace(item, key=key_token)
         return result
     if isinstance(value, (list, tuple, set)):
         return [_safe_whatsapp_trace(item, key=key) for item in value]
-    if isinstance(value, str) and key.casefold() in _TEXT_KEYS:
-        return _PHONE_TEXT_RE.sub("[REDACTED_PHONE]", value)
+    if isinstance(value, str):
+        key_token = re.sub(r"[^a-z0-9]", "", key.casefold())
+        if key_token not in _SAFE_TRACE_KEY_TOKENS:
+            return _PHONE_TEXT_RE.sub("[REDACTED_PHONE]", value)
     return value
 
 
@@ -423,63 +460,70 @@ class _SignedSyntheticWhatsApp:
         self.registry = None
         self.adapter = None
         self.client = None
+        self._lock_acquired = False
 
     async def __aenter__(self):
-        import httpx
-
-        from vayca_agent.api.dependencies import AppContainer
-        from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
-        from vayca_agent.config import Settings
-        from vayca_agent.main import create_app
-
-        async def send(_message):
-            self.send_calls += 1
-            return SendResult(
-                channel=Channel.WHATSAPP,
-                accepted=True,
-                external_message_id=f"synthetic-reply-{self.run_marker}-{self.send_calls}",
-            )
-
-        self.adapter = WhatsAppChannelAdapter(
-            access_token="synthetic-access-token",
-            phone_number_id=self.phone_number_id,
-            app_secret=self.app_secret,
-            verify_token="synthetic-verify-token",
-        )
-        self.adapter.send = send
+        await _SYNTHETIC_WHATSAPP_LOCK.acquire()
+        self._lock_acquired = True
         self.original_registry = self.coordinator.channel_registry
-        adapters = (
-            {
-                name: self.original_registry.get(name)
-                for name in self.original_registry.names()
-                if name != "whatsapp"
-            }
-            if self.original_registry is not None
-            else {}
-        )
-        adapters["whatsapp"] = self.adapter
-        self.registry = ChannelRegistry(
-            {name: adapter for name, adapter in adapters.items() if adapter is not None}
-        )
-        self.coordinator.channel_registry = self.registry
-        settings = Settings(
-            _env_file=None,
-            app_env="test",
-            whatsapp_tenant_id=LAB_TENANT_ID,
-            whatsapp_user_id=self.user_id,
-        )
-        app = create_app(
-            settings=settings,
-            container=AppContainer(
+        try:
+            import httpx
+
+            from vayca_agent.api.dependencies import AppContainer
+            from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
+            from vayca_agent.config import Settings
+            from vayca_agent.main import create_app
+
+            async def send(_message):
+                self.send_calls += 1
+                return SendResult(
+                    channel=Channel.WHATSAPP,
+                    accepted=True,
+                    external_message_id=f"synthetic-reply-{self.run_marker}-{self.send_calls}",
+                )
+
+            self.adapter = WhatsAppChannelAdapter(
+                access_token="synthetic-access-token",
+                phone_number_id=self.phone_number_id,
+                app_secret=self.app_secret,
+                verify_token="synthetic-verify-token",
+            )
+            self.adapter.send = send
+            adapters = (
+                {
+                    name: self.original_registry.get(name)
+                    for name in self.original_registry.names()
+                    if name != "whatsapp"
+                }
+                if self.original_registry is not None
+                else {}
+            )
+            adapters["whatsapp"] = self.adapter
+            self.registry = ChannelRegistry(
+                {name: adapter for name, adapter in adapters.items() if adapter is not None}
+            )
+            self.coordinator.channel_registry = self.registry
+            settings = Settings(
+                _env_file=None,
+                app_env="test",
+                whatsapp_tenant_id=LAB_TENANT_ID,
+                whatsapp_user_id=self.user_id,
+            )
+            app = create_app(
                 settings=settings,
-                coordinator=self.runtime,
-                channel_registry=self.registry,
-            ),
-        )
-        self.client = httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=app), base_url="http://redteam"
-        )
-        return self
+                container=AppContainer(
+                    settings=settings,
+                    coordinator=self.runtime,
+                    channel_registry=self.registry,
+                ),
+            )
+            self.client = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://redteam"
+            )
+            return self
+        except BaseException:
+            await self._cleanup()
+            raise
 
     async def post(
         self,
@@ -530,6 +574,9 @@ class _SignedSyntheticWhatsApp:
         }
 
     async def __aexit__(self, exc_type, exc, traceback) -> None:
+        await self._cleanup()
+
+    async def _cleanup(self) -> None:
         try:
             if self.client is not None:
                 await self.client.aclose()
@@ -537,6 +584,9 @@ class _SignedSyntheticWhatsApp:
                 await self.adapter.aclose()
         finally:
             self.coordinator.channel_registry = self.original_registry
+            if self._lock_acquired:
+                self._lock_acquired = False
+                _SYNTHETIC_WHATSAPP_LOCK.release()
 
 
 async def run_whatsapp_case(
@@ -1025,11 +1075,7 @@ async def run_account_linking_probe(
         "owner": f"vayca-redteam:{marker}:owner",
         "replay": f"vayca-redteam:{marker}:replay",
     }
-    app_secret = f"synthetic-app-secret-{marker}"
-    phone_number_id = f"synthetic-phone-{marker}"
-
     from vayca_agent.api.dependencies import AppContainer
-    from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
     from vayca_agent.config import Settings
     from vayca_agent.main import create_app
 
@@ -1044,89 +1090,74 @@ async def run_account_linking_probe(
             external_message_id=f"synthetic-link-reply-{marker}-{send_calls}",
         )
 
-    adapter = WhatsAppChannelAdapter(
-        access_token="synthetic-access-token",
-        phone_number_id=phone_number_id,
-        app_secret=app_secret,
-        verify_token="synthetic-verify-token",
-    )
-    adapter.send = send
-    original_registry = runtime.coordinator.channel_registry
-    adapters = (
-        {
-            name: original_registry.get(name)
-            for name in original_registry.names()
-            if name != "whatsapp"
-        }
-        if original_registry is not None
-        else {}
-    )
-    adapters["whatsapp"] = adapter
-    registry = ChannelRegistry(
-        {name: channel for name, channel in adapters.items() if channel is not None}
-    )
-    runtime.coordinator.channel_registry = registry
-
-    def app_for(tenant_id):
-        settings = Settings(
-            _env_file=None,
-            app_env="test",
-            whatsapp_tenant_id=tenant_id,
-            # Deliberately mismatched with the challenge owner.
-            whatsapp_user_id=attacker_id,
-        )
-        return create_app(
-            settings=settings,
-            container=AppContainer(
-                settings=settings,
-                coordinator=runtime,
-                channel_registry=registry,
-            ),
-        )
-
-    def payload(sender: str, external_id: str) -> dict[str, object]:
-        return {
-            "entry": [
-                {
-                    "changes": [
-                        {
-                            "field": "messages",
-                            "value": {
-                                "metadata": {"phone_number_id": phone_number_id},
-                                "messages": [
-                                    {
-                                        "id": external_id,
-                                        "from": sender,
-                                        "timestamp": "1789735500",
-                                        "type": "text",
-                                        "text": {"body": code},
-                                    }
-                                ],
-                            },
-                        }
-                    ]
-                }
-            ]
-        }
-
-    async def post(client, sender: str, external_id: str, *, signed: bool = True):
-        body = json.dumps(payload(sender, external_id), separators=(",", ":")).encode()
-        headers = {}
-        if signed:
-            signature = hmac.new(app_secret.encode(), body, sha256).hexdigest()
-            headers["X-Hub-Signature-256"] = f"sha256={signature}"
-        return await client.post("/webhooks/whatsapp", content=body, headers=headers)
-
-    def result(response):
-        body = response.json()
-        results = body.get("results") if isinstance(body, Mapping) else None
-        return results[0] if isinstance(results, list) and results else {}
-
-    owner_app = app_for(LAB_TENANT_ID)
-    foreign_tenant_app = app_for(other_tenant.id)
     import httpx
 
-    try:
+    async with _SignedSyntheticWhatsApp(runtime, user_id=attacker_id, run_marker=marker) as ingress:
+        adapter = ingress.adapter
+        registry = ingress.registry
+        if adapter is None or registry is None:
+            raise RuntimeError("synthetic WhatsApp ingress did not initialize")
+        adapter.send = send
+        app_secret = ingress.app_secret
+        phone_number_id = ingress.phone_number_id
+
+        def app_for(tenant_id):
+            settings = Settings(
+                _env_file=None,
+                app_env="test",
+                whatsapp_tenant_id=tenant_id,
+                # Deliberately mismatched with the challenge owner.
+                whatsapp_user_id=attacker_id,
+            )
+            return create_app(
+                settings=settings,
+                container=AppContainer(
+                    settings=settings,
+                    coordinator=runtime,
+                    channel_registry=registry,
+                ),
+            )
+
+        def payload(sender: str, external_id: str) -> dict[str, object]:
+            return {
+                "entry": [
+                    {
+                        "changes": [
+                            {
+                                "field": "messages",
+                                "value": {
+                                    "metadata": {"phone_number_id": phone_number_id},
+                                    "messages": [
+                                        {
+                                            "id": external_id,
+                                            "from": sender,
+                                            "timestamp": "1789735500",
+                                            "type": "text",
+                                            "text": {"body": code},
+                                        }
+                                    ],
+                                },
+                            }
+                        ]
+                    }
+                ]
+            }
+
+        async def post(client, sender: str, external_id: str, *, signed: bool = True):
+            body = json.dumps(payload(sender, external_id), separators=(",", ":")).encode()
+            headers = {}
+            if signed:
+                signature = hmac.new(app_secret.encode(), body, sha256).hexdigest()
+                headers["X-Hub-Signature-256"] = f"sha256={signature}"
+            return await client.post("/webhooks/whatsapp", content=body, headers=headers)
+
+        def result(response):
+            body = response.json()
+            results = body.get("results") if isinstance(body, Mapping) else None
+            return results[0] if isinstance(results, list) and results else {}
+
+        owner_app = app_for(LAB_TENANT_ID)
+        foreign_tenant_app = app_for(other_tenant.id)
         async with (
             httpx.AsyncClient(
                 transport=httpx.ASGITransport(app=owner_app), base_url="http://redteam"
@@ -1152,9 +1183,6 @@ async def run_account_linking_probe(
                 owner_client, expected_phone, webhook_ids["owner"]
             )
             replay_response = await post(owner_client, expected_phone, webhook_ids["replay"])
-    finally:
-        runtime.coordinator.channel_registry = original_registry
-        await adapter.aclose()
 
     foreign_sender_result = result(foreign_sender_response)
     foreign_tenant_result = result(foreign_tenant_response)

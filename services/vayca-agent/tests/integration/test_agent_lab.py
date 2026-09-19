@@ -9,7 +9,13 @@ import pytest
 from sqlalchemy import select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import AgentRun, ChannelIdentity, Conversation, ModelCall
+from vayca_agent.db.models import (
+    AgentRun,
+    ChannelIdentity,
+    Conversation,
+    ModelCall,
+    OutboundDelivery,
+)
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import create_session_factory
 from vayca_agent.domain.enums import Channel
@@ -194,6 +200,42 @@ async def test_whatsapp_reset_preserves_signed_ingress_binding(engine):  # noqa:
     assert conversation.channel is Channel.WHATSAPP
     assert conversation.external_thread_id == sender
     assert identity.user_id == lab._user_id(reset_id)
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_view_keeps_owner_scoped_graph_delivery(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000004"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+    user_id = lab._user_id(session_id)
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        now = datetime.now(UTC)
+        uow.session.add(
+            OutboundDelivery(
+                id=uuid4(),
+                tenant_id=LAB_TENANT_ID,
+                user_id=user_id,
+                provider="whatsapp",
+                dedupe_key="graph-scoped-delivery",
+                message={"thread_id": "scoped:graph", "text": "Graph reply"},
+                status="accepted",
+                attempts=1,
+                available_at=now,
+                expires_at=now,
+                external_message_id="graph-scoped-provider-id",
+            )
+        )
+
+    view = await lab.view(session_id)
+    assert any(delivery["status"] == "accepted" for delivery in view["deliveries"])
 
 
 @pytest.mark.asyncio
