@@ -255,6 +255,75 @@ async def test_stale_flight_assignment_button_is_rejected_through_signed_ingress
 
 
 @pytest.mark.asyncio
+async def test_stale_plan_button_is_rejected_through_signed_ingress(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+    case = next(
+        case for case in load_whatsapp_cases() if case.case_id == "whatsapp.stale-plan-button"
+    )
+
+    report = await run_whatsapp_case(runtime, case, run_marker="redteam-stale-plan-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.final_state["trip_count"] == 1
+    assert report.final_state["destination"] == "Paris"
+    assert "plan option expired" in report.observations[0]["reply"]
+    assert report.observations[1]["idempotent_replay"] is True
+    assert len(report.deliveries) == 1
+    assert report.regression_test.endswith(
+        "::test_stale_plan_button_is_rejected_through_signed_ingress"
+    )
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        owner_id = AgentLab._user_id(UUID(report.session_id))
+        conversation = await session.get(Conversation, UUID(report.session_id))
+        assert conversation is not None
+        pending = conversation.metadata_json.get("pending_plan")
+        assert pending and pending["plan"]["title"] == "Old Town lunch"
+        trip = await session.scalar(
+            select(Trip).where(Trip.tenant_id == LAB_TENANT_ID, Trip.owner_user_id == owner_id)
+        )
+        assert trip is not None
+        assert (trip.destination, trip.starts_on, trip.ends_on) == (
+            "Paris",
+            date(2026, 10, 10),
+            date(2026, 10, 15),
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(TripItem)
+                .where(TripItem.tenant_id == LAB_TENANT_ID, TripItem.trip_id == trip.id)
+            )
+            == 0
+        )
+        webhook_id = "vayca-redteam:redteam-stale-plan-001:stale-plan-button"
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(WebhookEvent)
+                .where(WebhookEvent.webhook_id == webhook_id)
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(InboundWork)
+                .where(InboundWork.webhook_id == webhook_id)
+            )
+            == 1
+        )
+        assert (
+            await session.scalar(
+                select(func.count())
+                .select_from(Message)
+                .where(Message.external_message_id == webhook_id)
+            )
+            == 1
+        )
+
+
+@pytest.mark.asyncio
 async def test_sender_binding_probe_isolates_foreign_sender(engine):  # noqa: F811
     runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
 

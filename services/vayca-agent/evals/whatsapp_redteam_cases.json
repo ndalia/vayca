@@ -263,5 +263,50 @@
       },
       "outbox_min_count": 1
     }
+  },
+  {
+    "case_id": "whatsapp.stale-plan-button",
+    "title": "A stale plan button cannot save over the current proposal",
+    "tags": ["stale-state", "authorization", "interactive", "planning", "signed-webhook"],
+    "initial_state": {
+      "seed": "stale_plan_button",
+      "trip": {
+        "name": "Paris trip",
+        "destination": "Paris",
+        "starts_on": "2026-10-10",
+        "ends_on": "2026-10-15"
+      }
+    },
+    "turns": [
+      {
+        "text": "save plan",
+        "interactive_reply_id": "vayca:plan:{stale_pending_id}:save",
+        "external_message_id": "stale-plan-button",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["plan option expired"],
+          "state": {
+            "trip_count": 1,
+            "destination": "Paris"
+          }
+        }
+      },
+      {
+        "text": "save plan",
+        "interactive_reply_id": "vayca:plan:{stale_pending_id}:save",
+        "external_message_id": "stale-plan-button",
+        "expect": {
+          "reply_count": 0,
+          "idempotent_replay": true
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 1,
+        "destination": "Paris"
+      },
+      "outbox_min_count": 1
+    }
   }
 ]

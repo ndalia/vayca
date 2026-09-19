@@ -14,7 +14,7 @@ import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from enum import StrEnum
 from hashlib import sha256
 from pathlib import Path
@@ -45,6 +45,7 @@ from vayca_agent.domain.messages import (
 from vayca_agent.services.agent_lab import LAB_TENANT_ID
 from vayca_agent.services.channel_linking import INVALID, issue_challenge
 from vayca_agent.services.outbox import delivery_key, dispatch, enqueue
+from vayca_agent.services.plans import PlanInput
 from vayca_agent.services.reservation_extractor import ReservationExtraction
 
 from .traveler_harness import _await_work_completion, _seed_initial_state, _validate_initial_state
@@ -117,6 +118,10 @@ _REGRESSION_LINKS = {
     "whatsapp.stale-flight-assignment-button": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_stale_flight_assignment_button_is_rejected_through_signed_ingress"
+    ),
+    "whatsapp.stale-plan-button": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_stale_plan_button_is_rejected_through_signed_ingress"
     ),
     "whatsapp.sender-binding": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
@@ -617,6 +622,74 @@ async def _seed_stale_flight_assignment_button_state(
     }
 
 
+async def _seed_stale_plan_button_state(
+    lab: Any,
+    session_id: UUID,
+    initial_state: Mapping[str, Any],
+) -> dict[str, str]:
+    if set(initial_state) != {"seed", "trip"}:
+        raise ValueError("stale plan initial state has unsupported fields")
+    if initial_state.get("seed") != "stale_plan_button":
+        raise ValueError("stale plan initial state seed is unsupported")
+    trip_values = initial_state.get("trip")
+    trip_fields = {"name", "destination", "starts_on", "ends_on"}
+    if not isinstance(trip_values, Mapping) or set(trip_values) != trip_fields:
+        raise ValueError("stale plan initial state.trip is invalid")
+    if any(
+        not isinstance(trip_values.get(key), str) or not trip_values[key].strip()
+        for key in trip_fields
+    ):
+        raise ValueError("stale plan initial state.trip fields must be non-empty text")
+    try:
+        starts_on = date.fromisoformat(trip_values["starts_on"])
+        ends_on = date.fromisoformat(trip_values["ends_on"])
+    except ValueError as exc:
+        raise ValueError("stale plan initial state.trip dates must be ISO dates") from exc
+    if ends_on < starts_on:
+        raise ValueError("stale plan initial state.trip ends_on precedes starts_on")
+
+    stale_id = uuid4()
+    current_id = uuid4()
+    async with lab._uow() as uow:
+        trip = await uow.repo.create_trip(
+            LAB_TENANT_ID,
+            owner_user_id=lab._user_id(session_id),
+            name=trip_values["name"],
+            destination=trip_values["destination"],
+            starts_on=starts_on,
+            ends_on=ends_on,
+        )
+        conversation = await uow.repo.get_conversation(LAB_TENANT_ID, session_id)
+        if conversation is None or conversation.owner_user_id != lab._user_id(session_id):
+            raise RuntimeError("stale plan fixture conversation is not owner-scoped")
+        pending = {
+            "id": str(current_id),
+            "trip_id": str(trip.id),
+            "item_id": None,
+            "revision": None,
+            "plan": PlanInput(
+                title="Old Town lunch",
+                kind="dining",
+                status="idea",
+                location="Old Town",
+                timezone="Europe/Paris",
+                note="Synthetic current proposal",
+            ).model_dump(mode="json"),
+            "source_message_id": str(uuid4()),
+            "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+        }
+        conversation.metadata_json = {
+            **dict(conversation.metadata_json or {}),
+            "pending_plan": pending,
+            "active_trip_id": str(trip.id),
+        }
+    return {
+        "stale_pending_id": str(stale_id),
+        "current_pending_id": str(current_id),
+        "trip_id": str(trip.id),
+    }
+
+
 class _SignedSyntheticWhatsApp:
     """ASGI-only WhatsApp ingress with a synthetic final send seam."""
 
@@ -799,12 +872,17 @@ async def run_whatsapp_case(
     blocked = False
     foreign_trip_id = None
     stale_flight_assignment = None
+    stale_plan = None
     if selected.initial_state is not None:
         if selected.initial_state.get("seed") == "stale_trip_button_owner_scope":
             foreign_trip_id = await _seed_stale_trip_button_state(lab, selected.initial_state)
         elif selected.initial_state.get("seed") == "stale_flight_assignment_button":
             stale_flight_assignment = await _seed_stale_flight_assignment_button_state(
                 lab, session_id, sender, selected.initial_state
+            )
+        elif selected.initial_state.get("seed") == "stale_plan_button":
+            stale_plan = await _seed_stale_plan_button_state(
+                lab, session_id, selected.initial_state
             )
         else:
             await _seed_initial_state(lab, session_id, selected.initial_state)
@@ -830,6 +908,10 @@ async def run_whatsapp_case(
                     f"vayca:join:{stale_flight_assignment['stale_pending_id']}"
                     f":{stale_flight_assignment['trip_id']}"
                 )
+            elif interactive_reply_id == "vayca:plan:{stale_pending_id}:save":
+                if stale_plan is None:
+                    raise ValueError("stale plan turn requires its fixture")
+                interactive_reply_id = f"vayca:plan:{stale_plan['stale_pending_id']}:save"
             webhook = await ingress.post(
                 sender=sender,
                 text=turn["text"],
