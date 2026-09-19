@@ -796,19 +796,6 @@ class ApplicationCoordinator:
                 if existing.sender_user_id != envelope.user_id:
                     raise TenantScopeError("message is not in user scope")
                 return existing, False
-            if envelope.provider == "whatsapp" and envelope.channel is Channel.WHATSAPP:
-                from .channel_linking import phone_identities, phone_number
-
-                try:
-                    sender_phone = phone_number(envelope.sender)
-                except ValueError:
-                    sender_phone = None
-                if sender_phone is not None:
-                    identities = await phone_identities(session, tenant_id, sender_phone)
-                    if len(identities) > 1 or (
-                        identities and identities[0].user_id != envelope.user_id
-                    ):
-                        raise TenantScopeError("WhatsApp sender binding changed; retry the webhook")
             metadata = envelope.metadata if isinstance(envelope.metadata, Mapping) else {}
             conversation_id = _maybe_uuid(metadata.get("conversation_id"))
             conversation = (
@@ -841,6 +828,41 @@ class ApplicationCoordinator:
                         channel=envelope.channel,
                         reply_to_id=reply_to_id,
                     )
+            sender_phone = None
+            if envelope.provider == "whatsapp" and envelope.channel is Channel.WHATSAPP:
+                from .channel_linking import phone_identities, phone_number
+
+                try:
+                    sender_phone = phone_number(envelope.sender)
+                except ValueError:
+                    sender_phone = None
+            if conversation is not None and sender_phone is not None:
+                # Keep the conversation row and phone advisory locks in one order.
+                conversation = await session.scalar(
+                    select(Conversation)
+                    .where(
+                        Conversation.tenant_id == tenant_id,
+                        Conversation.id == conversation.id,
+                        Conversation.owner_user_id == envelope.user_id,
+                        Conversation.provider == envelope.provider,
+                        Conversation.channel == envelope.channel,
+                        Conversation.status == "active",
+                    )
+                    .with_for_update()
+                )
+                if conversation is None:
+                    raise TenantScopeError("conversation is not in user scope")
+                identities = await phone_identities(session, tenant_id, sender_phone)
+                if len(identities) > 1 or (
+                    identities and identities[0].user_id != envelope.user_id
+                ):
+                    raise TenantScopeError("WhatsApp sender binding changed; retry the webhook")
+            elif conversation is None and sender_phone is not None:
+                identities = await phone_identities(session, tenant_id, sender_phone)
+                if len(identities) > 1 or (
+                    identities and identities[0].user_id != envelope.user_id
+                ):
+                    raise TenantScopeError("WhatsApp sender binding changed; retry the webhook")
             channel_identity_id = _maybe_uuid(metadata.get("channel_identity_id"))
             if channel_identity_id is not None:
                 identity = await repo.get_channel_identity(tenant_id, channel_identity_id)

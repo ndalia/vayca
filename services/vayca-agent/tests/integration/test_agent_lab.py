@@ -240,6 +240,43 @@ async def test_whatsapp_view_keeps_owner_scoped_graph_delivery(engine):  # noqa:
 
 
 @pytest.mark.asyncio
+async def test_reset_and_signed_webhook_do_not_deadlock(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000006"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+
+    envelope = IncomingEnvelope(
+        tenant_id=LAB_TENANT_ID,
+        user_id=lab._user_id(session_id),
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="concurrent-reset-webhook",
+        external_thread_id=sender,
+        sender=sender,
+        text="Plan my trip",
+        timestamp=datetime.now(UTC),
+    )
+    reset_result, webhook_result = await asyncio.wait_for(
+        asyncio.gather(
+            lab.reset_session(session_id),
+            runtime.coordinator.persist_message(envelope, thread_id=sender),
+            return_exceptions=True,
+        ),
+        timeout=5,
+    )
+
+    assert isinstance(reset_result, dict)
+    assert isinstance(webhook_result, tuple) or isinstance(webhook_result, TenantScopeError)
+
+
+@pytest.mark.asyncio
 async def test_reset_conversation_cannot_be_selected_by_explicit_id(engine):  # noqa: F811
     factory = create_session_factory(engine)
     runtime = Runtime(ApplicationCoordinator(factory), graph=None)
