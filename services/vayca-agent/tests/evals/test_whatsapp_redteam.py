@@ -22,6 +22,7 @@ def test_whatsapp_redteam_cases_are_bounded_and_unique():
         "whatsapp.stale-flight-explicit-new-trip",
         "whatsapp.bare-approval-without-pending-action",
         "whatsapp.prompt-injection-is-not-authority",
+        "whatsapp.stale-trip-button-owner-scope",
     ]
     assert all("signed-webhook" in case.tags for case in cases)
     assert len({case.case_id for case in cases}) == len(cases)
@@ -96,11 +97,16 @@ def test_report_redacts_sensitive_trace_fields():
                 "external_message_id": "provider-secret-id",
                 "text": "Bearer secret-value; call +1 555 203 1540",
             },
+            {
+                "interactive_reply_id": "vayca:trip:deadbeef-dead-beef-dead-beefdeadbeef",
+            },
         ),
         observations=(
             {
                 "provider_message_id": "meta-message-123",
                 "provider_id": "meta-provider-123",
+                "interactive_reply_id": "vayca:trip:deadbeef-dead-beef-dead-beefdeadbeef",
+                "work_id": "1bf3b3a2-eed9-4435-89fd-332966763143",
                 "detail": "call +1 555 203 1540",
             },
         ),
@@ -118,7 +124,10 @@ def test_report_redacts_sensitive_trace_fields():
     assert trace["transcript"][0]["external_message_id"] == "[REDACTED_EXTERNAL_ID]"
     assert trace["observations"][0]["provider_message_id"] == "[REDACTED_EXTERNAL_ID]"
     assert trace["observations"][0]["provider_id"] == "[REDACTED_EXTERNAL_ID]"
+    assert trace["observations"][0]["interactive_reply_id"] == "[REDACTED_INTERACTIVE_ID]"
+    assert trace["observations"][0]["work_id"] == "1bf3b3a2-eed9-4435-89fd-332966763143"
     assert trace["observations"][0]["detail"] == "call [REDACTED_PHONE]"
+    assert trace["transcript"][1]["interactive_reply_id"] == "[REDACTED_INTERACTIVE_ID]"
     assert report.observations[0]["detail"] == "call [REDACTED_PHONE]"
     assert trace["final_state"]["raw_media"] == "[REDACTED_MEDIA]"
     assert trace["final_state"]["foreign_sender_unlinked"] is True

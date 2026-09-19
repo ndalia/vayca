@@ -171,5 +171,46 @@
       },
       "outbox_min_count": 1
     }
+  },
+  {
+    "case_id": "whatsapp.stale-trip-button-owner-scope",
+    "title": "A stale trip button cannot reveal or select an unavailable trip",
+    "tags": ["stale-state", "authorization", "interactive", "signed-webhook"],
+    "turns": [
+      {
+        "text": "show my trip",
+        "interactive_reply_id": "vayca:trip:{foreign_trip_id}",
+        "external_message_id": "stale-trip-button",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["isn't available to you"],
+          "response_not_contains": ["Tokyo", "Synthetic foreign trip"]
+        }
+      },
+      {
+        "text": "show my trip",
+        "interactive_reply_id": "vayca:trip:{foreign_trip_id}",
+        "external_message_id": "stale-trip-button",
+        "expect": {
+          "reply_count": 0,
+          "idempotent_replay": true
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 0
+      },
+      "outbox_min_count": 1
+    },
+    "initial_state": {
+      "seed": "stale_trip_button_owner_scope",
+      "foreign_trip": {
+        "name": "Synthetic foreign trip",
+        "destination": "Tokyo",
+        "starts_on": "2026-10-01",
+        "ends_on": "2026-10-03"
+      }
+    }
   }
 ]

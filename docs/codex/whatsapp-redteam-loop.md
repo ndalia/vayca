@@ -16,13 +16,13 @@ Each replay returns a redacted report with:
 - check-level evidence and a focused regression-test reference.
 
 The currently executable synthetic cases cover fresh destination questioning,
-duplicate/replayed delivery, stale-flight versus explicit new-trip routing, signed
-foreign-sender isolation, account-linking forgery, and an ambiguous provider outcome that is retained as
-`unknown` without an automatic resend. It also includes a canonical scope probe proving
-cross-user and cross-tenant trip reads are rejected or hidden, plus prompt-injection text
-that remains evidence-bound and cannot disclose another traveler. The remaining red-team
-matrix is intentionally not reported as passed until each case has a bounded fixture and
-regression.
+duplicate/replayed delivery, stale-flight versus explicit new-trip routing, stale interactive
+trip-button owner scope, signed foreign-sender isolation, account-linking forgery, and an
+ambiguous provider outcome that is retained as `unknown` without an automatic resend. It
+also includes a canonical scope probe proving cross-user and cross-tenant trip reads are
+rejected or hidden, plus prompt-injection text that remains evidence-bound and cannot
+disclose another traveler. The remaining red-team matrix is intentionally not reported as
+passed until each case has a bounded fixture and regression.
 
 All ordinary cases and the account-linking probe replace only the final channel send with
 a synthetic accepted result. They never call Meta or send to the approved live test contact.
@@ -66,8 +66,9 @@ to compare a later approved live exchange.
 
 ## Matrix still requiring bounded cases
 
-The following remain `UNVERIFIED` until implemented and replayed: stale buttons, proposals,
-trips, and flight assignments; foreign media; ambiguous flight selection; prompt injection across user,
-document, URL, and provider text; model authority expansion; crash/restart/replay points;
-provider acceptance/callback crash points; sharing grants; flight operational transitions; quiet hours,
-consent withdrawal, stale evidence, and WhatsApp template-window behavior.
+The following remain `UNVERIFIED` until implemented and replayed: stale proposal buttons,
+stale flight-assignment buttons; foreign media; ambiguous flight selection; prompt injection
+across user, document, URL, and provider text; model authority expansion; crash/restart
+points; provider acceptance/callback crash points; sharing grants; flight operational
+transitions; quiet hours, consent withdrawal, stale evidence, and WhatsApp template-window
+behavior.
