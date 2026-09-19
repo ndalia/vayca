@@ -431,6 +431,7 @@ class Repository:
                 and conversation.owner_user_id == owner_user_id
                 and conversation.provider == provider
                 and conversation.channel == channel
+                and conversation.status == "active"
             ):
                 return conversation
         if external_thread_id:

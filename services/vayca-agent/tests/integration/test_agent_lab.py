@@ -19,6 +19,7 @@ from vayca_agent.db.models import (
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import create_session_factory
 from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.inbox import process
@@ -236,6 +237,49 @@ async def test_whatsapp_view_keeps_owner_scoped_graph_delivery(engine):  # noqa:
 
     view = await lab.view(session_id)
     assert any(delivery["status"] == "accepted" for delivery in view["deliveries"])
+
+
+@pytest.mark.asyncio
+async def test_reset_conversation_cannot_be_selected_by_explicit_id(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000005"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+    replacement = await lab.reset_session(session_id)
+    assert replacement["session_id"] != str(session_id)
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        assert (
+            await uow.repo.find_conversation_for_message(
+                LAB_TENANT_ID,
+                owner_user_id=lab._user_id(session_id),
+                provider="whatsapp",
+                channel=Channel.WHATSAPP,
+                conversation_id=session_id,
+            )
+            is None
+        )
+
+    envelope = IncomingEnvelope(
+        tenant_id=LAB_TENANT_ID,
+        user_id=lab._user_id(session_id),
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="stale-explicit-conversation",
+        external_thread_id=sender,
+        sender="fixture-sender",
+        text="Plan my trip",
+        timestamp=datetime.now(UTC),
+        metadata={"conversation_id": str(session_id)},
+    )
+    with pytest.raises(TenantScopeError, match="conversation is not in user scope"):
+        await runtime.coordinator.persist_message(envelope, thread_id=sender)
 
 
 @pytest.mark.asyncio

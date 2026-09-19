@@ -817,7 +817,9 @@ class ApplicationCoordinator:
                 else None
             )
             if conversation_id is not None and (
-                conversation is None or conversation.owner_user_id != envelope.user_id
+                conversation is None
+                or conversation.owner_user_id != envelope.user_id
+                or conversation.status != "active"
             ):
                 raise TenantScopeError("conversation is not in user scope")
             external_thread_id = envelope.external_thread_id or thread_id
