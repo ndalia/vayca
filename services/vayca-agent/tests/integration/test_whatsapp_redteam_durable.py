@@ -32,7 +32,7 @@ from vayca_agent.domain.enums import TripItemKind
 from vayca_agent.domain.providers import FlightObservation
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
-from vayca_agent.services.flight_alerts import FlightAlertNotifier
+from vayca_agent.services.flight_alerts import FlightAlertNotifier, flight_alert_for_change
 from vayca_agent.services.runtime import Runtime
 from vayca_agent.workers.monitor import MonitorChange
 
@@ -297,6 +297,7 @@ async def test_reminder_consent_withdrawal_stops_future_alert_delivery(engine): 
         previous_payload={"status": "scheduled", "delay_minutes": 0},
         state_sequence=1,
     )
+    assert flight_alert_for_change(change) is not None
     assert await FlightAlertNotifier(factory).notify(change) is False
 
     async with factory() as session:
