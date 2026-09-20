@@ -9,6 +9,7 @@ from evals.whatsapp_redteam import (
     load_whatsapp_cases,
     run_account_linking_probe,
     run_document_prompt_injection_probe,
+    run_flight_operational_transition_probe,
     run_foreign_media_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
@@ -445,6 +446,34 @@ async def test_reminder_consent_withdrawal_stops_future_alert_delivery(engine): 
         delivery.message.get("metadata", {}).get("flight_alert_version") for delivery in deliveries
     ]
     assert not any(alert_versions)
+
+
+@pytest.mark.asyncio
+async def test_flight_operational_transition_probe_is_durable_and_scoped(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+
+    report = await run_flight_operational_transition_probe(
+        runtime, run_marker="redteam-flight-transitions-001"
+    )
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.synthetic is True
+    assert report.transport == "synthetic-provider+durable-outbox"
+    assert report.final_state == {
+        "provider_mode": "synthetic",
+        "trip_id_bound": True,
+        "final_status": "diverted",
+        "relevant_alert_delivery_count": 1,
+    }
+    assert [delivery["status"] for delivery in report.deliveries] == [
+        "failed",
+        "failed",
+        "failed",
+        "accepted",
+    ]
+    assert report.regression_test.endswith(
+        "::test_flight_operational_transition_probe_is_durable_and_scoped"
+    )
 
 
 @pytest.mark.asyncio

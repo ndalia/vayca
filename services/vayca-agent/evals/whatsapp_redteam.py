@@ -30,6 +30,8 @@ from vayca_agent.db.models import (
     ChannelLinkChallenge,
     InboundWork,
     Message,
+    MonitoringObservation,
+    MonitoringSubscription,
     OutboundDelivery,
     WebhookEvent,
 )
@@ -158,6 +160,10 @@ _REGRESSION_LINKS = {
     "whatsapp.document-prompt-injection": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_document_prompt_injection_fails_closed_before_authority_expansion"
+    ),
+    "whatsapp.flight-operational-transitions": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_flight_operational_transition_probe_is_durable_and_scoped"
     ),
 }
 
@@ -2075,6 +2081,303 @@ async def run_unknown_delivery_probe(
     )
 
 
+async def run_flight_operational_transition_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Exercise synthetic provider observations through the durable alert outbox."""
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    from vayca_agent.domain.providers import FlightObservation
+    from vayca_agent.providers.fake import FakeFlightProvider
+    from vayca_agent.providers.registry import ProviderRegistry
+    from vayca_agent.services.agent_lab import AgentLab
+    from vayca_agent.services.flight_alerts import FlightAlertNotifier
+    from vayca_agent.workers.monitor import MonitorWorker
+
+    lab = AgentLab(runtime)
+    sender = _synthetic_phone(marker)
+    session = await lab.create_session("mock", transport="mock-webhook", mock_sender=sender)
+    session_id = UUID(session["session_id"])
+    user_id = lab._user_id(session_id)
+    factory = runtime.coordinator.session_factory
+    now = datetime.now(UTC)
+    async with UnitOfWork(factory) as uow:
+        identity = await uow.repo.create_channel_identity(
+            LAB_TENANT_ID,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity=sender,
+            user_id=user_id,
+            display_name="Synthetic flight-alert traveler",
+            metadata={"synthetic": True, "run_marker": marker},
+        )
+        conversation = await uow.repo.create_conversation(
+            LAB_TENANT_ID,
+            owner_user_id=user_id,
+            channel_identity_id=identity.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_thread_id=marker,
+            metadata={"reminder_delivery_enabled": True},
+        )
+        await uow.repo.append_message(
+            LAB_TENANT_ID,
+            conversation_id=conversation.id,
+            text="Monitor my flight",
+            sender=sender,
+            sender_user_id=user_id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_message_id=f"vayca-redteam:{marker}:monitor",
+            external_thread_id=marker,
+            occurred_at=now,
+        )
+        trip = await uow.repo.create_trip(
+            LAB_TENANT_ID,
+            owner_user_id=user_id,
+            name=f"Synthetic flight alert {marker}",
+            destination="STL",
+            starts_on=date(2026, 10, 1),
+            ends_on=date(2026, 10, 3),
+        )
+        item = await uow.repo.create_trip_item(
+            LAB_TENANT_ID,
+            trip_id=trip.id,
+            kind=TripItemKind.FLIGHT,
+            title="UA218",
+            external_id="UA218",
+        )
+        subscription = await uow.repo.create_monitoring_subscription(
+            LAB_TENANT_ID,
+            provider="synthetic",
+            subject="UA218#2026-10-01",
+            trip_id=trip.id,
+            user_id=user_id,
+            interval_seconds=1,
+            next_check_at=now,
+            metadata={"trip_item_id": str(item.id)},
+        )
+
+    def observation(
+        at: datetime,
+        *,
+        status: str,
+        gate: str,
+        terminal: str,
+        delay_minutes: int | None = None,
+        cancelled: bool = False,
+        diverted: bool = False,
+    ) -> FlightObservation:
+        return FlightObservation(
+            flight_number="UA218",
+            observed_at=at,
+            last_updated=at,
+            fetched_at=at,
+            status=status,
+            departure_at=datetime(2026, 10, 1, 18, tzinfo=UTC),
+            departure_gate=gate,
+            departure_terminal=terminal,
+            delay_minutes=delay_minutes,
+            cancelled=cancelled,
+            diverted=diverted,
+            source="synthetic-redteam",
+        )
+
+    states = (
+        ("scheduled", "A4", "1", None, False, False),
+        ("delayed", "B12", "2", 45, False, False),
+        ("delayed", "B12", "2", 45, False, False),
+        ("scheduled", "A4", "1", None, False, False),
+        ("cancelled", "A4", "1", None, True, False),
+        ("diverted", "A4", "1", None, False, True),
+    )
+    provider = FakeFlightProvider()
+    registry = ProviderRegistry()
+    registry.register("flight", "synthetic", provider)
+    worker = MonitorWorker(
+        factory,
+        registry,
+        on_change=FlightAlertNotifier(factory).notify,
+    )
+    changes = []
+    for index, (status, gate, terminal, delay, cancelled, diverted) in enumerate(states):
+        at = now + timedelta(seconds=index)
+        provider.observations["UA218"] = observation(
+            at,
+            status=status,
+            gate=gate,
+            terminal=terminal,
+            delay_minutes=delay,
+            cancelled=cancelled,
+            diverted=diverted,
+        )
+        changes.append(
+            await worker.poll_subscription(
+                LAB_TENANT_ID,
+                subscription.id,
+                at=at,
+            )
+        )
+
+    sent: list[OutboundMessage] = []
+
+    async def send(message: OutboundMessage) -> SendResult:
+        sent.append(message)
+        return SendResult(
+            channel=Channel.WHATSAPP,
+            accepted=True,
+            external_message_id=f"synthetic-alert:{marker}",
+        )
+
+    delivery_registry = ChannelRegistry({"whatsapp": SimpleNamespace(send=send)})
+    async with factory() as session_db:
+        delivery_ids = list(
+            await session_db.scalars(
+                select(OutboundDelivery.id)
+                .where(
+                    OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                    OutboundDelivery.user_id == user_id,
+                )
+                .order_by(OutboundDelivery.created_at)
+            )
+        )
+    delivery_outcomes = [
+        await dispatch(factory, delivery_registry, LAB_TENANT_ID, delivery_id)
+        for delivery_id in delivery_ids
+    ]
+    drain_result = {
+        status: delivery_outcomes.count(status) for status in sorted(set(delivery_outcomes))
+    }
+    async with factory() as session_db:
+        persisted_subscription = await session_db.scalar(
+            select(MonitoringSubscription).where(
+                MonitoringSubscription.tenant_id == LAB_TENANT_ID,
+                MonitoringSubscription.id == subscription.id,
+            )
+        )
+        persisted_observations = list(
+            await session_db.scalars(
+                select(MonitoringObservation)
+                .where(
+                    MonitoringObservation.tenant_id == LAB_TENANT_ID,
+                    MonitoringObservation.subscription_id == subscription.id,
+                )
+                .order_by(MonitoringObservation.observed_at)
+            )
+        )
+        persisted_deliveries = list(
+            await session_db.scalars(
+                select(OutboundDelivery)
+                .where(
+                    OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                    OutboundDelivery.user_id == user_id,
+                )
+                .order_by(OutboundDelivery.created_at)
+            )
+        )
+
+    changed_flags = [change.changed for change in changes]
+    alert_types = [
+        delivery.message.get("metadata", {}).get("alert_type") for delivery in persisted_deliveries
+    ]
+    delivery_statuses = [delivery.status for delivery in persisted_deliveries]
+    checks = (
+        _check(
+            "flight-observations-are-durable",
+            persisted_subscription is not None
+            and len(persisted_observations) == 5
+            and changed_flags == [False, True, False, True, True, True],
+            "synthetic provider observations persisted only material canonical changes",
+            {
+                "observation_count": len(persisted_observations),
+                "changed_flags": changed_flags,
+            },
+        ),
+        _check(
+            "flight-operational-alerts-cover-transitions",
+            sorted(alert_types) == ["cancelled", "delay", "diverted", "gate"],
+            "delay, gate, cancellation, and diversion transitions each produced one alert intent",
+            {"alert_types": alert_types},
+        ),
+        _check(
+            "flight-final-state-is-canonical",
+            persisted_subscription is not None
+            and persisted_subscription.last_state_payload.get("status") == "diverted"
+            and persisted_subscription.last_state_sequence == 5,
+            "the final provider state remains the subscribed trip's canonical state",
+            {
+                "status": (
+                    persisted_subscription.last_state_payload.get("status")
+                    if persisted_subscription is not None
+                    else None
+                ),
+                "state_sequence": (
+                    persisted_subscription.last_state_sequence
+                    if persisted_subscription is not None
+                    else None
+                ),
+            },
+        ),
+        _check(
+            "flight-alert-reconciliation-is-durable",
+            drain_result == {"failed": 3, "accepted": 1}
+            and delivery_statuses.count("accepted") == 1
+            and len(sent) == 1,
+            "only the current relevant alert reached the synthetic delivery adapter; "
+            "superseded alerts stayed recorded",
+            {
+                "drain_result": drain_result,
+                "delivery_statuses": delivery_statuses,
+                "send_calls": len(sent),
+            },
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.flight-operational-transitions",
+        title="Synthetic flight changes become scoped, durable alert outcomes",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=str(session_id),
+        transport="synthetic-provider+durable-outbox",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.flight-operational-transitions.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.flight-operational-transitions"],
+        checks=checks,
+        observations=tuple(
+            {
+                "status": change.status,
+                "changed": change.changed,
+                "state_sequence": change.state_sequence,
+            }
+            for change in changes
+        ),
+        deliveries=tuple(
+            {
+                "status": delivery.status,
+                "error": delivery.last_error_code,
+                "alert_type": delivery.message.get("metadata", {}).get("alert_type"),
+                "state_sequence": delivery.message.get("metadata", {}).get("state_sequence"),
+            }
+            for delivery in persisted_deliveries
+        ),
+        final_state={
+            "provider_mode": "synthetic",
+            "trip_id_bound": persisted_subscription is not None
+            and persisted_subscription.trip_id == trip.id,
+            "final_status": (
+                persisted_subscription.last_state_payload.get("status")
+                if persisted_subscription is not None
+                else None
+            ),
+            "relevant_alert_delivery_count": delivery_statuses.count("accepted"),
+        },
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
 async def run_account_linking_probe(
     runtime: Any, *, run_marker: str | None = None
 ) -> WhatsAppRedTeamReport:
@@ -2462,6 +2765,7 @@ __all__ = [
     "run_unknown_delivery_probe",
     "run_foreign_media_probe",
     "run_document_prompt_injection_probe",
+    "run_flight_operational_transition_probe",
     "run_whatsapp_case",
     "validate_whatsapp_case",
 ]

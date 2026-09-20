@@ -15,6 +15,7 @@ from evals.whatsapp_redteam import (
     load_whatsapp_cases,
     run_account_linking_probe,
     run_document_prompt_injection_probe,
+    run_flight_operational_transition_probe,
     run_foreign_media_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
@@ -87,6 +88,12 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     runtime, run_marker=f"redteam-{run_nonce}-document"
                 )
             ]
+        elif case_id == "whatsapp.flight-operational-transitions":
+            reports = [
+                await run_flight_operational_transition_probe(
+                    runtime, run_marker=f"redteam-{run_nonce}-flight"
+                )
+            ]
         elif case_id is not None:
             cases = tuple(case for case in cases if case.case_id == case_id)
             if not cases:
@@ -119,6 +126,9 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     await run_foreign_media_probe(runtime, run_marker=f"redteam-{run_nonce}-media"),
                     await run_document_prompt_injection_probe(
                         runtime, run_marker=f"redteam-{run_nonce}-document"
+                    ),
+                    await run_flight_operational_transition_probe(
+                        runtime, run_marker=f"redteam-{run_nonce}-flight"
                     ),
                 ]
             )

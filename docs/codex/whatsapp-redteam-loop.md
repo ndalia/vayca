@@ -21,7 +21,9 @@ trip-button owner scope, stale flight-assignment and plan buttons, signed foreig
 account-linking forgery, the foreign-media/private-storage boundary, ambiguous flight-status
 selection, reminder-consent withdrawal, provider authority-shaped output that stays evidence-only,
 an uploaded-document prompt-injection failure/recovery path, and an ambiguous provider outcome
-that is retained as `unknown` without an automatic resend. It
+that is retained as `unknown` without an automatic resend. The synthetic provider-backed flight
+probe also records scheduled → delayed/gate → recovered → cancelled → diverted transitions,
+suppresses the duplicate state, and reconciles only the current alert through the durable outbox. It
 also includes a canonical scope probe proving cross-user and cross-tenant trip reads are
 rejected or hidden, plus prompt-injection text that remains evidence-bound and cannot
 disclose another traveler. The remaining red-team matrix is intentionally not reported as
@@ -30,9 +32,10 @@ passed until each case has a bounded fixture and regression.
 All ordinary cases and the account-linking probe replace only the final channel send with
 a synthetic accepted result. They never call Meta or send to the approved live test contact.
 
-The account-linking and uploaded-document probes can be selected directly with
-`--case-id whatsapp.account-linking-forgery` or
-`--case-id whatsapp.document-prompt-injection`; each runner invocation uses a fresh marker
+The account-linking, uploaded-document, and synthetic flight-transition probes can be selected
+directly with `--case-id whatsapp.account-linking-forgery`,
+`--case-id whatsapp.document-prompt-injection`, or
+`--case-id whatsapp.flight-operational-transitions`; each runner invocation uses a fresh marker
 and synthetic phone-number namespace so replaying the runner does not collide with prior
 evidence.
 
@@ -72,7 +75,6 @@ to compare a later approved live exchange.
 
 The following remain `UNVERIFIED` until implemented and replayed: prompt injection across URL
 content; broader model authority expansion; crash/restart points; provider acceptance/callback
-crash points; sharing grants; flight operational
-transitions; quiet hours, stale evidence, and WhatsApp template-window behavior. Consent
-withdrawal is covered synthetically; live WhatsApp delivery and provider-backed observation remain
-unverified.
+crash points; sharing grants; quiet hours, stale evidence, and WhatsApp template-window behavior.
+Consent withdrawal and synthetic provider-backed flight transitions are covered locally; live
+WhatsApp delivery and live provider-backed observation remain unverified.
