@@ -14,6 +14,7 @@ from evals.whatsapp_redteam import (
     aggregate_redteam_status,
     load_whatsapp_cases,
     run_account_linking_probe,
+    run_alert_delivery_policy_probe,
     run_document_prompt_injection_probe,
     run_flight_operational_transition_probe,
     run_foreign_media_probe,
@@ -101,6 +102,12 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     runtime, run_marker=f"redteam-{run_nonce}-status"
                 )
             ]
+        elif case_id == "whatsapp.alert-delivery-policy":
+            reports = [
+                await run_alert_delivery_policy_probe(
+                    runtime, run_marker=f"redteam-{run_nonce}-policy"
+                )
+            ]
         elif case_id is not None:
             cases = tuple(case for case in cases if case.case_id == case_id)
             if not cases:
@@ -139,6 +146,9 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     ),
                     await run_provider_status_reconciliation_probe(
                         runtime, run_marker=f"redteam-{run_nonce}-status"
+                    ),
+                    await run_alert_delivery_policy_probe(
+                        runtime, run_marker=f"redteam-{run_nonce}-policy"
                     ),
                 ]
             )

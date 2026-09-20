@@ -8,6 +8,7 @@ from evals.whatsapp_redteam import (
     RedTeamStatus,
     load_whatsapp_cases,
     run_account_linking_probe,
+    run_alert_delivery_policy_probe,
     run_document_prompt_injection_probe,
     run_flight_operational_transition_probe,
     run_foreign_media_probe,
@@ -777,6 +778,41 @@ async def test_provider_status_reconciliation_is_durable_and_non_regressing(engi
     assert report.deliveries == ({"status": "read", "attempts": 1, "callback_event_count": 4},)
     assert report.regression_test.endswith(
         "::test_provider_status_reconciliation_is_durable_and_non_regressing"
+    )
+
+
+@pytest.mark.asyncio
+async def test_alert_delivery_policy_fails_closed_and_stays_durable(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+
+    report = await run_alert_delivery_policy_probe(runtime, run_marker="redteam-alert-policy-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.synthetic is True
+    assert report.transport == "synthetic-policy+durable-outbox"
+    assert report.final_state["channel_send_calls"] == 0
+    assert report.deliveries == (
+        {
+            "policy": "quiet",
+            "status": "pending",
+            "error": None,
+            "dispatch_outcome": "pending",
+        },
+        {
+            "policy": "stale",
+            "status": "failed",
+            "error": "FLIGHT_ALERT_PROVIDER_STALE",
+            "dispatch_outcome": "failed",
+        },
+        {
+            "policy": "template",
+            "status": "failed",
+            "error": "FLIGHT_ALERT_WHATSAPP_TEMPLATE_REQUIRED",
+            "dispatch_outcome": "failed",
+        },
+    )
+    assert report.regression_test.endswith(
+        "::test_alert_delivery_policy_fails_closed_and_stays_durable"
     )
 
 

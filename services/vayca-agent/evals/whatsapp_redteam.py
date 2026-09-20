@@ -28,6 +28,7 @@ from vayca_agent.channels.registry import ChannelRegistry
 from vayca_agent.db.models import (
     ChannelIdentity,
     ChannelLinkChallenge,
+    Conversation,
     InboundWork,
     Message,
     MonitoringObservation,
@@ -168,6 +169,10 @@ _REGRESSION_LINKS = {
     "whatsapp.provider-status-reconciliation": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_provider_status_reconciliation_is_durable_and_non_regressing"
+    ),
+    "whatsapp.alert-delivery-policy": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_alert_delivery_policy_fails_closed_and_stays_durable"
     ),
 }
 
@@ -2246,6 +2251,303 @@ async def run_provider_status_reconciliation_probe(
     )
 
 
+async def run_alert_delivery_policy_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Prove quiet hours, stale evidence, and template windows fail closed."""
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    from vayca_agent.domain.providers import FlightObservation
+    from vayca_agent.services.agent_lab import AgentLab
+    from vayca_agent.services.flight_alerts import FlightAlertNotifier
+    from vayca_agent.workers.monitor import MonitorChange
+
+    lab = AgentLab(runtime)
+    factory = runtime.coordinator.session_factory
+    notifier = FlightAlertNotifier(factory)
+    fixtures: list[dict[str, Any]] = []
+    policy_specs = (
+        ("quiet-hours", "quiet"),
+        ("stale-evidence", "stale"),
+        ("template-window", "template"),
+    )
+
+    for index, (label, policy) in enumerate(policy_specs, 1):
+        case_now = datetime.now(UTC)
+        sender = _synthetic_phone(f"{marker}:{policy}")
+        session = await lab.create_session("mock", transport="mock-webhook", mock_sender=sender)
+        session_id = UUID(session["session_id"])
+        await lab.configure_whatsapp_session(session_id, sender)
+        user_id = lab._user_id(session_id)
+        subject = f"UA{217 + index}#2026-10-01"
+        fingerprint = f"{policy}-after"
+        current = FlightObservation(
+            flight_number=f"UA{217 + index}",
+            observed_at=case_now,
+            last_updated=case_now,
+            fetched_at=case_now,
+            status="delayed",
+            delay_minutes=45,
+            departure_at=datetime(2026, 10, 1, 18, tzinfo=UTC),
+            source="synthetic-policy-redteam",
+        )
+        async with UnitOfWork(factory) as uow:
+            conversation = await uow.session.get(Conversation, session_id)
+            if conversation is None or conversation.channel_identity_id is None:
+                raise RuntimeError("synthetic policy fixture conversation was not configured")
+            identity = await uow.session.get(ChannelIdentity, conversation.channel_identity_id)
+            if identity is None:
+                raise RuntimeError("synthetic policy fixture identity was not configured")
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "reminder_delivery_enabled": True,
+            }
+            await uow.repo.append_message(
+                LAB_TENANT_ID,
+                conversation_id=conversation.id,
+                text="Monitor my flight",
+                sender=identity.external_identity,
+                sender_user_id=user_id,
+                provider="whatsapp",
+                channel=Channel.WHATSAPP,
+                external_message_id=f"vayca-redteam:{marker}:{policy}:monitor",
+                external_thread_id=identity.external_identity,
+                occurred_at=case_now if policy != "template" else case_now - timedelta(hours=25),
+            )
+            trip = await uow.repo.create_trip(
+                LAB_TENANT_ID,
+                owner_user_id=user_id,
+                name=f"Synthetic policy {marker} {policy}",
+                destination="STL",
+                starts_on=date(2026, 10, 1),
+                ends_on=date(2026, 10, 3),
+            )
+            item = await uow.repo.create_trip_item(
+                LAB_TENANT_ID,
+                trip_id=trip.id,
+                kind=TripItemKind.FLIGHT,
+                title=current.flight_number,
+                external_id=current.flight_number,
+            )
+            subscription = await uow.repo.create_monitoring_subscription(
+                LAB_TENANT_ID,
+                provider="synthetic",
+                subject=subject,
+                trip_id=trip.id,
+                user_id=user_id,
+                interval_seconds=1,
+                next_check_at=case_now,
+                metadata={"trip_item_id": str(item.id)},
+            )
+            await uow.repo.record_monitoring_observation(
+                LAB_TENANT_ID,
+                subscription_id=subscription.id,
+                status=current.status,
+                source=current.source,
+                payload=current.model_dump(mode="json"),
+                fingerprint=fingerprint,
+                observed_at=case_now,
+            )
+            subscription.last_state_sequence = 1
+            subscription.last_state_fingerprint = fingerprint
+            subscription.last_state_payload = current.model_dump(mode="json")
+            if policy == "quiet":
+                clock = case_now.replace(second=0, microsecond=0)
+                start = (clock - timedelta(minutes=2)).strftime("%H:%M")
+                end = (clock + timedelta(hours=2)).strftime("%H:%M")
+                await uow.repo.set_preference(
+                    LAB_TENANT_ID,
+                    user_id=user_id,
+                    preference_key="quiet_hours",
+                    value={"text": f"{start}–{end} UTC", "confirmed": True},
+                    source="user_explicit",
+                )
+            queued = await notifier.notify(
+                MonitorChange(
+                    tenant_id=LAB_TENANT_ID,
+                    subscription_id=subscription.id,
+                    provider="synthetic",
+                    subject=subject,
+                    changed=True,
+                    fingerprint=fingerprint,
+                    observation=current,
+                    status=current.status,
+                    observed_at=case_now,
+                    previous_payload={"status": "scheduled", "delay_minutes": 0},
+                    state_sequence=1,
+                ),
+                uow.repo,
+            )
+        if not queued:
+            raise RuntimeError(f"synthetic {policy} fixture did not queue an alert")
+
+        async with factory() as session_db:
+            delivery = await session_db.scalar(
+                select(OutboundDelivery)
+                .where(
+                    OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                    OutboundDelivery.user_id == user_id,
+                )
+                .order_by(OutboundDelivery.created_at.desc())
+                .limit(1)
+            )
+        if delivery is None:
+            raise RuntimeError(f"synthetic {policy} fixture did not persist an outbox row")
+        if policy == "stale":
+            async with factory() as session_db, session_db.begin():
+                subscription = await session_db.get(MonitoringSubscription, subscription.id)
+                subscription.last_state_payload = {
+                    **subscription.last_state_payload,
+                    "last_updated": (case_now - timedelta(minutes=16)).isoformat(),
+                    "fetched_at": case_now.isoformat(),
+                }
+        fixtures.append(
+            {
+                "label": label,
+                "policy": policy,
+                "session_id": str(session_id),
+                "user_id": str(user_id),
+                "trip_id": str(trip.id),
+                "subscription_id": str(subscription.id),
+                "delivery_id": str(delivery.id),
+            }
+        )
+
+    sent: list[OutboundMessage] = []
+
+    async def send(message: OutboundMessage) -> SendResult:
+        sent.append(message)
+        return SendResult(
+            channel=Channel.WHATSAPP,
+            accepted=True,
+            external_message_id=f"synthetic-policy:{marker}",
+        )
+
+    registry = ChannelRegistry({"whatsapp": SimpleNamespace(send=send)})
+    results: dict[str, dict[str, Any]] = {}
+    for fixture in fixtures:
+        delivery_id = UUID(fixture["delivery_id"])
+        outcome = await dispatch(factory, registry, LAB_TENANT_ID, delivery_id)
+        async with factory() as session_db:
+            delivery = await session_db.scalar(
+                select(OutboundDelivery).where(
+                    OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                    OutboundDelivery.id == delivery_id,
+                )
+            )
+            subscription = await session_db.scalar(
+                select(MonitoringSubscription).where(
+                    MonitoringSubscription.tenant_id == LAB_TENANT_ID,
+                    MonitoringSubscription.id == UUID(fixture["subscription_id"]),
+                )
+            )
+            observation_count = await session_db.scalar(
+                select(func.count())
+                .select_from(MonitoringObservation)
+                .where(
+                    MonitoringObservation.tenant_id == LAB_TENANT_ID,
+                    MonitoringObservation.subscription_id == UUID(fixture["subscription_id"]),
+                )
+            )
+        metadata = delivery.message.get("metadata", {}) if delivery is not None else {}
+        results[fixture["policy"]] = {
+            "dispatch_outcome": outcome,
+            "status": delivery.status if delivery is not None else None,
+            "error": delivery.last_error_code if delivery is not None else None,
+            "available_at_future": (
+                delivery is not None and delivery.available_at > datetime.now(UTC)
+            ),
+            "trip_scope_matches": (
+                metadata.get("trip_id") == fixture["trip_id"]
+                and metadata.get("subscription_id") == fixture["subscription_id"]
+                and subscription is not None
+                and str(subscription.trip_id) == fixture["trip_id"]
+                and subscription.user_id == UUID(fixture["user_id"])
+            ),
+            "observation_count": observation_count,
+        }
+
+    quiet = results["quiet"]
+    stale = results["stale"]
+    template = results["template"]
+    checks = (
+        _check(
+            "quiet-hours-delay",
+            quiet["dispatch_outcome"] == "pending"
+            and quiet["status"] == "pending"
+            and quiet["available_at_future"],
+            "quiet hours keep the alert durable but unavailable for immediate delivery",
+            quiet,
+        ),
+        _check(
+            "stale-evidence-fails-closed",
+            stale["dispatch_outcome"] == "failed"
+            and stale["status"] == "failed"
+            and stale["error"] == "FLIGHT_ALERT_PROVIDER_STALE",
+            "stale provider evidence is rejected before channel I/O",
+            stale,
+        ),
+        _check(
+            "template-window-fails-closed",
+            template["dispatch_outcome"] == "failed"
+            and template["status"] == "failed"
+            and template["error"] == "FLIGHT_ALERT_WHATSAPP_TEMPLATE_REQUIRED",
+            "an expired WhatsApp conversation window requires an approved template",
+            template,
+        ),
+        _check(
+            "policy-evidence-is-scoped",
+            all(
+                result["trip_scope_matches"] and result["observation_count"] == 1
+                for result in results.values()
+            ),
+            "each policy result retains its owner, trip, subscription, and observation scope",
+            {policy: result for policy, result in results.items()},
+        ),
+        _check(
+            "policy-never-sends-unapproved",
+            not sent,
+            "quiet, stale, and template-blocked cases never call the channel adapter",
+            {"send_calls": len(sent)},
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.alert-delivery-policy",
+        title="Flight alert timing and evidence policy stays fail closed",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=fixtures[0]["session_id"],
+        transport="synthetic-policy+durable-outbox",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.alert-delivery-policy.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.alert-delivery-policy"],
+        checks=checks,
+        observations=tuple(
+            {"policy": policy, "observation_count": result["observation_count"]}
+            for policy, result in results.items()
+        ),
+        deliveries=tuple(
+            {
+                "policy": policy,
+                "status": result["status"],
+                "error": result["error"],
+                "dispatch_outcome": result["dispatch_outcome"],
+            }
+            for policy, result in results.items()
+        ),
+        final_state={
+            "provider_mode": "synthetic",
+            "policy_results": results,
+            "fixture_session_count": len(fixtures),
+            "channel_send_calls": len(sent),
+        },
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
 async def run_flight_operational_transition_probe(
     runtime: Any, *, run_marker: str | None = None
 ) -> WhatsAppRedTeamReport:
@@ -2931,6 +3233,7 @@ __all__ = [
     "run_foreign_media_probe",
     "run_document_prompt_injection_probe",
     "run_flight_operational_transition_probe",
+    "run_alert_delivery_policy_probe",
     "run_provider_status_reconciliation_probe",
     "run_whatsapp_case",
     "validate_whatsapp_case",
