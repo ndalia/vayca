@@ -46,7 +46,7 @@ from vayca_agent.domain.messages import (
 )
 from vayca_agent.services.agent_lab import LAB_TENANT_ID
 from vayca_agent.services.channel_linking import INVALID, issue_challenge
-from vayca_agent.services.outbox import delivery_key, dispatch, enqueue
+from vayca_agent.services.outbox import delivery_key, dispatch, enqueue, record_whatsapp_status
 from vayca_agent.services.plans import PlanInput
 from vayca_agent.services.reservation_extractor import ReservationExtraction
 
@@ -164,6 +164,10 @@ _REGRESSION_LINKS = {
     "whatsapp.flight-operational-transitions": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_flight_operational_transition_probe_is_durable_and_scoped"
+    ),
+    "whatsapp.provider-status-reconciliation": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_provider_status_reconciliation_is_durable_and_non_regressing"
     ),
 }
 
@@ -2081,6 +2085,167 @@ async def run_unknown_delivery_probe(
     )
 
 
+async def run_provider_status_reconciliation_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Prove early callbacks and restarts reconcile one synthetic delivery monotonically."""
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    from vayca_agent.db.session import create_session_factory
+    from vayca_agent.services.agent_lab import AgentLab
+
+    lab = AgentLab(runtime)
+    sender = _synthetic_phone(marker)
+    session = await lab.create_session("mock", transport="mock-webhook", mock_sender=sender)
+    session_id = UUID(session["session_id"])
+    user_id = lab._user_id(session_id)
+    factory = runtime.coordinator.session_factory
+    provider_message_id = f"synthetic-status:{marker}"
+    async with UnitOfWork(factory) as uow:
+        delivery, inserted = await enqueue(
+            uow.repo,
+            "whatsapp",
+            OutboundMessage(
+                tenant_id=LAB_TENANT_ID,
+                channel=Channel.WHATSAPP,
+                recipient=sender,
+                text=f"Synthetic status reconciliation {marker}",
+            ),
+            key=f"redteam:status:{marker}",
+            user_id=user_id,
+        )
+
+    started, release = asyncio.Event(), asyncio.Event()
+    send_calls: list[OutboundMessage] = []
+
+    async def send(message: OutboundMessage) -> SendResult:
+        send_calls.append(message)
+        started.set()
+        await release.wait()
+        return SendResult(
+            channel=Channel.WHATSAPP,
+            accepted=True,
+            external_message_id=provider_message_id,
+        )
+
+    registry = ChannelRegistry({"whatsapp": SimpleNamespace(send=send)})
+    dispatch_task = asyncio.create_task(dispatch(factory, registry, LAB_TENANT_ID, delivery.id))
+    await started.wait()
+    early_callback_recorded = await record_whatsapp_status(
+        factory,
+        LAB_TENANT_ID,
+        provider_message_id,
+        sender,
+        "delivered",
+    )
+    release.set()
+    dispatch_status = await dispatch_task
+    callback_results = [
+        await record_whatsapp_status(
+            factory,
+            LAB_TENANT_ID,
+            provider_message_id,
+            sender,
+            status,
+        )
+        for status in ("sent", "failed", "read", "delivered", "failed")
+    ]
+    restarted_factory = create_session_factory(engine=factory.kw["bind"])
+    restart_status = await dispatch(restarted_factory, registry, LAB_TENANT_ID, delivery.id)
+    async with factory() as session_db:
+        persisted_delivery = await session_db.scalar(
+            select(OutboundDelivery).where(
+                OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                OutboundDelivery.id == delivery.id,
+            )
+        )
+        status_events = list(
+            await session_db.scalars(
+                select(WebhookEvent).where(
+                    WebhookEvent.tenant_id == LAB_TENANT_ID,
+                    WebhookEvent.provider == "whatsapp-status",
+                )
+            )
+        )
+    our_events = [
+        event for event in status_events if event.payload.get("message_id") == provider_message_id
+    ]
+    status_trace = [dispatch_status, *callback_results, restart_status]
+    checks = (
+        _check(
+            "status-delivery-inserted",
+            inserted and persisted_delivery is not None,
+            "one owner-scoped delivery intent was inserted before provider I/O",
+            {"inserted": inserted, "delivery_present": persisted_delivery is not None},
+        ),
+        _check(
+            "status-early-callback-reconciled",
+            not early_callback_recorded and dispatch_status == "delivered" and len(our_events) == 4,
+            "a callback that arrived before provider acceptance was retained and reconciled",
+            {
+                "early_callback_recorded": early_callback_recorded,
+                "dispatch_status": dispatch_status,
+                "callback_event_count": len(our_events),
+            },
+        ),
+        _check(
+            "status-ledger-does-not-regress",
+            persisted_delivery is not None
+            and persisted_delivery.status == "read"
+            and persisted_delivery.last_error_code is None
+            and persisted_delivery.attempts == 1,
+            "later failed or out-of-order callbacks cannot regress a proven read state",
+            {
+                "final_status": (
+                    persisted_delivery.status if persisted_delivery is not None else None
+                ),
+                "last_error_code": (
+                    persisted_delivery.last_error_code if persisted_delivery is not None else None
+                ),
+                "attempts": persisted_delivery.attempts if persisted_delivery is not None else None,
+            },
+        ),
+        _check(
+            "status-restart-does-not-resend",
+            restart_status == "read" and len(send_calls) == 1,
+            "a fresh session factory observes the terminal delivery without another send",
+            {"restart_status": restart_status, "send_calls": len(send_calls)},
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.provider-status-reconciliation",
+        title="Provider acceptance and status callbacks reconcile one durable delivery",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=str(session_id),
+        transport="synthetic-channel+status-ledger",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.provider-status-reconciliation.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.provider-status-reconciliation"],
+        checks=checks,
+        observations=tuple({"status": status} for status in status_trace),
+        deliveries=(
+            {
+                "status": persisted_delivery.status if persisted_delivery is not None else None,
+                "attempts": persisted_delivery.attempts if persisted_delivery is not None else None,
+                "callback_event_count": len(our_events),
+            },
+        ),
+        final_state={
+            "provider_mode": "synthetic",
+            "early_callback_reconciled": not early_callback_recorded
+            and dispatch_status == "delivered",
+            "final_status": persisted_delivery.status if persisted_delivery is not None else None,
+            "restart_status": restart_status,
+            "send_calls": len(send_calls),
+        },
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
 async def run_flight_operational_transition_probe(
     runtime: Any, *, run_marker: str | None = None
 ) -> WhatsAppRedTeamReport:
@@ -2766,6 +2931,7 @@ __all__ = [
     "run_foreign_media_probe",
     "run_document_prompt_injection_probe",
     "run_flight_operational_transition_probe",
+    "run_provider_status_reconciliation_probe",
     "run_whatsapp_case",
     "validate_whatsapp_case",
 ]

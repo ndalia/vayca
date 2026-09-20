@@ -11,6 +11,7 @@ from evals.whatsapp_redteam import (
     run_document_prompt_injection_probe,
     run_flight_operational_transition_probe,
     run_foreign_media_probe,
+    run_provider_status_reconciliation_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
     run_unknown_delivery_probe,
@@ -753,6 +754,30 @@ async def test_unknown_delivery_probe_is_durable_and_not_resent(engine):  # noqa
     )
     assert report.deliveries[0]["status"] == "unknown"
     assert report.deliveries[0]["last_error_code"] == "SEND_OUTCOME_UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_provider_status_reconciliation_is_durable_and_non_regressing(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+
+    report = await run_provider_status_reconciliation_probe(
+        runtime, run_marker="redteam-status-reconciliation-001"
+    )
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.synthetic is True
+    assert report.transport == "synthetic-channel+status-ledger"
+    assert report.final_state == {
+        "provider_mode": "synthetic",
+        "early_callback_reconciled": True,
+        "final_status": "read",
+        "restart_status": "read",
+        "send_calls": 1,
+    }
+    assert report.deliveries == ({"status": "read", "attempts": 1, "callback_event_count": 4},)
+    assert report.regression_test.endswith(
+        "::test_provider_status_reconciliation_is_durable_and_non_regressing"
+    )
 
 
 @pytest.mark.asyncio

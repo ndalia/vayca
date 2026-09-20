@@ -17,6 +17,7 @@ from evals.whatsapp_redteam import (
     run_document_prompt_injection_probe,
     run_flight_operational_transition_probe,
     run_foreign_media_probe,
+    run_provider_status_reconciliation_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
     run_unknown_delivery_probe,
@@ -94,6 +95,12 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     runtime, run_marker=f"redteam-{run_nonce}-flight"
                 )
             ]
+        elif case_id == "whatsapp.provider-status-reconciliation":
+            reports = [
+                await run_provider_status_reconciliation_probe(
+                    runtime, run_marker=f"redteam-{run_nonce}-status"
+                )
+            ]
         elif case_id is not None:
             cases = tuple(case for case in cases if case.case_id == case_id)
             if not cases:
@@ -129,6 +136,9 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     ),
                     await run_flight_operational_transition_probe(
                         runtime, run_marker=f"redteam-{run_nonce}-flight"
+                    ),
+                    await run_provider_status_reconciliation_probe(
+                        runtime, run_marker=f"redteam-{run_nonce}-status"
                     ),
                 ]
             )
