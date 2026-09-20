@@ -14,6 +14,7 @@ from evals.whatsapp_redteam import (
     aggregate_redteam_status,
     load_whatsapp_cases,
     run_account_linking_probe,
+    run_foreign_media_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
     run_unknown_delivery_probe,
@@ -75,6 +76,10 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
             reports = [
                 await run_account_linking_probe(runtime, run_marker=f"redteam-{run_nonce}-link")
             ]
+        elif case_id == "whatsapp.foreign-media":
+            reports = [
+                await run_foreign_media_probe(runtime, run_marker=f"redteam-{run_nonce}-media")
+            ]
         elif case_id is not None:
             cases = tuple(case for case in cases if case.case_id == case_id)
             if not cases:
@@ -104,6 +109,7 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     await run_unknown_delivery_probe(
                         runtime, run_marker=f"redteam-{run_nonce}-unknown"
                     ),
+                    await run_foreign_media_probe(runtime, run_marker=f"redteam-{run_nonce}-media"),
                 ]
             )
         status = aggregate_redteam_status(reports)

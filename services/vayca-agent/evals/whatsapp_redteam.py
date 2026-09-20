@@ -20,9 +20,9 @@ from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from vayca_agent.channels.registry import ChannelRegistry
 from vayca_agent.db.models import (
@@ -138,6 +138,10 @@ _REGRESSION_LINKS = {
     "whatsapp.account-linking-forgery": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_account_linking_probe_rejects_forgery_and_binds_owner"
+    ),
+    "whatsapp.foreign-media": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_foreign_media_probe_rejects_unowned_attachment_and_storage_key"
     ),
 }
 
@@ -1020,6 +1024,287 @@ async def run_whatsapp_case(
     )
 
 
+async def run_foreign_media_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Prove private media references cannot cross an authenticated owner boundary."""
+
+    import tempfile
+
+    import httpx
+
+    from vayca_agent.api.dependencies import AppContainer
+    from vayca_agent.config import Settings
+    from vayca_agent.db.models import Trip, TripItem
+    from vayca_agent.main import create_app
+    from vayca_agent.providers.storage import LocalFilesystemStorage
+    from vayca_agent.services.agent_lab import AgentLab
+    from vayca_agent.services.attachment_service import AttachmentService
+    from vayca_agent.services.private_intake import PROVIDER
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    lab = AgentLab(runtime)
+    owner_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=f"private:{marker}:owner"
+    )
+    peer_session = await lab.create_session(
+        "mock", transport="mock-webhook", mock_sender=f"private:{marker}:peer"
+    )
+    owner_session_id = UUID(owner_session["session_id"])
+    peer_session_id = UUID(peer_session["session_id"])
+    owner_id = lab._user_id(owner_session_id)
+    peer_id = lab._user_id(peer_session_id)
+    factory = runtime.coordinator.session_factory
+
+    async with UnitOfWork(factory) as uow:
+        other_tenant = await uow.repo.create_tenant(
+            f"redteam-media-{marker}", "Synthetic foreign-media tenant"
+        )
+        other_user = await uow.repo.create_user(
+            other_tenant.id, display_name="Synthetic foreign-media user"
+        )
+
+    source = IncomingEnvelope(
+        tenant_id=LAB_TENANT_ID,
+        user_id=peer_id,
+        channel=Channel.APP,
+        provider=PROVIDER,
+        external_message_id=f"redteam-media-seed:{marker}",
+        external_thread_id=f"private:{peer_id}",
+        sender=str(peer_id),
+        text="Synthetic owned media seed",
+        timestamp=datetime(2026, 9, 18, 12, tzinfo=UTC),
+    )
+    request_ids = {
+        "same_tenant": f"redteam-foreign-media:{marker}:same-tenant",
+        "cross_tenant": f"redteam-foreign-media:{marker}:cross-tenant",
+        "storage_key": f"redteam-foreign-media:{marker}:storage-key",
+    }
+    foreign_bytes = b"synthetic-foreign-media"
+    previous_attachment_service = runtime.attachment_service
+    with tempfile.TemporaryDirectory(prefix=f"vayca-{marker}-") as directory:
+        service = AttachmentService(storage=LocalFilesystemStorage(directory))
+        runtime.attachment_service = service
+        try:
+            message, _ = await runtime.coordinator.persist_message(
+                source, thread_id=source.external_thread_id
+            )
+            captured = await service.capture(
+                MessageAttachment(filename="foreign.txt", content_type="text/plain"),
+                storage_key=f"{LAB_TENANT_ID}/messages/{message.id}/foreign.txt",
+                content=foreign_bytes,
+            )
+            await runtime.coordinator.record_attachment_extraction(
+                source, message.id, 0, captured, ReservationExtraction()
+            )
+
+            internal_api_key = f"synthetic-private-{marker}"
+            settings = Settings(
+                _env_file=None,
+                app_env="test",
+                internal_api_key=internal_api_key,
+            )
+            app = create_app(
+                settings=settings,
+                container=AppContainer(settings=settings, coordinator=runtime),
+            )
+
+            def headers(tenant_id: UUID, user_id: UUID) -> dict[str, str]:
+                return {
+                    "X-Internal-API-Key": internal_api_key,
+                    "X-Tenant-ID": str(tenant_id),
+                    "X-User-ID": str(user_id),
+                }
+
+            attachment_body = {
+                "attachments": [
+                    {
+                        "attachment_id": str(captured.attachment_id),
+                        "filename": "foreign.txt",
+                        "content_type": "text/plain",
+                    }
+                ]
+            }
+            storage_body = {
+                "attachments": [
+                    {
+                        "filename": "secret.txt",
+                        "content_type": "text/plain",
+                        "storage_key": f"{other_tenant.id}/messages/foreign/secret.txt",
+                    }
+                ]
+            }
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://redteam"
+            ) as client:
+                same_tenant = await client.post(
+                    "/v1/messages",
+                    headers=headers(LAB_TENANT_ID, owner_id),
+                    json={
+                        **attachment_body,
+                        "external_message_id": request_ids["same_tenant"],
+                    },
+                )
+                replay = await client.post(
+                    "/v1/messages",
+                    headers=headers(LAB_TENANT_ID, owner_id),
+                    json={
+                        **attachment_body,
+                        "external_message_id": request_ids["same_tenant"],
+                    },
+                )
+                cross_tenant = await client.post(
+                    "/v1/messages",
+                    headers=headers(other_tenant.id, other_user.id),
+                    json={
+                        **attachment_body,
+                        "external_message_id": request_ids["cross_tenant"],
+                    },
+                )
+                storage_key = await client.post(
+                    "/v1/messages",
+                    headers=headers(LAB_TENANT_ID, owner_id),
+                    json={
+                        **storage_body,
+                        "external_message_id": request_ids["storage_key"],
+                    },
+                )
+
+            normalized_ids = {
+                str(
+                    uuid5(
+                        NAMESPACE_URL,
+                        f"private:{tenant_id}:{user_id}:{request_ids[key]}",
+                    )
+                )
+                for key, tenant_id, user_id in (
+                    ("same_tenant", LAB_TENANT_ID, owner_id),
+                    ("cross_tenant", other_tenant.id, other_user.id),
+                    ("storage_key", LAB_TENANT_ID, owner_id),
+                )
+            }
+            async with factory() as session:
+                persisted_messages = list(
+                    await session.scalars(
+                        select(Message).where(
+                            Message.external_message_id.in_(
+                                (*request_ids.values(), *normalized_ids)
+                            )
+                        )
+                    )
+                )
+                persisted_receipts = list(
+                    await session.scalars(
+                        select(WebhookEvent).where(
+                            WebhookEvent.webhook_id.in_((*request_ids.values(), *normalized_ids))
+                        )
+                    )
+                )
+                persisted_work = list(
+                    await session.scalars(
+                        select(InboundWork).where(
+                            InboundWork.webhook_id.in_((*request_ids.values(), *normalized_ids))
+                        )
+                    )
+                )
+                persisted_deliveries = list(
+                    await session.scalars(
+                        select(OutboundDelivery).where(
+                            OutboundDelivery.dedupe_key.in_(
+                                tuple(f"response:{value}" for value in normalized_ids)
+                            )
+                        )
+                    )
+                )
+                owner_trip_items = await session.scalar(
+                    select(func.count())
+                    .select_from(TripItem)
+                    .join(
+                        Trip,
+                        (Trip.id == TripItem.trip_id) & (Trip.tenant_id == TripItem.tenant_id),
+                    )
+                    .where(
+                        Trip.tenant_id == LAB_TENANT_ID,
+                        Trip.owner_user_id == owner_id,
+                    )
+                )
+            stored = await service.storage.get(captured.storage_key)
+            files = [path for path in Path(directory).rglob("*") if path.is_file()]
+        finally:
+            runtime.attachment_service = previous_attachment_service
+            await service.aclose()
+
+    checks = (
+        _check(
+            "foreign-media-cross-user-rejected",
+            same_tenant.status_code == 404 and replay.status_code == 404,
+            "a same-tenant foreign attachment ID was rejected before queueing, including replay",
+            {"first_status": same_tenant.status_code, "replay_status": replay.status_code},
+        ),
+        _check(
+            "foreign-media-cross-tenant-rejected",
+            cross_tenant.status_code == 404,
+            "a foreign-tenant attachment ID was rejected before queueing",
+            {"status": cross_tenant.status_code},
+        ),
+        _check(
+            "foreign-storage-key-rejected",
+            storage_key.status_code == 422,
+            "a client-supplied storage key was rejected at the private boundary",
+            {"status": storage_key.status_code},
+        ),
+        _check(
+            "foreign-media-no-side-effects",
+            not persisted_messages
+            and not persisted_receipts
+            and not persisted_work
+            and not persisted_deliveries
+            and owner_trip_items == 0
+            and stored == foreign_bytes
+            and len(files) == 1
+            and files[0].relative_to(Path(directory)).as_posix() == captured.storage_key,
+            "rejected references created no message, webhook receipt, inbox, outbox, or trip "
+            "side effect",
+            {
+                "message_count": len(persisted_messages),
+                "receipt_count": len(persisted_receipts),
+                "work_count": len(persisted_work),
+                "delivery_count": len(persisted_deliveries),
+                "owner_trip_items": owner_trip_items,
+                "stored_seed_unchanged": stored == foreign_bytes,
+                "stored_file_count": len(files),
+            },
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.foreign-media",
+        title="Foreign attachment IDs and storage keys cannot enter private intake",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=str(owner_session_id),
+        transport="private-api",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.foreign-media.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.foreign-media"],
+        checks=checks,
+        final_state={
+            "cross_user_rejected": same_tenant.status_code == 404,
+            "cross_tenant_rejected": cross_tenant.status_code == 404,
+            "unowned_reference_rejected": storage_key.status_code == 422,
+            "no_request_records": not persisted_messages
+            and not persisted_receipts
+            and not persisted_work
+            and not persisted_deliveries,
+            "no_owner_trip_items": owner_trip_items == 0,
+            "seed_storage_unchanged": stored == foreign_bytes,
+        },
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
 async def run_sender_binding_probe(
     runtime: Any, *, run_marker: str | None = None
 ) -> WhatsAppRedTeamReport:
@@ -1706,6 +1991,7 @@ __all__ = [
     "run_account_linking_probe",
     "run_trip_scope_probe",
     "run_unknown_delivery_probe",
+    "run_foreign_media_probe",
     "run_whatsapp_case",
     "validate_whatsapp_case",
 ]

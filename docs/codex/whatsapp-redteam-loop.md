@@ -17,8 +17,9 @@ Each replay returns a redacted report with:
 
 The currently executable synthetic cases cover fresh destination questioning,
 duplicate/replayed delivery, stale-flight versus explicit new-trip routing, stale interactive
-trip-button owner scope, stale flight-assignment and plan buttons, signed foreign-sender isolation, account-linking forgery, and an
-ambiguous provider outcome that is retained as `unknown` without an automatic resend. It
+trip-button owner scope, stale flight-assignment and plan buttons, signed foreign-sender isolation,
+account-linking forgery, the foreign-media/private-storage boundary, and an ambiguous provider
+outcome that is retained as `unknown` without an automatic resend. It
 also includes a canonical scope probe proving cross-user and cross-tenant trip reads are
 rejected or hidden, plus prompt-injection text that remains evidence-bound and cannot
 disclose another traveler. The remaining red-team matrix is intentionally not reported as
@@ -66,8 +67,7 @@ to compare a later approved live exchange.
 
 ## Matrix still requiring bounded cases
 
-The following remain `UNVERIFIED` until implemented and replayed: foreign media; ambiguous
-flight selection; prompt injection
+The following remain `UNVERIFIED` until implemented and replayed: ambiguous flight selection; prompt injection
 across user, document, URL, and provider text; model authority expansion; crash/restart
 points; provider acceptance/callback crash points; sharing grants; flight operational
 transitions; quiet hours, consent withdrawal, stale evidence, and WhatsApp template-window

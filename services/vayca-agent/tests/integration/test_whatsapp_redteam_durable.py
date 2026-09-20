@@ -8,6 +8,7 @@ from evals.whatsapp_redteam import (
     RedTeamStatus,
     load_whatsapp_cases,
     run_account_linking_probe,
+    run_foreign_media_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
     run_unknown_delivery_probe,
@@ -321,6 +322,29 @@ async def test_stale_plan_button_is_rejected_through_signed_ingress(engine):  # 
             )
             == 1
         )
+
+
+@pytest.mark.asyncio
+async def test_foreign_media_probe_rejects_unowned_attachment_and_storage_key(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+
+    report = await run_foreign_media_probe(runtime, run_marker="redteam-foreign-media-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.transport == "private-api"
+    assert report.jobs == ()
+    assert report.deliveries == ()
+    assert report.final_state == {
+        "cross_user_rejected": True,
+        "cross_tenant_rejected": True,
+        "unowned_reference_rejected": True,
+        "no_request_records": True,
+        "no_owner_trip_items": True,
+        "seed_storage_unchanged": True,
+    }
+    assert report.regression_test.endswith(
+        "::test_foreign_media_probe_rejects_unowned_attachment_and_storage_key"
+    )
 
 
 @pytest.mark.asyncio
