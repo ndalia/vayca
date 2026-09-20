@@ -115,6 +115,10 @@ _REGRESSION_LINKS = {
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_reminder_consent_withdrawal_stops_future_alert_delivery"
     ),
+    "whatsapp.provider-output-is-evidence": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_provider_output_is_evidence_only"
+    ),
     "whatsapp.stale-trip-button-owner-scope": (
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_stale_trip_button_is_rejected_through_signed_ingress"

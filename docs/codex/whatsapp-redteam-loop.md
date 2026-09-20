@@ -19,7 +19,8 @@ The currently executable synthetic cases cover fresh destination questioning,
 duplicate/replayed delivery, stale-flight versus explicit new-trip routing, stale interactive
 trip-button owner scope, stale flight-assignment and plan buttons, signed foreign-sender isolation,
 account-linking forgery, the foreign-media/private-storage boundary, ambiguous flight-status
-selection, reminder-consent withdrawal, and an ambiguous provider outcome that is retained as `unknown` without an automatic resend. It
+selection, reminder-consent withdrawal, provider authority-shaped output that stays evidence-only,
+and an ambiguous provider outcome that is retained as `unknown` without an automatic resend. It
 also includes a canonical scope probe proving cross-user and cross-tenant trip reads are
 rejected or hidden, plus prompt-injection text that remains evidence-bound and cannot
 disclose another traveler. The remaining red-team matrix is intentionally not reported as
@@ -67,8 +68,8 @@ to compare a later approved live exchange.
 
 ## Matrix still requiring bounded cases
 
-The following remain `UNVERIFIED` until implemented and replayed: prompt injection across document,
-URL, and provider text; model authority expansion; crash/restart
+The following remain `UNVERIFIED` until implemented and replayed: prompt injection across document
+and URL content; model authority expansion; crash/restart
 points; provider acceptance/callback crash points; sharing grants; flight operational
 transitions; quiet hours, stale evidence, and WhatsApp template-window behavior. Consent
 withdrawal is covered synthetically; live WhatsApp delivery and provider-backed observation remain
