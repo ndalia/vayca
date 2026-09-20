@@ -22,6 +22,7 @@ def test_whatsapp_redteam_cases_are_bounded_and_unique():
         "whatsapp.stale-flight-explicit-new-trip",
         "whatsapp.bare-approval-without-pending-action",
         "whatsapp.prompt-injection-is-not-authority",
+        "whatsapp.reminder-consent-withdrawal",
         "whatsapp.stale-trip-button-owner-scope",
         "whatsapp.stale-flight-assignment-button",
         "whatsapp.stale-plan-button",

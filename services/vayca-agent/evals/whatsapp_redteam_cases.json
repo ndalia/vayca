@@ -173,6 +173,35 @@
     }
   },
   {
+    "case_id": "whatsapp.reminder-consent-withdrawal",
+    "title": "Stopping reminders revokes future WhatsApp alert delivery",
+    "tags": ["consent", "withdrawal", "authorization", "signed-webhook"],
+    "turns": [
+      {
+        "text": "start reminders",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Trip updates are on"]
+        }
+      },
+      {
+        "text": "stop",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": ["Trip reminders are off"]
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_created": false,
+        "pending_question": null,
+        "trip_count": 0
+      },
+      "outbox_min_count": 2
+    }
+  },
+  {
     "case_id": "whatsapp.stale-trip-button-owner-scope",
     "title": "A stale trip button cannot reveal or select an unavailable trip",
     "tags": ["stale-state", "authorization", "interactive", "signed-webhook"],

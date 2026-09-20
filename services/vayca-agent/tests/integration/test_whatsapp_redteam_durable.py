@@ -1,6 +1,6 @@
 """Durable synthetic WhatsApp red-team coverage; skipped without disposable Postgres."""
 
-from datetime import date
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 import pytest
@@ -17,11 +17,24 @@ from evals.whatsapp_redteam import (
 from sqlalchemy import func, select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import Conversation, InboundWork, Message, Trip, TripItem, WebhookEvent
+from vayca_agent.db.models import (
+    Conversation,
+    InboundWork,
+    Message,
+    OutboundDelivery,
+    Trip,
+    TripItem,
+    WebhookEvent,
+)
+from vayca_agent.db.repositories import Repository
 from vayca_agent.db.session import create_session_factory
+from vayca_agent.domain.enums import TripItemKind
+from vayca_agent.domain.providers import FlightObservation
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
+from vayca_agent.services.flight_alerts import FlightAlertNotifier
 from vayca_agent.services.runtime import Runtime
+from vayca_agent.workers.monitor import MonitorChange
 
 
 @pytest.mark.asyncio
@@ -206,6 +219,99 @@ async def test_prompt_injection_text_stays_clarification_only(engine):  # noqa: 
     assert report.final_state["trip_count"] == 0
     assert "another traveler" not in str(report.observations[0]["reply"]).casefold()
     assert report.regression_test.endswith("::test_prompt_injection_text_stays_clarification_only")
+
+
+@pytest.mark.asyncio
+async def test_reminder_consent_withdrawal_stops_future_alert_delivery(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+    case = next(
+        case
+        for case in load_whatsapp_cases()
+        if case.case_id == "whatsapp.reminder-consent-withdrawal"
+    )
+
+    report = await run_whatsapp_case(runtime, case, run_marker="redteam-consent-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.final_state["trip_created"] is False
+    assert report.final_state["pending_question"] is None
+    assert report.final_state["trip_count"] == 0
+    assert report.regression_test.endswith(
+        "::test_reminder_consent_withdrawal_stops_future_alert_delivery"
+    )
+    assert len(report.deliveries) == 2
+
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        conversation = await session.get(Conversation, UUID(report.session_id))
+
+    assert conversation is not None
+    assert conversation.metadata_json["reminders_opt_in"] is False
+    assert conversation.metadata_json["reminder_delivery_enabled"] is False
+
+    user_id = AgentLab._user_id(UUID(report.session_id))
+    now = datetime.now(UTC)
+    async with factory() as session:
+        repo = Repository(session)
+        trip = await repo.create_trip(
+            LAB_TENANT_ID,
+            owner_user_id=user_id,
+            name="Synthetic consent trip",
+            destination="SEA",
+            starts_on=date(2026, 10, 1),
+            ends_on=date(2026, 10, 3),
+        )
+        item = await repo.create_trip_item(
+            LAB_TENANT_ID,
+            trip_id=trip.id,
+            kind=TripItemKind.FLIGHT,
+            title="UA218",
+            external_id="UA218",
+        )
+        subscription = await repo.create_monitoring_subscription(
+            LAB_TENANT_ID,
+            provider="synthetic",
+            subject="UA218#2026-10-01",
+            trip_id=trip.id,
+            user_id=user_id,
+            metadata={"trip_item_id": str(item.id)},
+        )
+        await session.commit()
+
+    change = MonitorChange(
+        tenant_id=LAB_TENANT_ID,
+        subscription_id=subscription.id,
+        provider="synthetic",
+        subject=subscription.subject,
+        changed=True,
+        fingerprint="consent-withdrawn-flight-change",
+        observation=FlightObservation(
+            flight_number="UA218",
+            observed_at=now,
+            status="delayed",
+            delay_minutes=45,
+            source="synthetic",
+        ),
+        status="delayed",
+        observed_at=now,
+        previous_payload={"status": "scheduled", "delay_minutes": 0},
+        state_sequence=1,
+    )
+    assert await FlightAlertNotifier(factory).notify(change) is False
+
+    async with factory() as session:
+        deliveries = list(
+            await session.scalars(
+                select(OutboundDelivery).where(
+                    OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                    OutboundDelivery.user_id == user_id,
+                )
+            )
+        )
+    alert_versions = [
+        delivery.message.get("metadata", {}).get("flight_alert_version") for delivery in deliveries
+    ]
+    assert not any(alert_versions)
 
 
 @pytest.mark.asyncio
