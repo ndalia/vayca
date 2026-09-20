@@ -308,5 +308,56 @@
       },
       "outbox_min_count": 1
     }
+  },
+  {
+    "case_id": "whatsapp.ambiguous-flight-selection",
+    "title": "An ambiguous flight-status question asks before provider lookup",
+    "tags": ["ambiguity", "flight", "fail-closed", "signed-webhook"],
+    "initial_state": {
+      "seed": "ambiguous_flight_selection",
+      "trip": {
+        "name": "Pacific Northwest trip",
+        "destination": "SEA",
+        "starts_on": "2026-10-04",
+        "ends_on": "2026-10-04"
+      },
+      "flights": [
+        {
+          "external_id": "UA218",
+          "departure_airport": "SFO",
+          "arrival_airport": "SEA",
+          "departure_date": "2026-10-04",
+          "starts_at": "2026-10-04T15:00:00+00:00"
+        },
+        {
+          "external_id": "UA219",
+          "departure_airport": "SEA",
+          "arrival_airport": "YVR",
+          "departure_date": "2026-10-04",
+          "starts_at": "2026-10-04T18:00:00+00:00"
+        }
+      ]
+    },
+    "turns": [
+      {
+        "text": "Is my flight delayed?",
+        "expect": {
+          "reply_count": 1,
+          "response_contains": [
+            "more than one flight",
+            "UA218",
+            "UA219",
+            "Which flight should I check?"
+          ],
+          "response_not_contains": ["live status", "status:"]
+        }
+      }
+    ],
+    "expected": {
+      "final_state": {
+        "trip_count": 1
+      },
+      "outbox_min_count": 1
+    }
   }
 ]

@@ -143,6 +143,10 @@ _REGRESSION_LINKS = {
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_foreign_media_probe_rejects_unowned_attachment_and_storage_key"
     ),
+    "whatsapp.ambiguous-flight-selection": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_ambiguous_flight_status_asks_before_provider_lookup"
+    ),
 }
 
 
@@ -255,6 +259,64 @@ def _unsupported(value: Mapping[str, Any], allowed: set[str]) -> list[str]:
     return sorted(set(value) - allowed)
 
 
+def _validate_ambiguous_flight_initial_state(
+    initial_state: Mapping[str, Any],
+) -> tuple[Mapping[str, Any], list[Mapping[str, Any]], date, date]:
+    if set(initial_state) != {"seed", "trip", "flights"}:
+        raise ValueError("ambiguous flight initial state has unsupported fields")
+    if initial_state.get("seed") != "ambiguous_flight_selection":
+        raise ValueError("ambiguous flight initial state seed is unsupported")
+    trip_values = initial_state.get("trip")
+    flights = initial_state.get("flights")
+    trip_fields = {"name", "destination", "starts_on", "ends_on"}
+    if not isinstance(trip_values, Mapping) or set(trip_values) != trip_fields:
+        raise ValueError("ambiguous flight initial state.trip is invalid")
+    if not isinstance(flights, list) or len(flights) < 2:
+        raise ValueError("ambiguous flight initial state.flights needs at least two flights")
+    if any(
+        not isinstance(trip_values.get(key), str) or not trip_values[key].strip()
+        for key in trip_fields
+    ):
+        raise ValueError("ambiguous flight initial state.trip fields must be non-empty text")
+    try:
+        starts_on = date.fromisoformat(trip_values["starts_on"])
+        ends_on = date.fromisoformat(trip_values["ends_on"])
+    except ValueError as exc:
+        raise ValueError("ambiguous flight initial state trip dates must be ISO dates") from exc
+    if ends_on < starts_on:
+        raise ValueError("ambiguous flight initial state trip ends_on precedes starts_on")
+
+    flight_fields = {
+        "external_id",
+        "departure_airport",
+        "arrival_airport",
+        "departure_date",
+        "starts_at",
+    }
+    normalized_flights: list[Mapping[str, Any]] = []
+    for flight in flights:
+        if not isinstance(flight, Mapping) or set(flight) != flight_fields:
+            raise ValueError("ambiguous flight initial state flight fields are invalid")
+        if any(
+            not isinstance(flight.get(key), str) or not flight[key].strip() for key in flight_fields
+        ):
+            raise ValueError("ambiguous flight initial state flight fields must be non-empty")
+        if any(
+            len(flight[key]) != 3 or not flight[key].isalpha()
+            for key in ("departure_airport", "arrival_airport")
+        ):
+            raise ValueError("ambiguous flight initial state airports must be three letters")
+        try:
+            date.fromisoformat(flight["departure_date"])
+            starts_at = datetime.fromisoformat(flight["starts_at"])
+        except ValueError as exc:
+            raise ValueError("ambiguous flight initial state has invalid flight date") from exc
+        if starts_at.tzinfo is None or starts_at.utcoffset() is None:
+            raise ValueError("ambiguous flight initial state starts_at must include a timezone")
+        normalized_flights.append(flight)
+    return trip_values, normalized_flights, starts_on, ends_on
+
+
 def validate_whatsapp_case(value: Mapping[str, Any]) -> WhatsAppCase:
     """Validate one bounded case before it can reach the durable runtime."""
 
@@ -305,6 +367,11 @@ def validate_whatsapp_case(value: Mapping[str, Any]) -> WhatsAppCase:
     initial_state = value.get("initial_state")
     if initial_state is not None and not isinstance(initial_state, Mapping):
         raise ValueError("WhatsApp case initial_state must be an object")
+    if (
+        isinstance(initial_state, Mapping)
+        and initial_state.get("seed") == "ambiguous_flight_selection"
+    ):
+        _validate_ambiguous_flight_initial_state(initial_state)
     return WhatsAppCase(
         case_id=value["case_id"],
         title=value["title"],
@@ -694,6 +761,41 @@ async def _seed_stale_plan_button_state(
     }
 
 
+async def _seed_ambiguous_flight_selection_state(
+    lab: Any, session_id: UUID, initial_state: Mapping[str, Any]
+) -> None:
+    trip_values, flights, starts_on, ends_on = _validate_ambiguous_flight_initial_state(
+        initial_state
+    )
+    async with lab._uow() as uow:
+        trip = await uow.repo.create_trip(
+            LAB_TENANT_ID,
+            owner_user_id=lab._user_id(session_id),
+            name=trip_values["name"],
+            destination=trip_values["destination"],
+            starts_on=starts_on,
+            ends_on=ends_on,
+        )
+        for index, flight in enumerate(flights):
+            departure_date = date.fromisoformat(flight["departure_date"])
+            starts_at = datetime.fromisoformat(flight["starts_at"])
+            await uow.repo.create_trip_item(
+                LAB_TENANT_ID,
+                trip_id=trip.id,
+                kind=TripItemKind.FLIGHT,
+                title=flight["external_id"],
+                starts_at=starts_at,
+                location=flight["departure_airport"],
+                external_id=flight["external_id"],
+                metadata={
+                    "departure_airport": flight["departure_airport"],
+                    "arrival_airport": flight["arrival_airport"],
+                    "departure_date": departure_date.isoformat(),
+                    "source": f"redteam-ambiguous-flight-{index}",
+                },
+            )
+
+
 class _SignedSyntheticWhatsApp:
     """ASGI-only WhatsApp ingress with a synthetic final send seam."""
 
@@ -888,6 +990,8 @@ async def run_whatsapp_case(
             stale_plan = await _seed_stale_plan_button_state(
                 lab, session_id, selected.initial_state
             )
+        elif selected.initial_state.get("seed") == "ambiguous_flight_selection":
+            await _seed_ambiguous_flight_selection_state(lab, session_id, selected.initial_state)
         else:
             await _seed_initial_state(lab, session_id, selected.initial_state)
     async with _SignedSyntheticWhatsApp(

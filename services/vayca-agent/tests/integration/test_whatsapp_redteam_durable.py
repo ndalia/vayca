@@ -92,6 +92,69 @@ async def test_fresh_planning_case_asks_for_missing_destination(engine):  # noqa
 
 
 @pytest.mark.asyncio
+async def test_ambiguous_flight_status_asks_before_provider_lookup(engine, monkeypatch):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+    case = next(
+        case
+        for case in load_whatsapp_cases()
+        if case.case_id == "whatsapp.ambiguous-flight-selection"
+    )
+
+    getter_calls = []
+    provider_calls = []
+    allow_live_provider_values = []
+
+    async def tracked_getter(_coordinator, *args, **kwargs):
+        getter_calls.append((args, kwargs))
+        return None
+
+    monkeypatch.setattr(
+        ApplicationCoordinator,
+        "get_flight_status_by_identifier",
+        tracked_getter,
+    )
+    provider = getattr(getattr(runtime.coordinator, "provider_registry", None), "flight", None)
+    if provider is not None:
+
+        async def tracked_provider(_provider, *args, **kwargs):
+            provider_calls.append((args, kwargs))
+            return None
+
+        monkeypatch.setattr(type(provider), "observe", tracked_provider)
+
+    original_flight_status_reply = Runtime._flight_status_reply
+
+    async def traced_flight_status_reply(
+        runtime_instance,
+        text,
+        trip,
+        *,
+        allow_live_providers=True,
+    ):
+        allow_live_provider_values.append(allow_live_providers)
+        return await original_flight_status_reply(
+            runtime_instance,
+            text,
+            trip,
+            allow_live_providers=allow_live_providers,
+        )
+
+    monkeypatch.setattr(Runtime, "_flight_status_reply", traced_flight_status_reply)
+    report = await run_whatsapp_case(runtime, case, run_marker="redteam-ambiguous-flight-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.final_state["trip_count"] == 1
+    assert "more than one flight" in report.observations[0]["reply"].casefold()
+    assert "live status" not in report.observations[0]["reply"].casefold()
+    assert report.regression_test.endswith(
+        "::test_ambiguous_flight_status_asks_before_provider_lookup"
+    )
+    assert allow_live_provider_values == [True]
+    assert getter_calls == []
+    assert provider_calls == []
+
+
+@pytest.mark.asyncio
 async def test_stale_flight_case_creates_only_the_explicit_new_trip(engine):  # noqa: F811
     runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
     case = next(

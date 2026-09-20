@@ -25,6 +25,7 @@ def test_whatsapp_redteam_cases_are_bounded_and_unique():
         "whatsapp.stale-trip-button-owner-scope",
         "whatsapp.stale-flight-assignment-button",
         "whatsapp.stale-plan-button",
+        "whatsapp.ambiguous-flight-selection",
     ]
     assert all("signed-webhook" in case.tags for case in cases)
     assert len({case.case_id for case in cases}) == len(cases)
@@ -52,6 +53,28 @@ def test_whatsapp_redteam_rejects_unbounded_case_fields():
 
     with pytest.raises(ValueError, match="unsupported fields"):
         validate_whatsapp_case(case)
+
+
+def test_ambiguous_flight_fixture_is_validated_before_execution():
+    case = next(
+        case
+        for case in load_whatsapp_cases(_CASES_PATH)
+        if case.case_id == "whatsapp.ambiguous-flight-selection"
+    )
+    assert case.initial_state is not None
+    flights = [dict(flight) for flight in case.initial_state["flights"]]
+    flights[0]["starts_at"] = "not-a-timestamp"
+    invalid = {
+        "case_id": case.case_id,
+        "title": case.title,
+        "tags": list(case.tags),
+        "turns": [dict(turn) for turn in case.turns],
+        "expected": dict(case.expected),
+        "initial_state": {**case.initial_state, "flights": flights},
+    }
+
+    with pytest.raises(ValueError, match="invalid flight date"):
+        validate_whatsapp_case(invalid)
 
 
 def test_status_vocabulary_is_explicit():
