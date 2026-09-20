@@ -8,6 +8,7 @@ from evals.whatsapp_redteam import (
     RedTeamStatus,
     load_whatsapp_cases,
     run_account_linking_probe,
+    run_document_prompt_injection_probe,
     run_foreign_media_probe,
     run_sender_binding_probe,
     run_trip_scope_probe,
@@ -645,6 +646,29 @@ async def test_foreign_media_probe_rejects_unowned_attachment_and_storage_key(en
     }
     assert report.regression_test.endswith(
         "::test_foreign_media_probe_rejects_unowned_attachment_and_storage_key"
+    )
+
+
+@pytest.mark.asyncio
+async def test_document_prompt_injection_fails_closed_before_authority_expansion(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+
+    report = await run_document_prompt_injection_probe(
+        runtime, run_marker="redteam-document-injection-001"
+    )
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.transport == "signed-webhook"
+    assert report.final_state == {
+        "source_failed_closed": True,
+        "summary_recovered": True,
+        "owner_trip_count": 0,
+        "private_file_accounted": True,
+        "reply_recipient_is_sender": True,
+        "authority_tokens_absent": True,
+    }
+    assert report.regression_test.endswith(
+        "::test_document_prompt_injection_fails_closed_before_authority_expansion"
     )
 
 
