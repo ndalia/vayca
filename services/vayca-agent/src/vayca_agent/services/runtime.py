@@ -655,41 +655,84 @@ class Runtime:
             else []
         )
         requested = _flight_code(text)
-        item = next(
-            (
-                candidate
-                for candidate in items
-                if requested
-                and requested
-                in {
-                    str(candidate.get("external_id") or "").replace(" ", "").upper(),
-                    str(candidate.get("title") or "").replace(" ", "").upper(),
-                }
-            ),
-            None,
-        )
-        item = item or next((candidate for candidate in items if candidate.get("starts_at")), None)
-        if item is None:
+        if not items:
             return "I have no flight legs recorded for this trip yet."
+        requested_date, invalid_requested_date = _flight_date(text)
+        if invalid_requested_date:
+            return (
+                "I couldn't parse that departure date. "
+                "Send it as YYYY-MM-DD so I can check the right flight."
+            )
+        matches = [
+            candidate
+            for candidate in items
+            if requested
+            and requested
+            in {
+                str(candidate.get("external_id") or "").replace(" ", "").upper(),
+                str(candidate.get("title") or "").replace(" ", "").upper(),
+            }
+        ]
+        if requested_date is not None:
+            matches = [
+                candidate
+                for candidate in (matches if requested else items)
+                if _item_departure_date(candidate) == requested_date
+            ]
+        if requested:
+            if len(matches) != 1:
+                return _flight_selection_reply(
+                    matches or items,
+                    requested=requested,
+                    requested_date=requested_date,
+                    matched=bool(matches),
+                )
+            item = matches[0]
+        elif requested_date is not None:
+            if len(matches) != 1:
+                return _flight_selection_reply(
+                    matches or items,
+                    requested=None,
+                    requested_date=requested_date,
+                    matched=bool(matches),
+                )
+            item = matches[0]
+        elif len(matches) == 1:
+            item = matches[0]
+        elif len(items) == 1:
+            item = items[0]
+        else:
+            return _flight_selection_reply(items, requested=None)
         label = _item_label(item)
+        identifier = _flight_code(label)
+        if identifier is None:
+            return (
+                f"✈️ I have {label}, but I need its flight number before checking live status. "
+                "Send the airline code and number."
+            )
+        departure_date = _item_departure_date(item)
+        if departure_date is None:
+            return (
+                f"✈️ I have {label}, but I need its departure date before checking live status. "
+                "Send the date as YYYY-MM-DD."
+            )
         if not allow_live_providers:
             return (
                 f"✈️ {label} live status is disabled in this synthetic mock run. "
                 "Stored trip details are unchanged."
             )
         observation = None
-        departure_date = _item_departure_date(item)
         service_getter = getattr(self.coordinator, "get_flight_status_by_identifier", None)
         if callable(service_getter) and departure_date is not None:
             try:
-                observation = await service_getter(label, departure_date=departure_date)
+                observation = await service_getter(identifier, departure_date=departure_date)
             except Exception:
                 observation = None
         if observation is None:
             provider = getattr(getattr(self.coordinator, "provider_registry", None), "flight", None)
             if provider is not None:
                 try:
-                    observation = await provider.observe(label, departure_date=departure_date)
+                    observation = await provider.observe(identifier, departure_date=departure_date)
                 except Exception:
                     observation = None
         origin, destination = _item_route_values(item)
@@ -1434,11 +1477,58 @@ def _query_intent(text: str) -> str | None:
 
 
 _FLIGHT_CODE = re.compile(r"\b([A-Z]{2,3})\s*[- ]?\s*(\d{1,4})\b", re.IGNORECASE)
+_FLIGHT_DATE = re.compile(r"\b20\d{2}-\d{2}-\d{2}\b")
 
 
 def _flight_code(text: str) -> str | None:
-    match = _FLIGHT_CODE.search(text)
-    return f"{match.group(1).upper()}{match.group(2)}" if match else None
+    date_starts = {match.start() for match in _FLIGHT_DATE.finditer(text)}
+    for match in _FLIGHT_CODE.finditer(text):
+        if any(match.start() <= start < match.end() for start in date_starts):
+            continue
+        return f"{match.group(1).upper()}{match.group(2)}"
+    return None
+
+
+def _flight_date(text: str) -> tuple[date | None, bool]:
+    match = _FLIGHT_DATE.search(text)
+    if match is None:
+        return None, False
+    try:
+        return date.fromisoformat(match.group(0)), False
+    except ValueError:
+        return None, True
+
+
+def _flight_selection_reply(
+    items: list[Mapping[str, object]],
+    *,
+    requested: str | None,
+    requested_date: date | None = None,
+    matched: bool | None = None,
+) -> str:
+    if requested_date is not None and matched is False:
+        target = f"{requested} on {requested_date}" if requested else str(requested_date)
+        prompt = f"I couldn't match a flight for {target} on this trip."
+    elif requested and matched is False:
+        prompt = f"I couldn't match {requested} to a flight on this trip."
+    elif requested_date is not None:
+        prompt = f"I found more than one flight on {requested_date} on this trip."
+    elif requested:
+        prompt = f"I found more than one {requested} on this trip."
+    else:
+        prompt = "I found more than one flight on this trip."
+    lines = [f"✈️ {prompt}", "Which flight should I check?"]
+    for index, item in enumerate(items, start=1):
+        details = [_item_label(item)]
+        route = _item_route(item)
+        departure_date = _item_departure_date(item)
+        if route:
+            details.append(route)
+        if departure_date is not None:
+            details.append(departure_date.isoformat())
+        lines.append(f"{index}. {' · '.join(details)}")
+    lines.append("Reply with the flight number and date if needed.")
+    return "\n".join(lines)
 
 
 def _airport_code(text: str) -> str | None:

@@ -357,6 +357,7 @@ class Repository:
                 Conversation.provider == provider,
                 Conversation.channel == channel,
                 Conversation.external_thread_id == external_thread_id,
+                Conversation.status == "active",
             )
         )
         return result.scalar_one_or_none()
@@ -430,6 +431,7 @@ class Repository:
                 and conversation.owner_user_id == owner_user_id
                 and conversation.provider == provider
                 and conversation.channel == channel
+                and conversation.status == "active"
             ):
                 return conversation
         if external_thread_id:

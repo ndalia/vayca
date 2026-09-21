@@ -3,13 +3,23 @@
 import asyncio
 from datetime import UTC, datetime
 from decimal import Decimal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
+from sqlalchemy import select
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
-from vayca_agent.db.models import AgentRun, ModelCall
+from vayca_agent.db.models import (
+    AgentRun,
+    ChannelIdentity,
+    Conversation,
+    ModelCall,
+    OutboundDelivery,
+)
+from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import create_session_factory
+from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.services.agent_lab import LAB_TENANT_ID, AgentLab
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.inbox import process
@@ -126,6 +136,187 @@ async def test_mock_webhook_uses_the_durable_inbox_without_whatsapp(engine):  # 
     assert reset_again["transport"] == "mock-webhook"
     original_retry = await lab.reset_session(session_id)
     assert original_retry["session_id"] == reset["session_id"]
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_session_rejects_legacy_plus_alias_owned_by_another_user(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000002"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    other_user = uuid4()
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        await uow.repo.get_or_create_user(
+            LAB_TENANT_ID,
+            user_id=other_user,
+            display_name="Other synthetic traveler",
+        )
+        uow.session.add(
+            ChannelIdentity(
+                id=uuid4(),
+                tenant_id=LAB_TENANT_ID,
+                provider="whatsapp",
+                channel=Channel.WHATSAPP,
+                external_identity=f"+{sender}",
+                user_id=other_user,
+            )
+        )
+
+    with pytest.raises(TenantScopeError, match="already bound"):
+        await lab.configure_whatsapp_session(session_id, sender)
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_reset_preserves_signed_ingress_binding(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000003"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+
+    reset = await lab.reset_session(session_id)
+    reset_id = UUID(reset["session_id"])
+    assert reset_id != session_id
+    assert reset["transport"] == "mock-webhook"
+    with pytest.raises(ValueError, match="signed webhook ingress"):
+        await lab.send_message(reset_id, "Plan my trip")
+
+    async with factory() as session:
+        conversation = await session.get(Conversation, reset_id)
+        identity = await session.scalar(
+            select(ChannelIdentity).where(ChannelIdentity.id == conversation.channel_identity_id)
+        )
+    assert conversation.provider == "whatsapp"
+    assert conversation.channel is Channel.WHATSAPP
+    assert conversation.external_thread_id == sender
+    assert identity.user_id == lab._user_id(reset_id)
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_view_keeps_owner_scoped_graph_delivery(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000004"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+    user_id = lab._user_id(session_id)
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        now = datetime.now(UTC)
+        uow.session.add(
+            OutboundDelivery(
+                id=uuid4(),
+                tenant_id=LAB_TENANT_ID,
+                user_id=user_id,
+                provider="whatsapp",
+                dedupe_key="graph-scoped-delivery",
+                message={"thread_id": "scoped:graph", "text": "Graph reply"},
+                status="accepted",
+                attempts=1,
+                available_at=now,
+                expires_at=now,
+                external_message_id="graph-scoped-provider-id",
+            )
+        )
+
+    view = await lab.view(session_id)
+    assert any(delivery["status"] == "accepted" for delivery in view["deliveries"])
+
+
+@pytest.mark.asyncio
+async def test_reset_and_signed_webhook_do_not_deadlock(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000006"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+
+    envelope = IncomingEnvelope(
+        tenant_id=LAB_TENANT_ID,
+        user_id=lab._user_id(session_id),
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="concurrent-reset-webhook",
+        external_thread_id=sender,
+        sender=sender,
+        text="Plan my trip",
+        timestamp=datetime.now(UTC),
+    )
+    reset_result, webhook_result = await asyncio.wait_for(
+        asyncio.gather(
+            lab.reset_session(session_id),
+            runtime.coordinator.persist_message(envelope, thread_id=sender),
+            return_exceptions=True,
+        ),
+        timeout=5,
+    )
+
+    assert isinstance(reset_result, dict)
+    assert isinstance(webhook_result, tuple) or isinstance(webhook_result, TenantScopeError)
+
+
+@pytest.mark.asyncio
+async def test_reset_conversation_cannot_be_selected_by_explicit_id(engine):  # noqa: F811
+    factory = create_session_factory(engine)
+    runtime = Runtime(ApplicationCoordinator(factory), graph=None)
+    lab = AgentLab(runtime)
+    sender = "15550000005"
+    session_id = UUID(
+        (await lab.create_session("mock", transport="mock-webhook", mock_sender=sender))[
+            "session_id"
+        ]
+    )
+    await lab.configure_whatsapp_session(session_id, sender)
+    replacement = await lab.reset_session(session_id)
+    assert replacement["session_id"] != str(session_id)
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        assert (
+            await uow.repo.find_conversation_for_message(
+                LAB_TENANT_ID,
+                owner_user_id=lab._user_id(session_id),
+                provider="whatsapp",
+                channel=Channel.WHATSAPP,
+                conversation_id=session_id,
+            )
+            is None
+        )
+
+    envelope = IncomingEnvelope(
+        tenant_id=LAB_TENANT_ID,
+        user_id=lab._user_id(session_id),
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="stale-explicit-conversation",
+        external_thread_id=sender,
+        sender="fixture-sender",
+        text="Plan my trip",
+        timestamp=datetime.now(UTC),
+        metadata={"conversation_id": str(session_id)},
+    )
+    with pytest.raises(TenantScopeError, match="conversation is not in user scope"):
+        await runtime.coordinator.persist_message(envelope, thread_id=sender)
 
 
 @pytest.mark.asyncio

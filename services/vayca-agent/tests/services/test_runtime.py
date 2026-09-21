@@ -626,6 +626,302 @@ async def test_whatsapp_query_uses_sender_trip_and_provider_data() -> None:
 
 
 @pytest.mark.asyncio
+async def test_whatsapp_query_clarifies_before_choosing_ambiguous_flight() -> None:
+    class TrapFlightProvider:
+        def __init__(self):
+            self.calls = 0
+
+        async def observe(self, *_args, **_kwargs):
+            self.calls += 1
+            raise AssertionError("ambiguous flight query must not call the provider")
+
+    provider = TrapFlightProvider()
+
+    class QueryCoordinator(_MemoryCoordinator):
+        def __init__(self):
+            super().__init__()
+            self.provider_registry = SimpleNamespace(flight=provider)
+            self.status_calls = []
+
+        async def get_flight_status_by_identifier(self, label, *, departure_date):
+            self.status_calls.append((label, departure_date))
+            raise AssertionError("ambiguous flight query must not call the coordinator")
+
+        async def get_latest_trip(self, tenant_id, user_id):
+            return {
+                "trip": {
+                    "destination": "SEA",
+                    "starts_on": "2026-10-04",
+                    "ends_on": "2026-10-04",
+                },
+                "items": [
+                    {
+                        "kind": "flight",
+                        "external_id": "UA218",
+                        "starts_at": "2026-10-04T15:00:00+00:00",
+                        "metadata": {
+                            "departure_airport": "SFO",
+                            "arrival_airport": "SEA",
+                            "departure_date": "2026-10-04",
+                        },
+                    },
+                    {
+                        "kind": "flight",
+                        "external_id": "UA219",
+                        "starts_at": "2026-10-04T18:00:00+00:00",
+                        "metadata": {
+                            "departure_airport": "SEA",
+                            "arrival_airport": "YVR",
+                            "departure_date": "2026-10-04",
+                        },
+                    },
+                ],
+                "travelers": [],
+            }
+
+    coordinator = QueryCoordinator()
+    runtime = Runtime(coordinator, _CountingGraph())
+    envelope = _envelope(uuid4()).model_copy(
+        update={
+            "channel": Channel.WHATSAPP,
+            "provider": "whatsapp",
+            "text": "Is my flight delayed?",
+        }
+    )
+
+    result = await runtime.process_message(envelope, thread_id="ambiguous-flight-thread")
+
+    assert result["status"] == "completed"
+    assert "more than one flight" in coordinator.replies[0]
+    assert "UA218" in coordinator.replies[0]
+    assert "UA219" in coordinator.replies[0]
+    assert "Which flight should I check?" in coordinator.replies[0]
+    assert provider.calls == 0
+
+    unknown = envelope.model_copy(
+        update={
+            "external_message_id": "ambiguous-flight-unknown",
+            "text": "Is UA999 delayed?",
+        }
+    )
+    await runtime.process_message(unknown, thread_id="ambiguous-flight-thread")
+
+    assert "couldn't match UA999" in coordinator.replies[1]
+    assert provider.calls == 0
+    assert coordinator.status_calls == []
+
+    date_only = envelope.model_copy(
+        update={
+            "external_message_id": "ambiguous-flight-date",
+            "text": "Is my flight delayed on 2026-10-05?",
+        }
+    )
+    await runtime.process_message(date_only, thread_id="ambiguous-flight-thread")
+
+    assert "couldn't match a flight for 2026-10-05" in coordinator.replies[2]
+    assert "ON2026" not in coordinator.replies[2]
+    assert provider.calls == 0
+    assert coordinator.status_calls == []
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_query_uses_explicit_departure_date_to_select_flight() -> None:
+    class QueryCoordinator(_MemoryCoordinator):
+        def __init__(self):
+            super().__init__()
+            self.status_calls = []
+
+        async def get_latest_trip(self, tenant_id, user_id):
+            return {
+                "trip": {"destination": "SEA", "starts_on": "2026-10-04"},
+                "items": [
+                    {
+                        "kind": "flight",
+                        "external_id": "UA218",
+                        "starts_at": "2026-10-04T15:00:00+00:00",
+                        "metadata": {
+                            "departure_airport": "SFO",
+                            "arrival_airport": "SEA",
+                            "departure_date": "2026-10-04",
+                        },
+                    },
+                    {
+                        "kind": "flight",
+                        "external_id": "UA218",
+                        "starts_at": "2026-10-05T15:00:00+00:00",
+                        "metadata": {
+                            "departure_airport": "SFO",
+                            "arrival_airport": "SEA",
+                            "departure_date": "2026-10-05",
+                        },
+                    },
+                ],
+                "travelers": [],
+            }
+
+        async def get_flight_status_by_identifier(self, label, *, departure_date):
+            self.status_calls.append((label, departure_date))
+            return FlightObservation(
+                flight_number=label,
+                observed_at=datetime(2026, 10, 5, tzinfo=UTC),
+                status="on-time",
+                source="synthetic-flight-provider",
+            )
+
+    coordinator = QueryCoordinator()
+    runtime = Runtime(coordinator, _CountingGraph())
+    envelope = _envelope(uuid4()).model_copy(
+        update={
+            "channel": Channel.WHATSAPP,
+            "provider": "whatsapp",
+            "text": "Is UA218 delayed on 2026-10-05?",
+        }
+    )
+
+    result = await runtime.process_message(envelope, thread_id="dated-flight-thread")
+
+    assert result["status"] == "completed"
+    assert coordinator.status_calls == [("UA218", date(2026, 10, 5))]
+    assert "UA218 status: on-time" in coordinator.replies[0]
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_query_requires_departure_date_before_lookup() -> None:
+    class QueryCoordinator(_MemoryCoordinator):
+        def __init__(self):
+            super().__init__()
+            self.status_calls = []
+
+        async def get_latest_trip(self, tenant_id, user_id):
+            return {
+                "trip": {"destination": "SEA", "starts_on": "2026-10-04"},
+                "items": [{"kind": "flight", "external_id": "UA218"}],
+                "travelers": [],
+            }
+
+        async def get_flight_status_by_identifier(self, label, *, departure_date):
+            self.status_calls.append((label, departure_date))
+            raise AssertionError("undated flight must not call the coordinator")
+
+    coordinator = QueryCoordinator()
+    runtime = Runtime(coordinator, _CountingGraph())
+    envelope = _envelope(uuid4()).model_copy(
+        update={
+            "channel": Channel.WHATSAPP,
+            "provider": "whatsapp",
+            "text": "Is UA218 delayed?",
+        }
+    )
+
+    result = await runtime.process_message(envelope, thread_id="undated-flight-thread")
+
+    assert result["status"] == "completed"
+    assert "need its departure date" in coordinator.replies[0]
+    assert coordinator.status_calls == []
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_query_accepts_two_letter_code_and_normalizes_provider_fallback() -> None:
+    class FlightProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def observe(self, flight, *, departure_date):
+            self.calls.append((flight, departure_date))
+            return FlightObservation(
+                flight_number=flight,
+                observed_at=datetime(2026, 10, 4, tzinfo=UTC),
+                status="on-time",
+                source="synthetic-flight-provider",
+            )
+
+    provider = FlightProvider()
+
+    class QueryCoordinator(_MemoryCoordinator):
+        def __init__(self):
+            super().__init__()
+            self.provider_registry = SimpleNamespace(flight=provider)
+            self.status_calls = []
+
+        async def get_latest_trip(self, tenant_id, user_id):
+            return {
+                "trip": {"destination": "SEA", "starts_on": "2026-10-04"},
+                "items": [
+                    {
+                        "kind": "flight",
+                        "title": "AM 218",
+                        "starts_at": "2026-10-04T15:00:00+00:00",
+                        "metadata": {"departure_date": "2026-10-04"},
+                    }
+                ],
+                "travelers": [],
+            }
+
+        async def get_flight_status_by_identifier(self, flight, *, departure_date):
+            self.status_calls.append((flight, departure_date))
+            return None
+
+    coordinator = QueryCoordinator()
+    runtime = Runtime(coordinator, _CountingGraph())
+    envelope = _envelope(uuid4()).model_copy(
+        update={
+            "channel": Channel.WHATSAPP,
+            "provider": "whatsapp",
+            "text": "Is AM218 delayed?",
+        }
+    )
+
+    result = await runtime.process_message(envelope, thread_id="two-letter-flight-thread")
+
+    assert result["status"] == "completed"
+    assert coordinator.status_calls == [("AM218", date(2026, 10, 4))]
+    assert provider.calls == [("AM218", date(2026, 10, 4))]
+    assert "AM218 status: on-time" in coordinator.replies[0]
+
+
+@pytest.mark.asyncio
+async def test_whatsapp_query_rejects_invalid_departure_date_before_lookup() -> None:
+    class QueryCoordinator(_MemoryCoordinator):
+        def __init__(self):
+            super().__init__()
+            self.status_calls = []
+
+        async def get_latest_trip(self, tenant_id, user_id):
+            return {
+                "trip": {"destination": "SEA", "starts_on": "2026-10-04"},
+                "items": [
+                    {
+                        "kind": "flight",
+                        "external_id": "UA218",
+                        "starts_at": "2026-10-04T15:00:00+00:00",
+                        "metadata": {"departure_date": "2026-10-04"},
+                    }
+                ],
+                "travelers": [],
+            }
+
+        async def get_flight_status_by_identifier(self, flight, *, departure_date):
+            self.status_calls.append((flight, departure_date))
+            raise AssertionError("invalid flight date must not call the coordinator")
+
+    coordinator = QueryCoordinator()
+    runtime = Runtime(coordinator, _CountingGraph())
+    envelope = _envelope(uuid4()).model_copy(
+        update={
+            "channel": Channel.WHATSAPP,
+            "provider": "whatsapp",
+            "text": "Is UA218 delayed on 2026-99-99?",
+        }
+    )
+
+    result = await runtime.process_message(envelope, thread_id="invalid-flight-date-thread")
+
+    assert result["status"] == "completed"
+    assert "couldn't parse that departure date" in coordinator.replies[0]
+    assert coordinator.status_calls == []
+
+
+@pytest.mark.asyncio
 async def test_mock_lab_queries_never_call_live_flight_or_weather_providers() -> None:
     class TrapFlightProvider:
         async def observe(self, *_args, **_kwargs):

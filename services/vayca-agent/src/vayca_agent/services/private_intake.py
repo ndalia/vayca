@@ -200,12 +200,22 @@ async def status(coordinator, tenant_id, user_id, work_id):
                 InboundWork.tenant_id == tenant_id,
                 InboundWork.user_id == user_id,
                 InboundWork.id == work_id,
-                InboundWork.provider.in_((PROVIDER, EVENT_PROVIDER, APPROVAL_PROVIDER)),
+                InboundWork.provider.in_((PROVIDER, EVENT_PROVIDER, APPROVAL_PROVIDER, "whatsapp")),
             )
         )
         if work is None:
             raise NotFoundError("message job not available")
         source = work
+        whatsapp_work = (
+            source.provider == "whatsapp" or source.envelope.get("provider") == "whatsapp"
+        )
+        delivery_provider = "whatsapp" if whatsapp_work else PROVIDER
+        delivery_channel = Channel.WHATSAPP if whatsapp_work else Channel.APP
+        delivery_recipient = (
+            str(source.envelope.get("sender") or source.envelope.get("external_thread_id") or "")
+            if whatsapp_work
+            else str(user_id)
+        )
         if work.envelope.get("attachments") and not work.result.get("vision_board"):
             batch = await uow.session.scalar(
                 select(PhotoBatch).where(
@@ -240,7 +250,7 @@ async def status(coordinator, tenant_id, user_id, work_id):
                     OutboundDelivery.tenant_id == tenant_id,
                     OutboundDelivery.user_id == user_id,
                     OutboundDelivery.id == UUID(work.result["delivery_id"]),
-                    OutboundDelivery.provider == PROVIDER,
+                    OutboundDelivery.provider == delivery_provider,
                 )
             )
         request_key = (
@@ -251,9 +261,14 @@ async def status(coordinator, tenant_id, user_id, work_id):
             select(OutboundDelivery).where(
                 OutboundDelivery.tenant_id == tenant_id,
                 OutboundDelivery.user_id == user_id,
-                OutboundDelivery.provider == PROVIDER,
+                OutboundDelivery.provider == delivery_provider,
                 OutboundDelivery.dedupe_key
-                == delivery_key(user_id, Channel.APP, str(user_id), f"response:{request_key}"),
+                == delivery_key(
+                    user_id,
+                    delivery_channel,
+                    delivery_recipient,
+                    f"response:{request_key}",
+                ),
             )
         )
         delivery = final or delivery
@@ -304,7 +319,7 @@ async def status(coordinator, tenant_id, user_id, work_id):
         return {
             "work_id": str(source.id),
             "status": outcome,
-            "delivery": "private",
+            "delivery": "whatsapp" if whatsapp_work else "private",
             "error_code": error,
             "approval_ids": [approval["id"] for approval in approvals],
             "approvals": approvals,

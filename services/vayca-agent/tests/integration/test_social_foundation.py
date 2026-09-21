@@ -9,7 +9,9 @@ from vayca_agent.db.models import Invitation, ShareGrant, TripAccess, TripAccess
 from vayca_agent.db.repositories import Repository, TenantScopeError
 from vayca_agent.db.session import create_session_factory
 from vayca_agent.domain.enums import Channel, TripItemKind
+from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.services.coordinator import ApplicationCoordinator
+from vayca_agent.services.runtime import Runtime
 from vayca_agent.services.social import (
     ShareUnavailable,
     can_view_trip,
@@ -222,6 +224,108 @@ async def test_share_claim_is_idempotent_and_revocable(engine):  # noqa: F811
 
     with pytest.raises(TenantScopeError):
         await ApplicationCoordinator(factory).get_trip(tenant.id, peer.id, trip.id)
+
+
+@pytest.mark.asyncio
+async def test_shared_query_redacts_flight_identifiers_before_status_lookup(  # noqa: F811
+    engine,  # noqa: F811
+    monkeypatch,
+):
+    factory = create_session_factory(engine)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("shared-query-redaction", "Shared query redaction")
+        owner = await repo.create_user(tenant.id, display_name="Owner")
+        peer = await repo.create_user(tenant.id, display_name="Peer")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=owner.id,
+            name="Private flight trip",
+            destination="SEA",
+            starts_on=date(2026, 10, 1),
+            ends_on=date(2026, 10, 3),
+        )
+        await repo.create_trip_item(
+            tenant.id,
+            trip_id=trip.id,
+            kind=TripItemKind.FLIGHT,
+            title="UA218",
+            external_id="UA218",
+            confirmation_code="SECRET",
+            starts_at=datetime(2026, 10, 1, 15, tzinfo=UTC),
+            location="SFO",
+            metadata={
+                "departure_airport": "SFO",
+                "arrival_airport": "SEA",
+                "departure_date": "2026-10-01",
+                "private_note": "do not disclose",
+            },
+        )
+        identity = await repo.create_channel_identity(
+            tenant.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_identity="+15550000042",
+            user_id=peer.id,
+        )
+        conversation = await repo.create_conversation(
+            tenant.id,
+            owner_user_id=peer.id,
+            channel_identity_id=identity.id,
+            provider="whatsapp",
+            channel=Channel.WHATSAPP,
+            external_thread_id=identity.external_identity,
+        )
+        share = await create_share(
+            repo,
+            tenant.id,
+            owner.id,
+            trip.id,
+            permissions={"view": True, "save": False, "copy": False, "edit": False},
+        )
+        await session.commit()
+
+    async with factory() as session:
+        await claim_share(Repository(session), tenant.id, peer.id, share["token"])
+        await session.commit()
+
+    coordinator = ApplicationCoordinator(factory)
+    envelope = IncomingEnvelope(
+        tenant_id=tenant.id,
+        user_id=peer.id,
+        channel=Channel.WHATSAPP,
+        provider="whatsapp",
+        external_message_id="shared-status-query",
+        external_thread_id=identity.external_identity,
+        sender=identity.external_identity,
+        timestamp=datetime.now(UTC),
+        text="Is my flight delayed?",
+        metadata={"conversation_id": str(conversation.id)},
+    )
+    projection = await coordinator.get_query_trip(envelope)
+    shared_item = projection["items"][0]
+    assert shared_item["external_id"] is None
+    assert shared_item["confirmation_code"] is None
+    assert shared_item["title"] == "flight"
+    assert shared_item["metadata"] == {
+        "departure_airport": "SFO",
+        "arrival_airport": "SEA",
+    }
+
+    calls = []
+
+    async def tracked(_coordinator, *args, **kwargs):
+        calls.append((args, kwargs))
+        return None
+
+    monkeypatch.setattr(ApplicationCoordinator, "get_flight_status_by_identifier", tracked)
+    reply = await Runtime(coordinator, graph=None)._flight_status_reply(
+        envelope.text,
+        projection,
+        allow_live_providers=True,
+    )
+    assert "need its flight number" in reply
+    assert calls == []
 
 
 @pytest.mark.asyncio

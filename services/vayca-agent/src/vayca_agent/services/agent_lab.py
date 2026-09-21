@@ -20,6 +20,7 @@ from vayca_agent.db.models import (
     AgentRun,
     AgentStep,
     Approval,
+    ChannelIdentity,
     Conversation,
     ExecutionRecord,
     ImprovementCandidate,
@@ -1087,7 +1088,17 @@ class AgentLab:
             raise ValueError("live mode is unavailable until a model router is configured")
 
     async def _create_session_in_uow(
-        self, uow, mode: str, transport: str, mock_sender: str | None
+        self,
+        uow,
+        mode: str,
+        transport: str,
+        mock_sender: str | None,
+        *,
+        provider: str = LAB_PROVIDER,
+        channel: Channel = Channel.APP,
+        external_thread_id: str | None = None,
+        channel_identity_id: UUID | None = None,
+        conversation_metadata: Mapping[str, Any] | None = None,
     ) -> UUID:
         session_id = uuid4()
         user_id = self._user_id(session_id)
@@ -1100,9 +1111,10 @@ class AgentLab:
         await uow.repo.create_conversation(
             LAB_TENANT_ID,
             owner_user_id=user_id,
-            provider=LAB_PROVIDER,
-            channel=Channel.APP,
-            external_thread_id=self._thread_id(session_id),
+            channel_identity_id=channel_identity_id,
+            provider=provider,
+            channel=channel,
+            external_thread_id=external_thread_id or self._thread_id(session_id),
             subject="Agent Lab synthetic conversation",
             conversation_id=session_id,
             metadata={
@@ -1111,6 +1123,7 @@ class AgentLab:
                 "synthetic": True,
                 "agent_lab_transport": transport,
                 **({"mock_sender": mock_sender} if mock_sender else {}),
+                **dict(conversation_metadata or {}),
             },
         )
         return session_id
@@ -1134,6 +1147,70 @@ class AgentLab:
             "synthetic": True,
         }
 
+    async def configure_whatsapp_session(self, session_id: UUID, sender: str) -> dict[str, Any]:
+        """Bind one synthetic session to a WhatsApp-shaped canonical conversation."""
+
+        from .channel_linking import phone_identities, phone_number
+
+        normalized_sender = phone_number(sender)
+        user_id = self._user_id(session_id)
+        async with self._uow() as uow:
+            conversation = await uow.session.scalar(
+                select(Conversation)
+                .where(
+                    Conversation.tenant_id == LAB_TENANT_ID,
+                    Conversation.id == session_id,
+                    Conversation.owner_user_id == user_id,
+                    Conversation.provider.in_((LAB_PROVIDER, "whatsapp")),
+                    Conversation.channel.in_((Channel.APP, Channel.WHATSAPP)),
+                    Conversation.status == "active",
+                )
+                .with_for_update()
+            )
+            if conversation is None or conversation.metadata_json.get("agent_lab") is not True:
+                raise NotFoundError("agent lab session not found")
+            if conversation.metadata_json.get("agent_lab_transport") != "mock-webhook":
+                raise ValueError("session is not a mock-webhook session")
+            identities = await phone_identities(uow.session, LAB_TENANT_ID, normalized_sender)
+            if len(identities) > 1:
+                raise TenantScopeError("ambiguous WhatsApp identities require review")
+            identity = identities[0] if identities else None
+            if identity is not None and identity.user_id not in (None, user_id):
+                raise TenantScopeError("WhatsApp identity is already bound to another user")
+            identity_metadata = (identity.metadata_json or {}) if identity is not None else {}
+            if identity is not None and (
+                identity_metadata.get("synthetic") is not True
+                or identity_metadata.get("agent_lab_session_id") != str(session_id)
+            ):
+                raise TenantScopeError("WhatsApp identity is not a synthetic Agent Lab identity")
+            if identity is None:
+                identity, _ = await uow.repo.get_or_create_channel_identity(
+                    LAB_TENANT_ID,
+                    provider="whatsapp",
+                    channel=Channel.WHATSAPP,
+                    external_identity=normalized_sender,
+                    user_id=user_id,
+                    display_name="Synthetic traveler",
+                    metadata={"synthetic": True, "agent_lab_session_id": str(session_id)},
+                )
+            elif identity.user_id is None:
+                identity.user_id = user_id
+            conversation.provider = "whatsapp"
+            conversation.channel = Channel.WHATSAPP
+            conversation.external_thread_id = normalized_sender
+            conversation.channel_identity_id = identity.id
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "mock_sender": normalized_sender,
+                "agent_lab_whatsapp": True,
+            }
+        return {
+            "session_id": str(session_id),
+            "sender": normalized_sender,
+            "user_id": str(user_id),
+            "synthetic": True,
+        }
+
     async def _session(self, session_id: UUID) -> tuple[Conversation, UUID, str]:
         user_id = self._user_id(session_id)
         async with self._uow() as uow:
@@ -1142,8 +1219,8 @@ class AgentLab:
                     Conversation.tenant_id == LAB_TENANT_ID,
                     Conversation.id == session_id,
                     Conversation.owner_user_id == user_id,
-                    Conversation.provider == LAB_PROVIDER,
-                    Conversation.channel == Channel.APP,
+                    Conversation.provider.in_((LAB_PROVIDER, "whatsapp")),
+                    Conversation.channel.in_((Channel.APP, Channel.WHATSAPP)),
                     Conversation.status == "active",
                 )
             )
@@ -1155,6 +1232,8 @@ class AgentLab:
             return conversation, user_id, mode
 
     async def reset_session(self, session_id: UUID) -> dict[str, Any]:
+        from .channel_linking import phone_identities, phone_number
+
         user_id = self._user_id(session_id)
         async with self._uow() as uow:
             conversation = await uow.session.scalar(
@@ -1163,8 +1242,8 @@ class AgentLab:
                     Conversation.tenant_id == LAB_TENANT_ID,
                     Conversation.id == session_id,
                     Conversation.owner_user_id == user_id,
-                    Conversation.provider == LAB_PROVIDER,
-                    Conversation.channel == Channel.APP,
+                    Conversation.provider.in_((LAB_PROVIDER, "whatsapp")),
+                    Conversation.channel.in_((Channel.APP, Channel.WHATSAPP)),
                     Conversation.status.in_(("active", "reset")),
                 )
                 .with_for_update()
@@ -1184,8 +1263,8 @@ class AgentLab:
                             Conversation.tenant_id == LAB_TENANT_ID,
                             Conversation.id == replacement_uuid,
                             Conversation.owner_user_id == self._user_id(replacement_uuid),
-                            Conversation.provider == LAB_PROVIDER,
-                            Conversation.channel == Channel.APP,
+                            Conversation.provider.in_((LAB_PROVIDER, "whatsapp")),
+                            Conversation.channel.in_((Channel.APP, Channel.WHATSAPP)),
                             Conversation.status.in_(("active", "reset")),
                         )
                     )
@@ -1206,7 +1285,58 @@ class AgentLab:
             transport = str(metadata.get("agent_lab_transport") or "playground")
             mock_sender = metadata.get("mock_sender")
             self._validate_session_config(mode, transport, mock_sender)
-            replacement_uuid = await self._create_session_in_uow(uow, mode, transport, mock_sender)
+            is_whatsapp = (
+                conversation.provider == "whatsapp" and conversation.channel is Channel.WHATSAPP
+            )
+            identity = None
+            if is_whatsapp:
+                if conversation.channel_identity_id is None:
+                    raise TenantScopeError("WhatsApp session has no channel identity")
+                try:
+                    sender = phone_number(
+                        str(conversation.external_thread_id or metadata.get("mock_sender") or "")
+                    )
+                except ValueError as exc:
+                    raise TenantScopeError("WhatsApp session has an invalid sender") from exc
+                identities = await phone_identities(uow.session, LAB_TENANT_ID, sender)
+                if len(identities) != 1 or identities[0].id != conversation.channel_identity_id:
+                    raise TenantScopeError("WhatsApp session identity binding changed")
+                identity = await uow.session.scalar(
+                    select(ChannelIdentity)
+                    .where(
+                        ChannelIdentity.tenant_id == LAB_TENANT_ID,
+                        ChannelIdentity.id == conversation.channel_identity_id,
+                    )
+                    .with_for_update()
+                )
+                if identity is None or identity.user_id != user_id:
+                    raise TenantScopeError("WhatsApp session identity is not owner-bound")
+                identity_metadata = identity.metadata_json or {}
+                if identity_metadata.get("synthetic") is not True or identity_metadata.get(
+                    "agent_lab_session_id"
+                ) != str(session_id):
+                    raise TenantScopeError(
+                        "WhatsApp identity is not a synthetic Agent Lab identity"
+                    )
+            replacement_uuid = await self._create_session_in_uow(
+                uow,
+                mode,
+                transport,
+                mock_sender,
+                provider=conversation.provider if is_whatsapp else LAB_PROVIDER,
+                channel=conversation.channel if is_whatsapp else Channel.APP,
+                external_thread_id=conversation.external_thread_id if is_whatsapp else None,
+                channel_identity_id=conversation.channel_identity_id if is_whatsapp else None,
+                conversation_metadata={"agent_lab_whatsapp": True} if is_whatsapp else None,
+            )
+            if identity is not None:
+                # Agent Lab reset creates a fresh synthetic user/session; keep the
+                # synthetic phone bound to that replacement, never a real account.
+                identity.user_id = self._user_id(replacement_uuid)
+                identity.metadata_json = {
+                    **identity.metadata_json,
+                    "agent_lab_session_id": str(replacement_uuid),
+                }
             conversation.status = "reset"
             conversation.metadata_json = {
                 **metadata,
@@ -1233,7 +1363,9 @@ class AgentLab:
         timestamp: datetime | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        _conversation, user_id, mode = await self._session(session_id)
+        conversation, user_id, mode = await self._session(session_id)
+        if conversation.provider == "whatsapp":
+            raise ValueError("WhatsApp sessions require the signed webhook ingress")
         if mode == "live" and not self.live_available():
             raise ValueError("live mode is unavailable until a model router is configured")
         if mode == "live":
@@ -1352,8 +1484,8 @@ class AgentLab:
                     Conversation.tenant_id == LAB_TENANT_ID,
                     Conversation.id == session_id,
                     Conversation.owner_user_id == self._user_id(session_id),
-                    Conversation.provider == LAB_PROVIDER,
-                    Conversation.channel == Channel.APP,
+                    Conversation.provider.in_((LAB_PROVIDER, "whatsapp")),
+                    Conversation.channel.in_((Channel.APP, Channel.WHATSAPP)),
                     Conversation.status == "active",
                 )
                 .with_for_update()
@@ -1581,7 +1713,7 @@ class AgentLab:
                         .where(
                             Message.tenant_id == LAB_TENANT_ID,
                             Message.conversation_id == conversation.id,
-                            Message.provider == LAB_PROVIDER,
+                            Message.provider.in_((LAB_PROVIDER, "whatsapp")),
                         )
                         .order_by(Message.occurred_at, Message.created_at, Message.id)
                     )
@@ -1593,23 +1725,20 @@ class AgentLab:
                         select(OutboundDelivery).where(
                             OutboundDelivery.tenant_id == LAB_TENANT_ID,
                             OutboundDelivery.user_id == user_id,
-                            OutboundDelivery.provider == LAB_PROVIDER,
+                            OutboundDelivery.provider.in_((LAB_PROVIDER, "whatsapp")),
                         )
                     )
                 ).all()
             )
-            deliveries = [
-                row
-                for row in deliveries
-                if (row.message or {}).get("thread_id") == conversation.external_thread_id
-            ]
             work_rows = list(
                 (
                     await uow.session.scalars(
                         select(InboundWork).where(
                             InboundWork.tenant_id == LAB_TENANT_ID,
                             InboundWork.user_id == user_id,
-                            InboundWork.provider.in_((LAB_PROVIDER, "private-approval")),
+                            InboundWork.provider.in_(
+                                (LAB_PROVIDER, "whatsapp", "private-approval")
+                            ),
                         )
                     )
                 ).all()
@@ -1840,6 +1969,18 @@ class AgentLab:
                     "approval_ids": row.result.get("approval_ids", []),
                 }
                 for row in work_rows
+            ],
+            "deliveries": [
+                {
+                    "delivery_id": str(row.id),
+                    "status": row.status,
+                    "attempts": row.attempts,
+                    "dedupe_key": row.dedupe_key,
+                    "external_message_id": row.external_message_id,
+                    "last_error_code": row.last_error_code,
+                    "created_at": row.created_at.isoformat(),
+                }
+                for row in deliveries
             ],
             "approvals": [
                 {

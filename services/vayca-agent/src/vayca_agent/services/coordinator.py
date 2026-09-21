@@ -804,7 +804,9 @@ class ApplicationCoordinator:
                 else None
             )
             if conversation_id is not None and (
-                conversation is None or conversation.owner_user_id != envelope.user_id
+                conversation is None
+                or conversation.owner_user_id != envelope.user_id
+                or conversation.status != "active"
             ):
                 raise TenantScopeError("conversation is not in user scope")
             external_thread_id = envelope.external_thread_id or thread_id
@@ -826,6 +828,41 @@ class ApplicationCoordinator:
                         channel=envelope.channel,
                         reply_to_id=reply_to_id,
                     )
+            sender_phone = None
+            if envelope.provider == "whatsapp" and envelope.channel is Channel.WHATSAPP:
+                from .channel_linking import phone_identities, phone_number
+
+                try:
+                    sender_phone = phone_number(envelope.sender)
+                except ValueError:
+                    sender_phone = None
+            if conversation is not None and sender_phone is not None:
+                # Keep the conversation row and phone advisory locks in one order.
+                conversation = await session.scalar(
+                    select(Conversation)
+                    .where(
+                        Conversation.tenant_id == tenant_id,
+                        Conversation.id == conversation.id,
+                        Conversation.owner_user_id == envelope.user_id,
+                        Conversation.provider == envelope.provider,
+                        Conversation.channel == envelope.channel,
+                        Conversation.status == "active",
+                    )
+                    .with_for_update()
+                )
+                if conversation is None:
+                    raise TenantScopeError("conversation is not in user scope")
+                identities = await phone_identities(session, tenant_id, sender_phone)
+                if len(identities) > 1 or (
+                    identities and identities[0].user_id != envelope.user_id
+                ):
+                    raise TenantScopeError("WhatsApp sender binding changed; retry the webhook")
+            elif conversation is None and sender_phone is not None:
+                identities = await phone_identities(session, tenant_id, sender_phone)
+                if len(identities) > 1 or (
+                    identities and identities[0].user_id != envelope.user_id
+                ):
+                    raise TenantScopeError("WhatsApp sender binding changed; retry the webhook")
             channel_identity_id = _maybe_uuid(metadata.get("channel_identity_id"))
             if channel_identity_id is not None:
                 identity = await repo.get_channel_identity(tenant_id, channel_identity_id)
@@ -2157,24 +2194,11 @@ class ApplicationCoordinator:
             items_projection = [_item_projection(item) for item in items]
             travelers_projection = [_traveler_projection(item) for item in travelers]
             if shared_view:
-                trip_projection["owner_user_id"] = None
-                safe_metadata = {
-                    "plan_status",
-                    "plan_managed",
-                    "plan_note",
-                    "departure_airport",
-                    "arrival_airport",
-                }
-                for item in items_projection:
-                    item["external_id"] = None
-                    item["confirmation_code"] = None
-                    item["metadata"] = {
-                        key: value
-                        for key, value in (item["metadata"] or {}).items()
-                        if key in safe_metadata
-                    }
-                for traveler in travelers_projection:
-                    traveler["metadata"] = {}
+                _redact_shared_projection(
+                    trip_projection,
+                    items_projection,
+                    travelers_projection,
+                )
             return {
                 "tenant_id": str(tenant_id),
                 "user_id": str(user_id),
@@ -3136,10 +3160,19 @@ class ApplicationCoordinator:
                     chosen = trips[0]
             items = await repo.list_trip_items(envelope.tenant_id, chosen.id)
             travelers = await repo.list_trip_travelers(envelope.tenant_id, chosen.id)
+            trip_projection = _trip_projection(chosen)
+            items_projection = [_item_projection(row) for row in items]
+            travelers_projection = [_traveler_projection(row) for row in travelers]
+            if chosen.owner_user_id != envelope.user_id:
+                _redact_shared_projection(
+                    trip_projection,
+                    items_projection,
+                    travelers_projection,
+                )
             return {
-                "trip": _trip_projection(chosen),
-                "items": [_item_projection(row) for row in items],
-                "travelers": [_traveler_projection(row) for row in travelers],
+                "trip": trip_projection,
+                "items": items_projection,
+                "travelers": travelers_projection,
             }
 
     async def get_weather(
@@ -3558,6 +3591,31 @@ def _item_projection(row: Any) -> dict[str, object]:
         "confirmation_code": row.confirmation_code,
         "metadata": _projection_value(row.metadata_json),
     }
+
+
+def _redact_shared_projection(
+    trip_projection: dict[str, object],
+    items_projection: list[dict[str, object]],
+    travelers_projection: list[dict[str, object]],
+) -> None:
+    trip_projection["owner_user_id"] = None
+    safe_metadata = {
+        "plan_status",
+        "plan_managed",
+        "plan_note",
+        "departure_airport",
+        "arrival_airport",
+    }
+    for item in items_projection:
+        item["external_id"] = None
+        item["confirmation_code"] = None
+        if item.get("kind") == TripItemKind.FLIGHT.value:
+            item["title"] = "flight"
+        item["metadata"] = {
+            key: value for key, value in (item["metadata"] or {}).items() if key in safe_metadata
+        }
+    for traveler in travelers_projection:
+        traveler["metadata"] = {}
 
 
 def _traveler_projection(row: TripTraveler) -> dict[str, object]:
