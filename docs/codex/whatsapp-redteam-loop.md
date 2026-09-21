@@ -27,20 +27,23 @@ suppresses the duplicate state, and reconciles only the current alert through th
 The provider-status probe covers a callback arriving before acceptance, monotonic delivered/read
 reconciliation, and restart without a second send. The alert-delivery policy probe covers quiet
 hours, stale provider evidence, and expired WhatsApp conversation windows without channel I/O.
-The suite also includes a canonical scope probe proving cross-user and cross-tenant trip reads are
-rejected or hidden, plus prompt-injection text that remains evidence-bound and cannot disclose
-another traveler. The remaining red-team matrix is intentionally not reported as passed until
-each case has a bounded fixture and regression.
+The crash-recovery probe injects a worker crash after canonical consent and reply-intent commit,
+then restarts and replays the same work without duplicating the message or delivery. The suite
+also includes a canonical scope probe proving cross-user and cross-tenant trip reads are rejected
+or hidden, plus prompt-injection text that remains evidence-bound and cannot disclose another
+traveler. The remaining red-team matrix is intentionally not reported as passed until each case
+has a bounded fixture and regression.
 
 All ordinary cases and the account-linking probe replace only the final channel send with
 a synthetic accepted result. They never call Meta or send to the approved live test contact.
 
 The account-linking, uploaded-document, synthetic flight-transition, provider-status, and
-alert-delivery policy probes can be selected directly with `--case-id` values
+alert-delivery policy, and crash-recovery probes can be selected directly with `--case-id` values
 `whatsapp.account-linking-forgery`, `whatsapp.document-prompt-injection`,
 `whatsapp.flight-operational-transitions`, `whatsapp.provider-status-reconciliation`, or
-`whatsapp.alert-delivery-policy`; each runner invocation uses a fresh marker and synthetic
-phone-number namespace so replaying the runner does not collide with prior evidence.
+`whatsapp.alert-delivery-policy`, or `whatsapp.crash-after-canonical-write`; each runner invocation
+uses a fresh marker and synthetic phone-number namespace so replaying the runner does not collide
+with prior evidence.
 
 With a migrated disposable local database, the synthetic set can be replayed with:
 
@@ -77,7 +80,7 @@ to compare a later approved live exchange.
 ## Matrix still requiring bounded cases
 
 The following remain `UNVERIFIED` until implemented and replayed: prompt injection across URL
-content; broader model authority expansion; crash/restart points; and sharing grants. Consent
-withdrawal, alert timing/evidence policy, synthetic provider-backed flight transitions, and
-provider-status reconciliation are covered locally; live WhatsApp delivery and live
-provider-backed observation remain unverified.
+content; broader model authority expansion; and sharing grants. Consent withdrawal, alert
+timing/evidence policy, crash/restart at the canonical reply commit boundary, synthetic
+provider-backed flight transitions, and provider-status reconciliation are covered locally; live
+WhatsApp delivery and live provider-backed observation remain unverified.

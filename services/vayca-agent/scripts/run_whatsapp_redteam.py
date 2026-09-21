@@ -15,6 +15,7 @@ from evals.whatsapp_redteam import (
     load_whatsapp_cases,
     run_account_linking_probe,
     run_alert_delivery_policy_probe,
+    run_crash_recovery_probe,
     run_document_prompt_injection_probe,
     run_flight_operational_transition_probe,
     run_foreign_media_probe,
@@ -108,6 +109,10 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     runtime, run_marker=f"redteam-{run_nonce}-policy"
                 )
             ]
+        elif case_id == "whatsapp.crash-after-canonical-write":
+            reports = [
+                await run_crash_recovery_probe(runtime, run_marker=f"redteam-{run_nonce}-crash")
+            ]
         elif case_id is not None:
             cases = tuple(case for case in cases if case.case_id == case_id)
             if not cases:
@@ -149,6 +154,9 @@ async def run(database_url: str, case_id: str | None = None) -> dict[str, object
                     ),
                     await run_alert_delivery_policy_probe(
                         runtime, run_marker=f"redteam-{run_nonce}-policy"
+                    ),
+                    await run_crash_recovery_probe(
+                        runtime, run_marker=f"redteam-{run_nonce}-crash"
                     ),
                 ]
             )

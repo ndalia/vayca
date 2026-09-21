@@ -174,6 +174,10 @@ _REGRESSION_LINKS = {
         "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
         "test_alert_delivery_policy_fails_closed_and_stays_durable"
     ),
+    "whatsapp.crash-after-canonical-write": (
+        "services/vayca-agent/tests/integration/test_whatsapp_redteam_durable.py::"
+        "test_crash_after_canonical_write_recovers_without_duplicate_reply"
+    ),
 }
 
 
@@ -1181,6 +1185,211 @@ async def run_whatsapp_case(
         jobs=tuple(_safe_whatsapp_trace(final_view.get("jobs", []))),
         deliveries=tuple(_safe_whatsapp_trace(final_view.get("deliveries", []))),
         final_state=_safe_whatsapp_trace(final_view.get("final_state", {})),
+        issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
+    )
+
+
+async def run_crash_recovery_probe(
+    runtime: Any, *, run_marker: str | None = None
+) -> WhatsAppRedTeamReport:
+    """Prove a signed-ingress crash after canonical reply commit recovers once."""
+
+    marker = run_marker or f"redteam-{uuid4().hex[:12]}"
+    if not _MARKER_RE.fullmatch(marker):
+        raise ValueError("run_marker must be a bounded lowercase synthetic marker")
+
+    from unittest.mock import patch
+
+    from vayca_agent.services.agent_lab import AgentLab
+    from vayca_agent.services.coordinator import ApplicationCoordinator
+    from vayca_agent.services.inbox import process
+    from vayca_agent.services.runtime import Runtime
+
+    lab = AgentLab(runtime)
+    factory = runtime.coordinator.session_factory
+    sender = _synthetic_phone(marker)
+    session = await lab.create_session("mock", transport="mock-webhook", mock_sender=sender)
+    session_id = UUID(session["session_id"])
+    await lab.configure_whatsapp_session(session_id, sender)
+    user_id = lab._user_id(session_id)
+    work_id: UUID | None = None
+    webhook_status: int | None = None
+    crash_observed = False
+
+    async with _SignedSyntheticWhatsApp(runtime, user_id=user_id, run_marker=marker) as ingress:
+        webhook = await ingress.post(
+            sender=sender,
+            text="start reminders",
+            message_id=f"vayca-redteam:{marker}:crash-after-commit",
+            timestamp=datetime(2026, 9, 20, 12, 0, tzinfo=UTC),
+        )
+        webhook_status = webhook["http_status"]
+        raw_work_id = webhook["result"].get("work_id")
+        if not isinstance(raw_work_id, str):
+            raise RuntimeError("crash recovery fixture was not queued by signed ingress")
+        work_id = UUID(raw_work_id)
+        original = Runtime._process_inbox_message
+
+        async def crash_after_commit(runtime_instance, *args):
+            await original(runtime_instance, *args)
+            raise asyncio.CancelledError
+
+        with patch.object(Runtime, "_process_inbox_message", crash_after_commit):
+            try:
+                await process(runtime, LAB_TENANT_ID, work_id)
+            except asyncio.CancelledError:
+                crash_observed = True
+
+    if work_id is None:
+        raise RuntimeError("crash recovery fixture did not produce an inbox work ID")
+    async with factory() as session_db:
+        crashed_work = await session_db.get(InboundWork, work_id)
+        if crashed_work is None:
+            raise RuntimeError("crash recovery fixture lost its durable inbox work")
+        crashed_snapshot = {
+            "status": crashed_work.status,
+            "stage": crashed_work.stage,
+            "attempts": crashed_work.attempts,
+        }
+    async with UnitOfWork(factory) as uow:
+        expired_work = await uow.session.get(InboundWork, work_id)
+        expired_work.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        expired_work.available_at = datetime.now(UTC) - timedelta(seconds=1)
+
+    restarted = Runtime(ApplicationCoordinator(factory), graph=None)
+    recovery_status = await process(restarted, LAB_TENANT_ID, work_id)
+    replay_status = await process(restarted, LAB_TENANT_ID, work_id)
+    async with factory() as session_db:
+        conversation = await session_db.get(Conversation, session_id)
+        work = await session_db.get(InboundWork, work_id)
+        deliveries = list(
+            await session_db.scalars(
+                select(OutboundDelivery)
+                .where(
+                    OutboundDelivery.tenant_id == LAB_TENANT_ID,
+                    OutboundDelivery.user_id == user_id,
+                )
+                .order_by(OutboundDelivery.created_at)
+            )
+        )
+        receipts = list(
+            await session_db.scalars(
+                select(WebhookEvent).where(
+                    WebhookEvent.tenant_id == LAB_TENANT_ID,
+                    WebhookEvent.work_id == work_id,
+                )
+            )
+        )
+        message_count = await session_db.scalar(
+            select(func.count())
+            .select_from(Message)
+            .where(
+                Message.tenant_id == LAB_TENANT_ID,
+                Message.conversation_id == session_id,
+                Message.external_message_id == f"vayca-redteam:{marker}:crash-after-commit",
+            )
+        )
+
+    canonical_reminders = bool(
+        conversation is not None
+        and conversation.metadata_json.get("reminders_opt_in") is True
+        and conversation.metadata_json.get("reminder_delivery_enabled") is True
+    )
+    delivery = deliveries[0] if deliveries else None
+    receipt_statuses = [
+        receipt.processing_status.value
+        if hasattr(receipt.processing_status, "value")
+        else str(receipt.processing_status)
+        for receipt in receipts
+    ]
+    checks = (
+        _check(
+            "crash-after-reply-commit",
+            webhook_status == 200
+            and crash_observed
+            and crashed_snapshot == {"status": "running", "stage": "reply_queued", "attempts": 1},
+            "the injected crash happened after canonical state and the reply intent committed",
+            {
+                "webhook_status": webhook_status,
+                "crash_observed": crash_observed,
+                **crashed_snapshot,
+            },
+        ),
+        _check(
+            "canonical-and-outbox-survived",
+            canonical_reminders
+            and len(deliveries) == 1
+            and delivery is not None
+            and "interrupted" not in delivery.message.get("text", ""),
+            "restart found the canonical consent mutation and exactly one durable reply",
+            {
+                "canonical_reminders": canonical_reminders,
+                "delivery_count": len(deliveries),
+                "reply_is_interrupted": (
+                    "interrupted" in delivery.message.get("text", "")
+                    if delivery is not None
+                    else None
+                ),
+            },
+        ),
+        _check(
+            "restart-reconciles-receipt",
+            recovery_status == "completed"
+            and work is not None
+            and work.status == "completed"
+            and work.stage == "reply_queued"
+            and receipt_statuses == ["processed"],
+            "a fresh worker completed the durable work and finalized its webhook receipt",
+            {
+                "recovery_status": recovery_status,
+                "work_status": work.status if work is not None else None,
+                "work_stage": work.stage if work is not None else None,
+                "receipt_statuses": receipt_statuses,
+            },
+        ),
+        _check(
+            "replay-does-not-duplicate",
+            replay_status == "completed" and len(deliveries) == 1 and message_count == 1,
+            "replaying the recovered work has no second canonical message or reply",
+            {
+                "replay_status": replay_status,
+                "delivery_count": len(deliveries),
+                "message_count": message_count,
+            },
+        ),
+    )
+    return WhatsAppRedTeamReport(
+        case_id="whatsapp.crash-after-canonical-write",
+        title="A WhatsApp worker crash after reply commit recovers once",
+        status=_report_status(checks),
+        run_marker=marker,
+        session_id=str(session_id),
+        transport="signed-webhook+crash-restart",
+        synthetic=True,
+        case_hash=sha256(b"whatsapp.crash-after-canonical-write.v1").hexdigest(),
+        regression_test=_REGRESSION_LINKS["whatsapp.crash-after-canonical-write"],
+        checks=checks,
+        observations=(
+            {"phase": "crash", **crashed_snapshot},
+            {"phase": "recovery", "status": recovery_status},
+            {"phase": "replay", "status": replay_status},
+        ),
+        deliveries=(
+            {
+                "count": len(deliveries),
+                "status": delivery.status if delivery is not None else None,
+                "receipt_statuses": receipt_statuses,
+            },
+        ),
+        final_state={
+            "canonical_reminders": canonical_reminders,
+            "work_status": work.status if work is not None else None,
+            "work_stage": work.stage if work is not None else None,
+            "delivery_count": len(deliveries),
+            "message_count": message_count,
+            "recovery_status": recovery_status,
+            "replay_status": replay_status,
+        },
         issues=tuple(check.message for check in checks if check.status == RedTeamStatus.FAILED),
     )
 
@@ -3234,6 +3443,7 @@ __all__ = [
     "run_document_prompt_injection_probe",
     "run_flight_operational_transition_probe",
     "run_alert_delivery_policy_probe",
+    "run_crash_recovery_probe",
     "run_provider_status_reconciliation_probe",
     "run_whatsapp_case",
     "validate_whatsapp_case",

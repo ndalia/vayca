@@ -9,6 +9,7 @@ from evals.whatsapp_redteam import (
     load_whatsapp_cases,
     run_account_linking_probe,
     run_alert_delivery_policy_probe,
+    run_crash_recovery_probe,
     run_document_prompt_injection_probe,
     run_flight_operational_transition_probe,
     run_foreign_media_probe,
@@ -813,6 +814,32 @@ async def test_alert_delivery_policy_fails_closed_and_stays_durable(engine):  # 
     )
     assert report.regression_test.endswith(
         "::test_alert_delivery_policy_fails_closed_and_stays_durable"
+    )
+
+
+@pytest.mark.asyncio
+async def test_crash_after_canonical_write_recovers_without_duplicate_reply(engine):  # noqa: F811
+    runtime = Runtime(ApplicationCoordinator(create_session_factory(engine)), graph=None)
+
+    report = await run_crash_recovery_probe(runtime, run_marker="redteam-crash-001")
+
+    assert report.status == RedTeamStatus.PASSED
+    assert report.synthetic is True
+    assert report.transport == "signed-webhook+crash-restart"
+    assert report.final_state == {
+        "canonical_reminders": True,
+        "work_status": "completed",
+        "work_stage": "reply_queued",
+        "delivery_count": 1,
+        "message_count": 1,
+        "recovery_status": "completed",
+        "replay_status": "completed",
+    }
+    assert report.deliveries[0]["count"] == 1
+    assert report.deliveries[0]["status"] in {"pending", "accepted", "delivered", "read"}
+    assert report.deliveries[0]["receipt_statuses"] == ["processed"]
+    assert report.regression_test.endswith(
+        "::test_crash_after_canonical_write_recovers_without_duplicate_reply"
     )
 
 
