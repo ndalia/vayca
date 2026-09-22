@@ -261,12 +261,17 @@ async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str
                 }
             }
         )
-        registry.require(provider)
+        adapter = registry.require(provider)
         send_started = True
         async with asyncio.timeout(30):
-            result = await registry.send(provider, message)
+            result = await adapter.send(message)
         external_id = result.external_message_id
-        outcome, error = _provider_outcome(provider, result.accepted, external_id)
+        outcome, error = _provider_outcome(
+            provider,
+            result.accepted,
+            external_id,
+            adapter_name=getattr(adapter, "name", ""),
+        )
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         outcome, error = "retry", "CONNECT_FAILED"
     except httpx.HTTPStatusError as exc:
@@ -400,8 +405,13 @@ def _apply_status(row, status):
 
 
 def _provider_outcome(
-    provider: str, accepted: bool, external_id: str | None
+    provider: str,
+    accepted: bool,
+    external_id: str | None,
+    *,
+    adapter_name: str | None = None,
 ) -> tuple[str, str | None]:
-    if provider == "whatsapp" and accepted and not external_id:
+    actual_provider = provider if adapter_name is None else adapter_name
+    if actual_provider == "whatsapp" and accepted and not external_id:
         return "unknown", "MISSING_PROVIDER_MESSAGE_ID"
     return ("accepted" if accepted else "failed", None if accepted else "PROVIDER_REJECTED")

@@ -14,6 +14,7 @@ def test_whatsapp_acceptance_without_provider_id_stays_unknown() -> None:
     )
     assert _provider_outcome("whatsapp", True, "wamid.synthetic") == ("accepted", None)
     assert _provider_outcome("email", True, None) == ("accepted", None)
+    assert _provider_outcome("whatsapp", True, None, adapter_name="console") == ("accepted", None)
 
 
 async def test_queue_reply_keeps_cta_primary_and_queues_card_follow_up(monkeypatch):

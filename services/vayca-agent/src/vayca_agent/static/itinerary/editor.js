@@ -421,9 +421,7 @@ function clearPrivateTripCover() {
 async function appendPrivateTripCover() {
   clearPrivateTripCover();
   if (sharedAccess || !view?.items?.length) return;
-  const source = view.items.find(
-    (item) => item?.photo_available && item.status !== 'cancelled',
-  );
+  const source = view.items.find((item) => item?.photo_available && item.status !== 'cancelled');
   if (!source) return;
   try {
     const response = await fetch(

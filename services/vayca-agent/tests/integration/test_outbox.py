@@ -159,7 +159,9 @@ async def test_bounded_retries_uncertain_acceptance_and_expired_leases(engine): 
     assert (
         await dispatch(
             factory,
-            ChannelRegistry({"whatsapp": SimpleNamespace(send=accepted_without_provider_id)}),
+            ChannelRegistry(
+                {"whatsapp": SimpleNamespace(name="whatsapp", send=accepted_without_provider_id)}
+            ),
             tenant,
             missing_provider_id,
         )
