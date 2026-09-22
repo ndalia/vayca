@@ -86,6 +86,225 @@ function browser(search = '', hash = '', stored = {}) {
   return { context, events, nodes, storage, reloads: () => reloads };
 }
 
+test('personalized context renders safe preference and social copy', () => {
+  const b = browser();
+  const node = (tag = 'div') => ({
+    tag,
+    children: [],
+    className: '',
+    hidden: true,
+    textContent: '',
+    append(...children) {
+      this.children.push(...children);
+    },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+  });
+  const text = (value) =>
+    [value.textContent, ...(value.children || []).map(text)].filter(Boolean).join(' ');
+  b.context.document.createElement = node;
+  b.nodes['traveler-context'] = node();
+  b.nodes['traveler-context-items'] = node();
+  vm.runInContext(
+    `view = { personalization: {
+      preferences: [{ kind: 'pace', text: 'relaxed mornings' }],
+      social: [{ type: 'recommendation', place_id: 'private-place-id',
+        category: 'dining', recommended_by: 'Maya' }]
+    }}; renderTravelerContext()`,
+    b.context,
+  );
+  const rendered = text(b.nodes['traveler-context-items']);
+  assert.equal(b.nodes['traveler-context'].hidden, false);
+  assert.match(rendered, /relaxed mornings/);
+  assert.match(rendered, /Maya recommended a dining stop/);
+  assert.doesNotMatch(rendered, /private-place-id/);
+});
+
+test('timeline social copy is matched by place without exposing the place id', () => {
+  const b = browser();
+  assert.equal(
+    vm.runInContext(
+      `itemSocialCopy(
+        { place_id: 'place-koffee' },
+        { social: [{ type: 'recommendation', place_id: 'place-koffee', recommended_by: 'Maya' }] }
+      )`,
+      b.context,
+    ),
+    'Maya recommended this',
+  );
+  assert.equal(
+    vm.runInContext(
+      `itemSocialCopy(
+        { place_id: 'place-other' },
+        { social: [{ type: 'recommendation', place_id: 'place-koffee', recommended_by: 'Maya' }] }
+      )`,
+      b.context,
+    ),
+    null,
+  );
+});
+
+test('private trip cover uses an owned source photo while shared views stay photo-free', async () => {
+  const owner = browser('?trip=trip-a', '#owner-token');
+  owner.nodes['trip-cover'] = { hidden: true };
+  owner.nodes['trip-cover-image'] = {
+    removeAttribute() {},
+    addEventListener() {},
+    src: '',
+    alt: '',
+  };
+  owner.nodes['trip-cover-caption'] = { textContent: '' };
+  owner.context.URL.createObjectURL = () => 'blob:trip-cover';
+  owner.context.URL.revokeObjectURL = () => {};
+  owner.context.fetch = async (url, options) => {
+    owner.context.coverRequest = { url, options };
+    return {
+      ok: true,
+      headers: { get: () => 'image/jpeg' },
+      blob: async () => new Blob(['cover']),
+    };
+  };
+  await vm.runInContext(
+    `(async () => {
+      view = { items: [
+        { id: 'cancelled', title: 'Old photo', status: 'cancelled', photo_available: true },
+        { id: 'item-a', title: 'Koffee Mameya', status: 'planned', photo_available: true }
+      ] };
+      await appendPrivateTripCover();
+    })()`,
+    owner.context,
+  );
+  assert.equal(owner.context.coverRequest.url, '/itinerary/api/items/item-a/photo');
+  assert.equal(owner.context.coverRequest.options.headers.Authorization, 'Bearer owner-token');
+  assert.equal(owner.nodes['trip-cover'].hidden, false);
+  assert.equal(owner.nodes['trip-cover-image'].src, 'blob:trip-cover');
+  assert.equal(owner.nodes['trip-cover-caption'].textContent, 'Source photo · Koffee Mameya');
+
+  const shared = browser('?trip=trip-a', '#share:shared-token');
+  shared.nodes['trip-cover'] = { hidden: true };
+  shared.nodes['trip-cover-image'] = { removeAttribute() {} };
+  shared.nodes['trip-cover-caption'] = { textContent: '' };
+  shared.context.fetch = async () => {
+    throw new Error('shared view requested private photo');
+  };
+  await vm.runInContext(
+    `(async () => {
+      view = { items: [{ id: 'item-a', title: 'Koffee Mameya', status: 'planned', photo_available: true }] };
+      await appendPrivateTripCover();
+    })()`,
+    shared.context,
+  );
+  assert.equal(shared.nodes['trip-cover'].hidden, true);
+});
+
+test('private item photos load after the day section is attached', () => {
+  const sectionStart = source.indexOf("const section = element('section'");
+  const itemLoop = source.indexOf('items.forEach((item, index) => {', sectionStart);
+  const sectionAttach = source.indexOf('timeline.append(section);', sectionStart);
+  assert.ok(sectionAttach >= 0 && sectionAttach < itemLoop);
+});
+
+test('quick replan prompts fill the existing change request without submitting it', () => {
+  const b = browser();
+  const input = {
+    value: '',
+    focus() {
+      this.focused = true;
+    },
+    setSelectionRange(start, end) {
+      this.selection = [start, end];
+    },
+  };
+  b.nodes['replan-text'] = input;
+  vm.runInContext(`setReplanPrompt("We're tired")`, b.context);
+  assert.equal(input.value, "We're tired");
+  assert.equal(input.focused, true);
+  assert.deepEqual(input.selection, [11, 11]);
+});
+
+test('today summary follows the trip timezone and ignores cancelled plans', () => {
+  const b = browser();
+  const summary = JSON.parse(
+    vm.runInContext(
+      `JSON.stringify(todaySummary(
+        { timezone: 'Asia/Tokyo', starts_on: '2026-10-08', ends_on: '2026-10-15' },
+        [
+          { kind: 'activity', status: 'planned', starts_local: '2026-10-08T10:30',
+            location: 'Shibuya', title: 'Shibuya' , travel_minutes: 12 },
+          { kind: 'dining', status: 'booked', starts_local: '2026-10-08T19:30',
+            location: 'Ebisu', title: 'Dinner', travel_minutes: 9 },
+          { kind: 'activity', status: 'cancelled', starts_local: '2026-10-08T14:00',
+            location: 'Skipped', title: 'Skipped', travel_minutes: 99 }
+        ],
+        new Date('2026-10-07T15:00:00Z')
+      ))`,
+      b.context,
+    ),
+  );
+  assert.deepEqual(summary, {
+    date: '2026-10-08',
+    stops: 2,
+    flights: 0,
+    transitMinutes: 21,
+    fixed: 1,
+    from: 'Shibuya',
+    to: 'Ebisu',
+  });
+});
+
+test('live flight copy ignores stale evidence and keeps only safe logistics', () => {
+  const b = browser();
+  assert.equal(
+    vm.runInContext(
+      `liveFlightText({ evidence: 'fresh', flight_number: 'UA218', status: 'delayed',
+        delay_minutes: 45, departure_terminal: '2', departure_gate: 'B12',
+        provider: 'private-provider' })`,
+      b.context,
+    ),
+    'UA218 · delayed · 45 min delay · Terminal 2 · Gate B12',
+  );
+  assert.equal(
+    vm.runInContext(
+      `liveFlightText({ evidence: 'stale', flight_number: 'UA218', status: 'cancelled' })`,
+      b.context,
+    ),
+    null,
+  );
+});
+
+test('live day state identifies the current stop, next stop, and evidence-bound leave time', () => {
+  const b = browser();
+  const state = JSON.parse(
+    vm.runInContext(
+      `JSON.stringify(liveDayState(
+        { timezone: 'Asia/Tokyo', starts_on: '2026-09-22', ends_on: '2026-09-24' },
+        [
+          { title: 'Koffee Mameya', location: 'Shibuya', starts_local: '2026-09-22T10:30',
+            ends_local: '2026-09-22T11:30', status: 'planned' },
+          { title: 'Omotesando', location: 'Omotesando', starts_local: '2026-09-22T12:00',
+            ends_local: '2026-09-22T13:30', travel_minutes: 13, status: 'planned' },
+          { title: 'Daikanyama', location: 'Daikanyama', starts_local: '2026-09-22T14:00',
+            ends_local: '2026-09-22T16:00', travel_minutes: 10, status: 'planned' },
+          { title: 'Cancelled', location: 'Shibuya', starts_local: '2026-09-22T17:00',
+            ends_local: '2026-09-22T18:00', status: 'cancelled' }
+        ],
+        new Date('2026-09-22T03:15:00Z')
+      ))`,
+      b.context,
+    ),
+  );
+  assert.equal(state.current.title, 'Omotesando');
+  assert.equal(state.next.title, 'Daikanyama');
+  assert.equal(state.leaveBy, 830);
+  assert.equal(state.leaveNow, false);
+  assert.equal(state.travelMinutes, 10);
+  assert.equal(
+    vm.runInContext('liveNowText(' + JSON.stringify(state) + ')', b.context),
+    'Now · Omotesando · Next · Daikanyama at 2:00 PM · Leave by 1:50 PM · 10 min estimate',
+  );
+});
+
 test('trip links replace old tab credentials and reload same-document or restored views', () => {
   const b = browser('?trip=stl', '#stl-token', { 'vayca.itinerary': 'sea-token' });
   assert.equal(vm.runInContext('token', b.context), 'stl-token');

@@ -11,6 +11,11 @@ def allowed(method: str, target: str) -> bool:
     if path == "/webhooks/whatsapp":
         return method in {"GET", "POST"}
     if method == "GET":
+        if re.fullmatch(
+            r"/itinerary/api/items/[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}/photo",
+            path,
+        ):
+            return True
         return path in {
             "/itinerary",
             "/itinerary/assets/editor.js",
@@ -107,6 +112,10 @@ if __name__ == "__main__":
     if "--check" in sys.argv:
         assert allowed("GET", "/webhooks/whatsapp?hub.challenge=test")
         assert allowed("GET", "/itinerary/api")
+        assert allowed(
+            "GET",
+            "/itinerary/api/items/00000000-0000-0000-0000-000000000001/photo",
+        )
         assert allowed("POST", "/itinerary/api/recommendations")
         assert allowed("POST", "/itinerary/api/substitute")
         assert allowed("POST", "/itinerary/api/reorder")

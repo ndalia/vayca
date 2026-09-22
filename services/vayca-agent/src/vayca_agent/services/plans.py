@@ -192,6 +192,13 @@ def item_view(row, default_timezone):
         "note": metadata.get("plan_note", ""),
         "provenance": deepcopy(metadata.get("plan_provenance") or {}),
         "plan_order": plan_order,
+        "photo_available": bool(
+            metadata.get("source_attachment_id")
+            and str(metadata.get("source_attachment_content_type", ""))
+            .partition(";")[0]
+            .casefold()
+            .startswith("image/")
+        ),
         "revision": row.updated_at.isoformat(),
         "editable": metadata.get("plan_managed") is True,
     }
@@ -217,6 +224,9 @@ async def agenda(repo, tenant_id, user_id, trip_id, *, for_update=False):
     owner = await repo.get_user(tenant_id, trip.owner_user_id)
     rows = [row for row in rows if not _is_hidden_duplicate(row)]
     items = [item_view(row, trip.timezone) for row in rows]
+    if decision["mode"] != "owner":
+        for item in items:
+            item["photo_available"] = False
     if decision["mode"] not in {"owner", "edit"}:
         for item in items:
             item["editable"] = False

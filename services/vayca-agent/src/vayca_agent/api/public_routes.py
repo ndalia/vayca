@@ -130,6 +130,8 @@ def allowed(method: str, path: str) -> bool:
         path,
     ):
         return True
+    if method == "GET" and re.fullmatch(r"/itinerary/api/items/" + UUID_PATH + r"/photo", path):
+        return True
     if method == "GET":
         return path in {
             "/",

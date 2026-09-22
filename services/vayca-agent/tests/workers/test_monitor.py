@@ -139,3 +139,45 @@ def test_flight_alerts_only_cover_material_transitions() -> None:
     diverted_alert = flight_alert_for_change(diverted)
     assert diverted_alert is not None
     assert diverted_alert.event_type == "diverted"
+
+
+def test_flight_alerts_preserve_reversible_gate_transitions() -> None:
+    now = datetime(2026, 9, 2, 12, 0, tzinfo=UTC)
+
+    def change(previous_gate: str, current_gate: str, sequence: int) -> MonitorChange:
+        current = FlightObservation(
+            flight_number="UA218",
+            observed_at=now,
+            status="scheduled",
+            departure_gate=current_gate,
+            source="fake",
+        )
+        return MonitorChange(
+            tenant_id=uuid4(),
+            subscription_id=uuid4(),
+            provider="fake",
+            subject="UA218#2026-09-02",
+            changed=True,
+            fingerprint=f"gate-{current_gate}",
+            observation=current,
+            status=current.status,
+            observed_at=now,
+            previous_payload={"status": "scheduled", "departure_gate": previous_gate},
+            state_sequence=sequence,
+        )
+
+    to_b = flight_alert_for_change(change("A4", "B12", 2))
+    back_to_a = flight_alert_for_change(change("B12", "A4", 3))
+
+    assert to_b is not None and to_b.event_type == "gate"
+    assert to_b.details == {
+        "field": "departure_gate",
+        "previous": "A4",
+        "current": "B12",
+    }
+    assert back_to_a is not None and back_to_a.event_type == "gate"
+    assert back_to_a.details == {
+        "field": "departure_gate",
+        "previous": "B12",
+        "current": "A4",
+    }

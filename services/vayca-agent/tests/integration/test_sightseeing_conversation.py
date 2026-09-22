@@ -738,6 +738,96 @@ async def test_new_trip_date_reply_uses_pending_destination(engine):  # noqa: F8
 
 
 @pytest.mark.asyncio
+async def test_duration_month_trip_request_starts_without_flight_details(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    runtime = runtime_for(factory, [])
+
+    async def send(text):
+        incoming = envelope(tenant, text).model_copy(update={"user_id": owner})
+        job = await receive(
+            runtime.coordinator,
+            incoming,
+            "whatsapp",
+            incoming.external_message_id,
+            {"text": text},
+            incoming.external_thread_id,
+        )
+        assert await process(runtime, tenant, UUID(job["work_id"])) == "completed"
+        async with factory() as session:
+            row = await session.scalar(
+                select(OutboundDelivery).order_by(OutboundDelivery.created_at.desc()).limit(1)
+            )
+            return row.message
+
+    first = await send("Plan a 5 day trip to Paris anytime in October")
+
+    assert "Paris sounds good" in first["text"]
+    assert "October 2026" in first["text"]
+    assert "flight details" not in first["text"].casefold()
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.repository.find_conversation_by_thread(
+            tenant,
+            owner_user_id=owner,
+            provider="whatsapp",
+            channel="whatsapp",
+            external_thread_id="15550000001",
+        )
+        pending = conversation.metadata_json["pending_trip_creation"]
+        assert pending["destination"] == "Paris"
+        assert pending["month"] == 10
+        assert pending["year"] == 2026
+        assert pending["duration_days"] == 5
+        assert pending["timezone"] == "Europe/Paris"
+        assert pending["awaiting"] == "dates"
+
+
+@pytest.mark.asyncio
+async def test_unsupported_duration_keeps_creation_context_until_corrected(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    runtime = runtime_for(factory, [])
+
+    async def send(text):
+        incoming = envelope(tenant, text).model_copy(update={"user_id": owner})
+        job = await receive(
+            runtime.coordinator,
+            incoming,
+            "whatsapp",
+            incoming.external_message_id,
+            {"text": text},
+            incoming.external_thread_id,
+        )
+        assert await process(runtime, tenant, UUID(job["work_id"])) == "completed"
+        async with factory() as session:
+            row = await session.scalar(
+                select(OutboundDelivery).order_by(OutboundDelivery.created_at.desc()).limit(1)
+            )
+            return row.message
+
+    rejected = await send("Plan a 31 day trip to Paris anytime in October")
+    assert "1–30 days" in rejected["text"]
+
+    corrected = await send("30 days")
+    assert "start and end dates" in corrected["text"]
+
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.repository.find_conversation_by_thread(
+            tenant,
+            owner_user_id=owner,
+            provider="whatsapp",
+            channel="whatsapp",
+            external_thread_id="15550000001",
+        )
+        pending = conversation.metadata_json["pending_trip_creation"]
+        assert pending["destination"] == "Paris"
+        assert pending["duration_days"] == 30
+        assert pending["awaiting"] == "dates"
+
+    created = await send("October 10")
+    assert "Created your Paris trip" in created["text"]
+    assert "30 days" in created["text"]
+
+
+@pytest.mark.asyncio
 async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypatch):  # noqa: F811
     import json
 

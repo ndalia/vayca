@@ -151,6 +151,22 @@ async def test_bounded_retries_uncertain_acceptance_and_expired_leases(engine): 
         )
         delivery_id = await queue(factory, tenant, f"http-{code}", owner)
         assert await dispatch(factory, registry, tenant, delivery_id) == expected
+
+    async def accepted_without_provider_id(message):
+        return SendResult(channel=Channel.WHATSAPP, accepted=True)
+
+    missing_provider_id = await queue(factory, tenant, "missing-provider-id", owner)
+    assert (
+        await dispatch(
+            factory,
+            ChannelRegistry(
+                {"whatsapp": SimpleNamespace(name="whatsapp", send=accepted_without_provider_id)}
+            ),
+            tenant,
+            missing_provider_id,
+        )
+        == "unknown"
+    )
     # Actual cancellation after the lease commit leaves evidence; a restart never double-sends.
     began = asyncio.Event()
 

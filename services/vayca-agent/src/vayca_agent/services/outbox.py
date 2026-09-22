@@ -109,7 +109,16 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
 
 
 async def queue_reply(
-    coordinator, repo, envelope, reply, *, choices=None, flow=None, attachments=None
+    coordinator,
+    repo,
+    envelope,
+    reply,
+    *,
+    choices=None,
+    flow=None,
+    attachments=None,
+    follow_up_attachments=None,
+    follow_up_text="Your trip card is ready.",
 ):
     """Commit a command's acknowledgement in the same transaction as its state."""
     if active_inbox.get() is not None:
@@ -119,6 +128,7 @@ async def queue_reply(
             provider = "console" if coordinator.channel_registry.get("console") else provider
         key = f"response:{payload.get('request_id') or envelope.external_message_id}"
         attachments = list(attachments or ())
+        follow_up_attachments = list(follow_up_attachments or ())
         interactive = (
             (choices or flow)
             and len(reply) <= 1024
@@ -134,7 +144,7 @@ async def queue_reply(
             from .plan_conversation import itinerary_button
 
             body, cta = itinerary_button(reply, coordinator.itinerary_base_url)
-        await enqueue(
+        delivery, _ = await enqueue(
             repo,
             provider,
             OutboundMessage(
@@ -160,6 +170,40 @@ async def queue_reply(
             key=key,
             user_id=envelope.user_id,
         )
+        if follow_up_attachments:
+            follow_up_key = f"{key}:follow_up"
+            follow_up_delivery, _ = await enqueue(
+                repo,
+                provider,
+                OutboundMessage(
+                    tenant_id=envelope.tenant_id,
+                    channel=envelope.channel,
+                    recipient=str(
+                        payload.get("recipient") or payload.get("sender") or envelope.sender
+                    ),
+                    thread_id=payload.get("thread_id") or envelope.external_thread_id,
+                    reply_to_id=payload.get("reply_to_id"),
+                    text=follow_up_text,
+                    attachments=follow_up_attachments,
+                    metadata={
+                        "idempotency_key": follow_up_key,
+                        **(
+                            {"agent_run_id": payload["agent_run_id"]}
+                            if payload.get("agent_run_id")
+                            else {}
+                        ),
+                    },
+                ),
+                key=follow_up_key,
+                user_id=envelope.user_id,
+            )
+            work = active_inbox.get()
+            if work is not None:
+                work.result = {
+                    **work.result,
+                    "delivery_id": str(delivery.id),
+                    "follow_up_delivery_id": str(follow_up_delivery.id),
+                }
     return reply
 
 
@@ -217,13 +261,17 @@ async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str
                 }
             }
         )
-        registry.require(provider)
+        adapter = registry.require(provider)
         send_started = True
         async with asyncio.timeout(30):
-            result = await registry.send(provider, message)
-        outcome = "accepted" if result.accepted else "failed"
+            result = await adapter.send(message)
         external_id = result.external_message_id
-        error = None if result.accepted else "PROVIDER_REJECTED"
+        outcome, error = _provider_outcome(
+            provider,
+            result.accepted,
+            external_id,
+            adapter_name=getattr(adapter, "name", ""),
+        )
     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
         outcome, error = "retry", "CONNECT_FAILED"
     except httpx.HTTPStatusError as exc:
@@ -354,3 +402,16 @@ def _apply_status(row, status):
     if rank[desired] > rank.get(row.status, -1):
         row.status = desired
         row.last_error_code = "PROVIDER_DELIVERY_FAILED" if desired == "failed" else None
+
+
+def _provider_outcome(
+    provider: str,
+    accepted: bool,
+    external_id: str | None,
+    *,
+    adapter_name: str | None = None,
+) -> tuple[str, str | None]:
+    actual_provider = provider if adapter_name is None else adapter_name
+    if actual_provider == "whatsapp" and accepted and not external_id:
+        return "unknown", "MISSING_PROVIDER_MESSAGE_ID"
+    return ("accepted" if accepted else "failed", None if accepted else "PROVIDER_REJECTED")

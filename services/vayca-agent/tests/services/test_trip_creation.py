@@ -1,5 +1,6 @@
 from datetime import date
 
+from vayca_agent.services.conversation_state import decide_turn
 from vayca_agent.services.plan_conversation import (
     next_trip_preference,
     plan_intent,
@@ -31,6 +32,7 @@ def test_existing_trip_planning_is_not_new_trip_creation():
     assert plan_intent("Plan my new trip to Paris") == "create"
     assert plan_intent("What's the weather for my trip?") is None
     assert plan_intent("Show my itinerary") == "view"
+    assert plan_intent("Give me photos of the itinerary") == "photos"
 
 
 def test_create_trip_request_parses_destination_dates_and_timezone() -> None:
@@ -106,6 +108,97 @@ def test_month_only_creation_asks_for_dates_without_inventing_them() -> None:
     )
     assert completed is not None
     assert (completed.starts_on, completed.ends_on) == (date(2026, 10, 10), date(2026, 10, 15))
+
+
+def test_duration_prefixed_creation_routes_without_a_flight() -> None:
+    for text, expected_days in (
+        ("Plan a 5 day trip to Paris anytime in October", 5),
+        ("Plan a 5 day itinerary to Paris anytime in October", 5),
+        ("Plan a 5 day plan to Paris anytime in October", 5),
+        ("Create a 5 day Paris trip anytime in October", 5),
+        ("Plan a trip to Paris for eleven days", 11),
+    ):
+        assert is_trip_creation_request(text)
+        assert decide_turn(text).route == "new_trip"
+        request = parse_trip_request(text, reference_date=date(2026, 9, 7))
+        assert request is not None
+        assert request.destination == "Paris"
+        assert request.duration_days == expected_days
+        if "October" in text:
+            assert request.month == 10
+        assert request.needs_dates
+        if text == "Plan a 5 day trip to Paris anytime in October":
+            question = trip_creation_question(request)
+            assert "Paris sounds good" in question
+            assert "flight" not in question.casefold()
+
+    missing_destination = parse_trip_request("Plan a 5 day trip", reference_date=date(2026, 9, 7))
+    assert missing_destination is not None and not missing_destination.destination
+    assert "city or region" in trip_creation_question(missing_destination)
+
+
+def test_unsupported_duration_does_not_silently_enter_trip_creation() -> None:
+    for text, expected_days in (
+        ("Plan a 31 day trip to Paris anytime in October", 31),
+        ("Plan a 100 day trip to Paris anytime in October", 100),
+        ("Plan a thirty-one day trip to Paris anytime in October", 31),
+        ("Plan a 1000000000 day trip to Paris on October 10, 2026", 31),
+    ):
+        assert is_trip_creation_request(text)
+        assert decide_turn(text).route == "new_trip"
+        request = parse_trip_request(text, reference_date=date(2026, 9, 7))
+        assert request is not None and request.duration_days == expected_days
+        assert "1–30 days" in trip_creation_question(request)
+
+    pending = parse_trip_request(
+        "thirty-one days",
+        reference_date=date(2026, 9, 7),
+        pending={"destination": "Paris"},
+    )
+    assert pending is not None and pending.duration_days == 31
+
+    missing_destination_correction = parse_trip_request(
+        "30 days",
+        reference_date=date(2026, 9, 7),
+        pending={"duration_days": 31, "awaiting": "duration"},
+    )
+    assert (
+        missing_destination_correction is not None
+        and not missing_destination_correction.destination
+        and missing_destination_correction.duration_days == 30
+    )
+
+    huge = parse_trip_request(
+        f"Plan a {'9' * 4301} day trip to Paris",
+        reference_date=date(2026, 9, 7),
+    )
+    assert huge is not None and huge.duration_days == 31
+
+
+def test_explicit_duration_and_date_range_mismatch_stays_unresolved() -> None:
+    request = parse_trip_request(
+        "Plan a 30 day trip to Paris October 10-15, 2026",
+        reference_date=date(2026, 9, 7),
+    )
+
+    assert request is not None and request.duration_conflicts_with_dates
+    assert "cover 6 days" in trip_creation_question(request)
+    corrected = parse_trip_request(
+        "6 days",
+        reference_date=date(2026, 9, 7),
+        pending={
+            "destination": "Paris",
+            "month": 10,
+            "year": 2026,
+            "duration_days": 30,
+            "starts_on": "2026-10-10",
+            "ends_on": "2026-10-15",
+        },
+    )
+    assert corrected is not None
+    assert (corrected.starts_on, corrected.ends_on) == (date(2026, 10, 10), date(2026, 10, 15))
+    assert corrected.duration_days == 6
+    assert not corrected.duration_conflicts_with_dates
 
 
 def test_destination_planning_collects_duration_before_start_date() -> None:

@@ -1240,6 +1240,10 @@ class ApplicationCoordinator:
                 "source_message_id": str(message_id),
                 "source_attachment_index": attachment_index,
                 "source_segment_index": segment_index,
+                "source_attachment_id": (
+                    str(attachment.attachment_id) if attachment.attachment_id is not None else None
+                ),
+                "source_attachment_content_type": attachment.content_type,
                 "extraction_confidence": extraction.confidence,
                 "extraction_method": extraction.extraction_method,
                 "enrichment_status": enrichment_status,
@@ -1354,6 +1358,12 @@ class ApplicationCoordinator:
                             "source_message_id": str(message_id),
                             "source_attachment_index": attachment_index,
                             "source_segment_index": segment_index,
+                            "source_attachment_id": (
+                                str(attachment.attachment_id)
+                                if attachment.attachment_id is not None
+                                else None
+                            ),
+                            "source_attachment_content_type": attachment.content_type,
                         }.items()
                         if value is not None
                     }
