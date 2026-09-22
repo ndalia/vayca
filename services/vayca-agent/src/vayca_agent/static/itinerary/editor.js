@@ -1798,6 +1798,7 @@ function render() {
       const map = dayMap(items, view.recommendations?.itinerary?.transport_mode || 'walking');
       if (map) section.append(map);
     }
+    timeline.append(section);
     items.forEach((item, index) => {
       const flight = item.kind === 'flight';
       const row = element(
@@ -1929,7 +1930,6 @@ function render() {
       void appendPrivatePhoto(detail, item);
     });
     connectEvents(section);
-    timeline.append(section);
   }
   if (!groups.size && !view.recommendations?.itinerary)
     timeline.append(

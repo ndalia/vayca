@@ -198,6 +198,13 @@ test('private trip cover uses an owned source photo while shared views stay phot
   assert.equal(shared.nodes['trip-cover'].hidden, true);
 });
 
+test('private item photos load after the day section is attached', () => {
+  const sectionStart = source.indexOf("const section = element('section'");
+  const itemLoop = source.indexOf('items.forEach((item, index) => {', sectionStart);
+  const sectionAttach = source.indexOf('timeline.append(section);', sectionStart);
+  assert.ok(sectionAttach >= 0 && sectionAttach < itemLoop);
+});
+
 test('quick replan prompts fill the existing change request without submitting it', () => {
   const b = browser();
   const input = {
