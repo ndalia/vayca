@@ -8,15 +8,16 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
 from vayca_agent.api.dependencies import get_container
-from vayca_agent.db.models import Conversation, ShareGrant, TripAccessSession
+from vayca_agent.db.models import Conversation, Person, ShareGrant, TripAccessSession, TripItem
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.recommendation.geography import in_destination_or_day_trip, split_destination_names
 from vayca_agent.recommendation.models import SightseeingPreferences
+from vayca_agent.services.flight_alerts import live_flight_states
 from vayca_agent.services.itinerary_drafts import (
     DraftDayApproval,
     evolve_draft,
@@ -49,6 +50,11 @@ from vayca_agent.services.plans import (
     validate_operation_binding,
 )
 from vayca_agent.services.recommendations import RecommendationRequest
+from vayca_agent.services.shared_context import (
+    compile_trip_context,
+    personalization_person_ids,
+    project_trip_personalization,
+)
 from vayca_agent.services.sightseeing import build_day_draft
 
 router = APIRouter(prefix="/itinerary", tags=["itinerary"])
@@ -82,7 +88,7 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
         "connect-src 'self'; frame-src https://www.google.com; base-uri 'none'; "
         "form-action 'none'; frame-ancestors 'none'"
     ),
@@ -153,6 +159,36 @@ async def _draft_conversation(repo, scope, token, *, lock=False):
             .with_for_update()
         )
     return None
+
+
+async def _trip_personalization(repo, scope):
+    compiled = await compile_trip_context(
+        repo,
+        scope[0],
+        scope[1],
+        scope[2],
+        "itinerary",
+        include_actor_private=True,
+    )
+    person_ids = personalization_person_ids(compiled)
+    people = (
+        (
+            await repo.session.execute(
+                select(Person).where(
+                    Person.tenant_id == scope[0],
+                    Person.id.in_(list(person_ids)),
+                )
+            )
+        )
+        .scalars()
+        .all()
+        if person_ids
+        else []
+    )
+    return project_trip_personalization(
+        compiled,
+        person_labels={person.id: person.display_name for person in people},
+    )
 
 
 def _recent_recommendations(conversation, trip_id):
@@ -241,8 +277,12 @@ async def get_agenda(auth=Depends(access)):
             result["replan_proposal"] = None
             result["last_replan_change"] = None
             result["duplicate_review"] = None
+            result["personalization"] = None
+            result["live_flights"] = None
             result["last_synced_at"] = datetime.now(UTC).isoformat()
             result["sync_age_seconds"] = 0
+            for item in result["items"]:
+                item.pop("photo_available", None)
             return JSONResponse(result, headers=HEADERS)
         decision = await itinerary_scope(uow.repository, token)
         scope = decision["scope"]
@@ -295,9 +335,59 @@ async def get_agenda(auth=Depends(access)):
         result["last_replan_change"] = (
             metadata.get("last_replan_change") if isinstance(metadata, Mapping) else None
         )
+        result["personalization"] = None
+        result["live_flights"] = None
+        if decision["mode"] != "view":
+            try:
+                result["personalization"] = await _trip_personalization(uow.repository, scope)
+            except (PermissionError, TenantScopeError):
+                result["personalization"] = None
+            result["live_flights"] = await live_flight_states(uow.repository, scope[0], scope[2])
         result["last_synced_at"] = datetime.now(UTC).isoformat()
         result["sync_age_seconds"] = 0
     return JSONResponse(result, headers=HEADERS)
+
+
+@router.get("/api/items/{item_id}/photo", include_in_schema=False)
+async def item_photo(item_id: UUID, auth=Depends(access)):
+    """Serve one private source image without exposing its storage key."""
+
+    coordinator, scope, token = auth
+    if token.startswith("share:"):
+        raise HTTPException(404, "Itinerary photo unavailable.", headers=HEADERS)
+    try:
+        async with coordinator._unit_of_work() as uow:
+            decision = await itinerary_scope(uow.repository, token)
+            if decision["mode"] != "owner":
+                raise TenantScopeError("itinerary photo is owner-only")
+            item = await uow.repository.session.scalar(
+                select(TripItem).where(
+                    TripItem.tenant_id == scope[0],
+                    TripItem.trip_id == scope[2],
+                    TripItem.id == item_id,
+                )
+            )
+            if item is None:
+                raise TenantScopeError("itinerary photo is not available")
+            raw_attachment_id = (item.metadata_json or {}).get("source_attachment_id")
+            try:
+                attachment_id = UUID(str(raw_attachment_id))
+            except (TypeError, ValueError) as exc:
+                raise TenantScopeError("itinerary photo is not available") from exc
+            attachment = await coordinator.owned_attachment(scope[0], scope[1], attachment_id)
+            content_type = attachment.content_type.partition(";")[0].strip().casefold()
+            if not content_type.startswith("image/") or not attachment.storage_key:
+                raise TenantScopeError("itinerary photo is not available")
+            content = await coordinator.provider_registry.storage.get(attachment.storage_key)
+            if content is None:
+                raise TenantScopeError("itinerary photo is not available")
+    except TenantScopeError as exc:
+        raise HTTPException(404, "Itinerary photo unavailable.", headers=HEADERS) from exc
+    return Response(
+        content=content,
+        media_type=content_type,
+        headers={**HEADERS, "Content-Disposition": "inline"},
+    )
 
 
 @router.post("/api/share")

@@ -59,7 +59,7 @@ def test_conversational_plan_routes_and_private_button():
         assert not plan_request(query)
     url = f"https://example.com/itinerary?trip={uuid4()}#{uuid4()}." + "x" * 43
     body, cta = itinerary_button(f"Your plan\n{url}\nPrivate", "https://example.com")
-    assert "https" not in body and cta == {"url": url, "display_text": "View my plan"}
+    assert "https" not in body and cta == {"url": url, "display_text": "Open trip"}
     assert itinerary_button(url, "https://other.example")[1] is None
     assert (
         itinerary_button("https://example.com/itinerary?trip=unsafe", "https://example.com")[1]
@@ -139,12 +139,38 @@ def test_itinerary_timezone_labels_follow_the_event_date():
     assert view["timezone_label"] == "MDT"
     assert view["arrival_timezone_label"] == "IST"
     assert view["timezone"] == "America/Denver"
+    assert view["photo_available"] is False
     row.starts_at = datetime(2026, 1, 10, 12, tzinfo=UTC)
     assert item_view(row, "UTC")["timezone_label"] == "MST"
     row.timezone = "America/Los_Angeles"
     assert item_view(row, "UTC")["timezone_label"] == "PST"
     row.starts_at = datetime(2026, 7, 10, 12, tzinfo=UTC)
     assert item_view(row, "UTC")["timezone_label"] == "PDT"
+
+
+def test_itinerary_item_photo_flag_only_advertises_a_linked_source_attachment():
+    from datetime import UTC, datetime
+    from uuid import uuid4
+
+    from vayca_agent.domain.enums import TripItemKind
+    from vayca_agent.services.plans import item_view
+
+    row = NS(
+        id=uuid4(),
+        title="Imported flight",
+        kind=TripItemKind.FLIGHT,
+        location="SFO",
+        metadata_json={
+            "source_attachment_id": str(uuid4()),
+            "source_attachment_content_type": "image/jpeg",
+        },
+        timezone="UTC",
+        starts_at=datetime(2026, 10, 1, 12, tzinfo=UTC),
+        ends_at=None,
+        updated_at=datetime.now(UTC),
+    )
+
+    assert item_view(row, "UTC")["photo_available"] is True
 
 
 def test_itinerary_revision_includes_trip_and_item_updates():

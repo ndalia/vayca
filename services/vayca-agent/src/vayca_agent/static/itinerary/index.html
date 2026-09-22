@@ -29,11 +29,24 @@
           <p class="eyebrow" id="dates">PRIVATE ITINERARY</p>
           <h1><span id="trip-name">Your itinerary</span><em>, at your pace.</em></h1>
           <p id="subtitle">Open your private link from WhatsApp to view and edit your trip.</p>
+          <figure id="trip-cover" class="trip-cover" hidden>
+            <img id="trip-cover-image" alt="" decoding="async" />
+            <figcaption id="trip-cover-caption"></figcaption>
+          </figure>
         </div>
         <div class="hero-note" aria-hidden="true">
           <span>A little less planning.</span>
           <strong>More room<br />for the good bits.</strong>
         </div>
+      </section>
+
+      <section
+        id="traveler-context"
+        class="traveler-context"
+        hidden
+        aria-labelledby="traveler-context-title"
+      >
+        <div id="traveler-context-items"></div>
       </section>
 
       <p id="message" role="status" aria-live="polite"></p>
@@ -126,6 +139,16 @@
                 </div>
               </div>
               <nav id="day-tabs" class="day-tabs" aria-label="Itinerary days"></nav>
+              <section id="today-strip" class="today-strip" hidden aria-labelledby="today-title">
+                <div>
+                  <p class="eyebrow">Today</p>
+                  <h2 id="today-title">Today at a glance</h2>
+                  <p id="today-summary" role="status" aria-live="polite"></p>
+                  <p id="today-now" class="today-now" role="status" aria-live="polite" hidden></p>
+                  <p id="today-live" class="today-live" role="status" aria-live="polite" hidden></p>
+                </div>
+                <button id="today-open" class="quiet" type="button">View today</button>
+              </section>
               <p id="reorder-hint" class="hint" hidden></p>
               <div id="warnings" role="status"></div>
               <div id="timeline"></div>
@@ -213,6 +236,29 @@
         </button>
       </div>
       <form id="replan-form">
+        <div id="replan-quick-options" class="replan-quick-options" aria-label="Quick changes">
+          <p class="eyebrow">QUICK CHANGES</p>
+          <div class="replan-quick-buttons">
+            <button type="button" class="quiet" data-replan-prompt="We're tired">
+              We’re tired
+            </button>
+            <button type="button" class="quiet" data-replan-prompt="It’s raining">
+              It’s raining
+            </button>
+            <button type="button" class="quiet" data-replan-prompt="We’re hungry">
+              We’re hungry
+            </button>
+            <button type="button" class="quiet" data-replan-prompt="We’re running late">
+              Running late
+            </button>
+            <button type="button" class="quiet" data-replan-prompt="Less walking">
+              Less walking
+            </button>
+            <button type="button" class="quiet" data-replan-prompt="Something fun nearby">
+              Something fun nearby
+            </button>
+          </div>
+        </div>
         <label
           >What would make this day better?<input
             id="replan-text"

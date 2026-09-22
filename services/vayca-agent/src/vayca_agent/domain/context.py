@@ -110,6 +110,7 @@ class CompileContextRequest(DomainModel):
     shared_space_id: UUID
     task: ContextTask
     participant_ids: list[UUID] | None = None
+    include_actor_private: bool = False
 
 
 class PreferenceConflict(DomainModel):
@@ -223,7 +224,14 @@ class ContextCompiler:
                 fact.visibility in {"space", "derived"} and fact.space_id == request.shared_space_id
             )
             private = solo_private and fact.owner_person_id == request.actor_id
-            if not (shared or private or fact.id in allowed_grants):
+            actor_private = (
+                request.include_actor_private
+                and fact.visibility == "private"
+                and fact.space_id is None
+                and fact.owner_person_id == request.actor_id
+                and fact.subject_id == request.actor_id
+            )
+            if not (shared or private or actor_private or fact.id in allowed_grants):
                 continue
             selected.append(fact)
         conflicts, consensus = GroupPreferenceResolver.resolve(selected, participants)

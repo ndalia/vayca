@@ -38,6 +38,107 @@ class FlightAlert:
     details: Mapping[str, Any]
 
 
+async def live_flight_states(
+    repo: Repository,
+    tenant_id: UUID,
+    trip_id: UUID,
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Return fresh, trip-owned monitor state without exposing provider payloads."""
+
+    subscriptions = list(
+        await repo.session.scalars(
+            select(MonitoringSubscription)
+            .where(
+                MonitoringSubscription.tenant_id == tenant_id,
+                MonitoringSubscription.trip_id == trip_id,
+                MonitoringSubscription.status == "active",
+            )
+            .order_by(MonitoringSubscription.created_at, MonitoringSubscription.id)
+        )
+    )
+    candidates: list[tuple[MonitoringSubscription, UUID]] = []
+    item_ids: set[UUID] = set()
+    for subscription in subscriptions:
+        raw_item_id = (subscription.metadata_json or {}).get("trip_item_id")
+        try:
+            item_id = UUID(str(raw_item_id))
+        except (TypeError, ValueError):
+            continue
+        candidates.append((subscription, item_id))
+        item_ids.add(item_id)
+    if not candidates:
+        return []
+
+    owned_item_ids = set(
+        await repo.session.scalars(
+            select(TripItem.id).where(
+                TripItem.tenant_id == tenant_id,
+                TripItem.trip_id == trip_id,
+                TripItem.kind == TripItemKind.FLIGHT,
+                TripItem.id.in_(item_ids),
+            )
+        )
+    )
+    observed_at = now or datetime.now(UTC)
+    states: list[dict[str, Any]] = []
+    for subscription, item_id in candidates:
+        if item_id not in owned_item_ids:
+            continue
+        state: dict[str, Any] = {
+            "trip_item_id": str(item_id),
+            "status": "unknown",
+            "evidence": "unavailable",
+        }
+        if subscription.last_state_observed_at is not None:
+            state["checked_at"] = subscription.last_state_observed_at.isoformat()
+        payload = subscription.last_state_payload
+        if isinstance(payload, Mapping):
+            try:
+                observation = FlightObservation.model_validate(payload)
+            except ValueError:
+                state["evidence"] = "invalid"
+            else:
+                if _flight_number(observation.flight_number) != _flight_number(
+                    subscription.subject.partition("#")[0]
+                ):
+                    state["evidence"] = "invalid"
+                    state["reason"] = "flight_identity_mismatch"
+                else:
+                    rejection = _freshness_rejection(observation, None, observed_at)
+                    if rejection:
+                        state["evidence"] = "stale"
+                        state["reason"] = rejection
+                    else:
+                        state.update(
+                            {
+                                "flight_number": observation.flight_number,
+                                "status": (
+                                    "cancelled"
+                                    if observation.cancelled
+                                    else "diverted"
+                                    if observation.diverted
+                                    else _status(observation)
+                                ),
+                                "evidence": "fresh",
+                                "observed_at": observation.observed_at.isoformat(),
+                            }
+                        )
+                        for field in (
+                            "delay_minutes",
+                            "departure_gate",
+                            "departure_terminal",
+                            "arrival_gate",
+                            "arrival_terminal",
+                        ):
+                            value = getattr(observation, field)
+                            if value is not None:
+                                state[field] = value
+        states.append(state)
+    return states
+
+
 def flight_alert_for_change(change: MonitorChange) -> FlightAlert | None:
     """Return one alert for a material transition, never for an initial snapshot."""
 
@@ -410,4 +511,4 @@ def _flight_number(value: str | None) -> str:
     return "".join((value or "").upper().split())
 
 
-__all__ = ["FlightAlert", "FlightAlertNotifier", "flight_alert_for_change"]
+__all__ = ["FlightAlert", "FlightAlertNotifier", "flight_alert_for_change", "live_flight_states"]

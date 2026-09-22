@@ -359,6 +359,8 @@ async def compile_trip_context(
     trip_id: UUID,
     task: str,
     participant_ids: Sequence[UUID] | None = None,
+    *,
+    include_actor_private: bool = False,
 ) -> CompiledContext:
     """Authorize and compile context without creating or repairing any state."""
 
@@ -440,6 +442,7 @@ async def compile_trip_context(
         shared_space_id=space_id,
         task=task,
         participant_ids=list(participant_ids) if participant_ids is not None else None,
+        include_actor_private=include_actor_private,
     )
     return ContextCompiler().compile(
         request,
@@ -447,6 +450,93 @@ async def compile_trip_context(
         facts=facts,
         grants=[_grant_dto(row) for row in grant_rows],
     )
+
+
+def personalization_person_ids(compiled: CompiledContext) -> set[UUID]:
+    """Return only person identities needed to label a safe context projection."""
+
+    person_ids = {
+        person_id
+        for fact in compiled.relevant_facts
+        for person_id in (fact.owner_person_id, fact.subject_id, fact.provenance.source_person_id)
+        if person_id is not None
+    }
+    for fact in compiled.social_signals:
+        if fact.kind != "trust":
+            continue
+        try:
+            person_ids.add(UUID(str(fact.value["person_id"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+    return person_ids
+
+
+def project_trip_personalization(
+    compiled: CompiledContext,
+    *,
+    person_labels: Mapping[UUID, str] | None = None,
+) -> dict[str, Any]:
+    """Project actor-authorized context for a trip surface without raw provenance."""
+
+    labels = person_labels or {}
+    preferences = []
+    for fact in compiled.relevant_facts:
+        if fact.kind not in {"dietary", "cuisine", "budget", "activity", "pace"}:
+            continue
+        value = dict(fact.value)
+        item: dict[str, Any] = {
+            "kind": fact.kind,
+            "strength": fact.strength,
+            "confidence": fact.confidence,
+        }
+        if "text" in value:
+            item["text"] = value["text"]
+        if "amount" in value and "currency" in value:
+            item.update({"amount": value["amount"], "currency": value["currency"]})
+        if fact.visibility != "private":
+            source = labels.get(fact.owner_person_id) or labels.get(
+                fact.provenance.source_person_id
+            )
+            if source:
+                item["from"] = source
+        preferences.append(item)
+
+    social = []
+    for fact in compiled.social_signals:
+        value = dict(fact.value)
+        if fact.kind == "recommendation":
+            item = {
+                "type": "recommendation",
+                "place_id": str(value.get("place_id")),
+                "category": value.get("category"),
+            }
+            source = labels.get(fact.owner_person_id) or labels.get(
+                fact.provenance.source_person_id
+            )
+            if source:
+                item["recommended_by"] = source
+            social.append(item)
+        elif fact.kind == "trust":
+            item = {"type": "trust", "category": value.get("category")}
+            source = labels.get(fact.owner_person_id)
+            target_id = None
+            try:
+                target_id = UUID(str(value["person_id"]))
+            except (KeyError, TypeError, ValueError):
+                pass
+            if source:
+                item["from"] = source
+            if target_id is not None and (target := labels.get(target_id)):
+                item["trusted_person"] = target
+            social.append(item)
+
+    return {
+        "version": "context-v1",
+        "preferences": preferences,
+        "social": social,
+        "conflicts": [conflict.model_dump(mode="json") for conflict in compiled.conflicts],
+        "consensus": list(compiled.consensus),
+    }
 
 
 async def add_context_fact(

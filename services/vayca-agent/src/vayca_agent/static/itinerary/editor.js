@@ -251,6 +251,22 @@ function dayText(value, options = { weekday: 'short', month: 'short', day: 'nume
     new Date(value.slice(0, 10) + 'T12:00:00Z'),
   );
 }
+function localDateKey(value, timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    })
+      .formatToParts(value)
+      .filter((part) => part.type !== 'literal')
+      .reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
+    return [parts.year, parts.month, parts.day].join('-');
+  } catch (_error) {
+    return value.toISOString().slice(0, 10);
+  }
+}
 function clockText(value) {
   return value
     ? new Intl.DateTimeFormat('en-US', {
@@ -365,6 +381,72 @@ async function api(path = '', options = {}) {
     throw new Error(detail || 'Unable to save. Please try again.');
   }
   return data;
+}
+async function appendPrivatePhoto(detail, item) {
+  if (sharedAccess || !item?.photo_available) return;
+  try {
+    const response = await fetch('/itinerary/api/items/' + encodeURIComponent(item.id) + '/photo', {
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + authorizationToken() },
+    });
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.startsWith('image/')) return;
+    const url = URL.createObjectURL(await response.blob());
+    const image = element('img', null, 'plan-photo');
+    image.alt = 'Source photo for ' + item.title;
+    image.decoding = 'async';
+    image.addEventListener('load', () => URL.revokeObjectURL(url), { once: true });
+    image.addEventListener('error', () => URL.revokeObjectURL(url), { once: true });
+    image.src = url;
+    if (!detail.isConnected) {
+      URL.revokeObjectURL(url);
+      return;
+    }
+    detail.prepend(image);
+  } catch (_error) {
+    // A missing or expired private source should not make the itinerary unusable.
+  }
+}
+let tripCoverUrl = null;
+function clearPrivateTripCover() {
+  if (tripCoverUrl) URL.revokeObjectURL(tripCoverUrl);
+  tripCoverUrl = null;
+  const cover = $('trip-cover');
+  const image = $('trip-cover-image');
+  const caption = $('trip-cover-caption');
+  if (cover) cover.hidden = true;
+  if (image) image.removeAttribute('src');
+  if (caption) caption.textContent = '';
+}
+async function appendPrivateTripCover() {
+  clearPrivateTripCover();
+  if (sharedAccess || !view?.items?.length) return;
+  const source = view.items.find(
+    (item) => item?.photo_available && item.status !== 'cancelled',
+  );
+  if (!source) return;
+  try {
+    const response = await fetch(
+      '/itinerary/api/items/' + encodeURIComponent(source.id) + '/photo',
+      {
+        cache: 'no-store',
+        headers: { Authorization: 'Bearer ' + authorizationToken() },
+      },
+    );
+    const contentType = response.headers.get('content-type') || '';
+    if (!response.ok || !contentType.startsWith('image/')) return;
+    const image = $('trip-cover-image');
+    const cover = $('trip-cover');
+    const caption = $('trip-cover-caption');
+    if (!image || !cover) return;
+    tripCoverUrl = URL.createObjectURL(await response.blob());
+    image.alt = 'Trip cover from ' + source.title;
+    image.src = tripCoverUrl;
+    if (caption) caption.textContent = 'Source photo · ' + source.title;
+    cover.hidden = false;
+  } catch (_error) {
+    // A missing or expired private source should not make the itinerary unusable.
+  }
 }
 let shareBusy = false;
 function shareAudience() {
@@ -818,6 +900,7 @@ function renderCachedView(cached) {
   $('day').value = 'all';
   renderDayTabs();
   $('warnings').replaceChildren(...(view.warnings || []).map((warning) => element('p', warning)));
+  renderTravelerContext();
   renderRecommendations(null);
   renderReplan();
   renderShareControl();
@@ -912,6 +995,276 @@ function renderTripDetails() {
     );
   }
   container.replaceChildren(card);
+}
+
+function contextKindLabel(kind) {
+  return (
+    {
+      dietary: 'Food needs',
+      cuisine: 'Food taste',
+      budget: 'Budget',
+      activity: 'Activities',
+      pace: 'Pace',
+    }[kind] || String(kind || 'Preference').replaceAll('_', ' ')
+  );
+}
+
+function contextCategoryLabel(category) {
+  return String(category || 'travel').replaceAll('_', ' ');
+}
+
+function renderTravelerContext() {
+  const container = $('traveler-context');
+  const content = $('traveler-context-items');
+  if (!container || !content) return;
+  const personalization = view?.personalization;
+  const preferences = Array.isArray(personalization?.preferences)
+    ? personalization.preferences.slice(0, 3)
+    : [];
+  const social = Array.isArray(personalization?.social) ? personalization.social.slice(0, 4) : [];
+  const items = [];
+  preferences.forEach((preference) => {
+    const value =
+      preference.text ||
+      (preference.amount != null
+        ? [preference.currency, preference.amount].filter(Boolean).join(' ')
+        : 'Saved preference');
+    items.push({
+      title: contextKindLabel(preference.kind) + ': ' + value,
+      detail: preference.from ? 'Shared by ' + preference.from : 'From your saved preferences',
+    });
+  });
+  social.forEach((signal) => {
+    const category = contextCategoryLabel(signal.category);
+    if (signal.type === 'recommendation') {
+      items.push({
+        title: (signal.recommended_by || 'A friend') + ' recommended a ' + category + ' stop',
+        detail: 'A recommendation from someone in your circle',
+      });
+    } else if (signal.type === 'trust') {
+      items.push({
+        title: signal.trusted_person
+          ? (signal.from || 'Someone you trust') + ' trusts ' + signal.trusted_person
+          : (signal.from || 'Someone you trust') + ' is a trusted source',
+        detail: category + ' recommendations',
+      });
+    }
+  });
+  if (!items.length) {
+    container.hidden = true;
+    content.replaceChildren();
+    return;
+  }
+  const card = element('div', null, 'traveler-context-card');
+  const heading = element('h2', 'A day that fits you');
+  heading.id = 'traveler-context-title';
+  card.append(
+    element('p', 'TRAVEL CONTEXT', 'eyebrow'),
+    heading,
+    element(
+      'p',
+      'Built from your preferences and the people whose recommendations you trust.',
+      'traveler-context-intro',
+    ),
+  );
+  const list = element('div', null, 'traveler-context-items');
+  items.forEach((item) => {
+    const row = element('article', null, 'traveler-context-item');
+    row.append(element('strong', item.title), element('span', item.detail));
+    list.append(row);
+  });
+  card.append(list);
+  content.replaceChildren(card);
+  container.hidden = false;
+}
+
+function itemSocialCopy(item, personalization = view?.personalization) {
+  const placeId = typeof item?.place_id === 'string' ? item.place_id.trim() : '';
+  if (!placeId) return null;
+  const signal = (Array.isArray(personalization?.social) ? personalization.social : []).find(
+    (entry) =>
+      entry?.type === 'recommendation' &&
+      typeof entry.place_id === 'string' &&
+      entry.place_id.trim() === placeId,
+  );
+  if (!signal) return null;
+  const source =
+    typeof signal.recommended_by === 'string' && signal.recommended_by.trim()
+      ? signal.recommended_by.trim()
+      : 'A friend';
+  return source + ' recommended this';
+}
+
+function todaySummary(trip, items, now = new Date()) {
+  if (!trip?.timezone) return null;
+  const date = localDateKey(now, trip.timezone);
+  const inTrip = date >= trip.starts_on && date <= trip.ends_on;
+  const scheduled = (items || []).filter(
+    (item) => item.starts_local?.slice(0, 10) === date && item.status !== 'cancelled',
+  );
+  if (!inTrip && !scheduled.length) return null;
+  const stops = scheduled.filter((item) => item.kind !== 'flight');
+  const fixed = scheduled.filter((item) => ['booked', 'imported'].includes(item.status)).length;
+  return {
+    date,
+    stops: stops.length,
+    flights: scheduled.filter((item) => item.kind === 'flight').length,
+    transitMinutes: scheduled.reduce(
+      (total, item) => total + (Number(item.travel_minutes) || 0),
+      0,
+    ),
+    fixed,
+    from: stops.length ? displayPlaceLabel(stops[0]) : null,
+    to: stops.length > 1 ? displayPlaceLabel(stops[stops.length - 1]) : null,
+  };
+}
+
+function liveFlightText(flight) {
+  if (flight?.evidence !== 'fresh') return null;
+  const status = flight.status === 'scheduled' ? 'on schedule' : flight.status;
+  const logistics = [
+    flight.delay_minutes != null ? flight.delay_minutes + ' min delay' : '',
+    flight.departure_terminal ? 'Terminal ' + flight.departure_terminal : '',
+    flight.departure_gate ? 'Gate ' + flight.departure_gate : '',
+  ].filter(Boolean);
+  return [flight.flight_number, status, ...logistics].filter(Boolean).join(' · ');
+}
+
+function localClockMinutes(value) {
+  const match = String(value || '').match(/T(\d{2}):(\d{2})/);
+  return match ? Number(match[1]) * 60 + Number(match[2]) : null;
+}
+
+function zonedClockMinutes(value, timezone) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(value)
+      .reduce((result, part) => ({ ...result, [part.type]: part.value }), {});
+    return Number(parts.hour) * 60 + Number(parts.minute);
+  } catch (_error) {
+    return null;
+  }
+}
+
+function liveDayState(trip, items, now = new Date()) {
+  if (!trip?.timezone) return null;
+  const date = localDateKey(now, trip.timezone);
+  if (date < trip.starts_on || date > trip.ends_on) return null;
+  const nowMinutes = zonedClockMinutes(now, trip.timezone);
+  if (nowMinutes == null) return null;
+  const scheduled = (items || [])
+    .filter(
+      (item) =>
+        item.starts_local?.slice(0, 10) === date &&
+        item.status !== 'cancelled' &&
+        localClockMinutes(item.starts_local) != null,
+    )
+    .sort((left, right) => left.starts_local.localeCompare(right.starts_local));
+  const current = scheduled.find((item) => {
+    const start = localClockMinutes(item.starts_local);
+    const end = localClockMinutes(item.ends_local) ?? start + (Number(item.duration_minutes) || 0);
+    return start <= nowMinutes && nowMinutes < end;
+  });
+  const next = scheduled.find((item) => localClockMinutes(item.starts_local) > nowMinutes);
+  const nextStart = next ? localClockMinutes(next.starts_local) : null;
+  const travelMinutes = next ? Number(next.travel_minutes) || 0 : 0;
+  const leaveBy = nextStart != null && travelMinutes > 0 ? nextStart - travelMinutes : null;
+  return {
+    date,
+    current,
+    next,
+    leaveBy,
+    leaveNow: leaveBy != null && leaveBy <= nowMinutes,
+    travelMinutes,
+    complete: !current && !next && scheduled.length > 0,
+  };
+}
+
+function liveNowText(state) {
+  if (!state) return null;
+  if (state.complete) return 'Now · Your planned day is complete.';
+  const nextText = state.next
+    ? 'Next · ' + displayPlaceLabel(state.next) + ' at ' + clockText(state.next.starts_local)
+    : '';
+  const leaveText =
+    state.leaveBy != null
+      ? (state.leaveNow ? 'Leave now' : 'Leave by ' + formatClockMinutes(state.leaveBy)) +
+        ' · ' +
+        state.travelMinutes +
+        ' min estimate'
+      : '';
+  const currentText = state.current
+    ? 'Now · ' + displayPlaceLabel(state.current)
+    : 'Now · Nothing scheduled';
+  return [currentText, nextText, leaveText].filter(Boolean).join(' · ');
+}
+
+function formatClockMinutes(value) {
+  const hours = Math.floor(value / 60) % 24;
+  const minutes = value % 60;
+  const suffix = hours >= 12 ? 'PM' : 'AM';
+  const displayHour = hours % 12 || 12;
+  return displayHour + ':' + String(minutes).padStart(2, '0') + ' ' + suffix;
+}
+
+function renderLiveNow(now = new Date()) {
+  const node = $('today-now');
+  if (!node) return;
+  const state = liveDayState(view?.trip, view?.items, now);
+  const text = liveNowText(state);
+  node.textContent = text || '';
+  node.hidden = !text;
+}
+
+function renderLiveFlightStatus() {
+  const live = $('today-live');
+  if (!live) return;
+  const states = Array.isArray(view?.live_flights) ? view.live_flights : [];
+  const notices = states.map(liveFlightText).filter(Boolean);
+  if (notices.length) {
+    live.textContent = 'Live flight update · ' + notices.join(' · ');
+    live.hidden = false;
+  } else if (states.length) {
+    live.textContent = 'Live flight status is unavailable right now.';
+    live.hidden = false;
+  } else {
+    live.textContent = '';
+    live.hidden = true;
+  }
+}
+
+function renderToday(now = new Date()) {
+  const strip = $('today-strip');
+  const summaryNode = $('today-summary');
+  const button = $('today-open');
+  if (!strip || !summaryNode) return;
+  renderLiveNow(now);
+  renderLiveFlightStatus();
+  const summary = todaySummary(view?.trip, view?.items, now);
+  if (!summary) {
+    strip.hidden = true;
+    strip.removeAttribute('data-day');
+    summaryNode.textContent = '';
+    return;
+  }
+  const counts = [
+    summary.stops ? summary.stops + ' stop' + (summary.stops === 1 ? '' : 's') : '',
+    summary.flights ? summary.flights + ' flight' + (summary.flights === 1 ? '' : 's') : '',
+    summary.transitMinutes ? summary.transitMinutes + ' min transit' : '',
+    summary.fixed ? summary.fixed + ' fixed commitment' + (summary.fixed === 1 ? '' : 's') : '',
+  ].filter(Boolean);
+  const route = summary.from && summary.to ? summary.from + ' → ' + summary.to : summary.from;
+  summaryNode.textContent = route
+    ? [route, ...counts].join(' · ')
+    : 'Nothing scheduled yet. Add a plan when you know what belongs here.';
+  strip.dataset.day = summary.date;
+  if (button) button.textContent = $('day').value === summary.date ? 'Viewing today' : 'View today';
+  strip.hidden = false;
 }
 
 function duplicateItemSummary(item) {
@@ -1013,6 +1366,7 @@ async function load() {
         ]
           .filter(Boolean)
           .join(' · ');
+    await appendPrivateTripCover();
     $('add').hidden = sharedAccess || view.trip.access_mode === 'view';
     syncText('Synced just now · live itinerary');
     const current = previousView ? $('day').value : '';
@@ -1029,9 +1383,12 @@ async function load() {
     $('day').value =
       current && [...$('day').options].some((o) => o.value === current)
         ? current
-        : days[0] || 'all';
+        : days.includes(localDateKey(new Date(), view.trip.timezone))
+          ? localDateKey(new Date(), view.trip.timezone)
+          : days[0] || 'all';
     renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
+    renderTravelerContext();
     renderRecommendations(view.recommendations);
     renderReplan();
     await flushMutations();
@@ -1411,6 +1768,7 @@ function displayPlaceGroups(items) {
 }
 function render() {
   const timeline = $('timeline');
+  renderToday();
   const expanded = new Set(
     [...timeline.querySelectorAll('details[open]')].map((row) => row.dataset.itemId),
   );
@@ -1497,6 +1855,8 @@ function render() {
           'summary-meta',
         ),
       );
+      const socialCopy = itemSocialCopy(item);
+      if (socialCopy) copy.append(element('span', '♥ ' + socialCopy, 'social-signal'));
       if (['idea', 'cancelled'].includes(item.status))
         copy.append(element('span', item.status, 'status'));
       const chevron = element('span', null, 'chevron');
@@ -1568,6 +1928,7 @@ function render() {
       }
       row.append(summary, detail);
       section.append(row);
+      void appendPrivatePhoto(detail, item);
     });
     connectEvents(section);
     timeline.append(section);
@@ -1691,6 +2052,15 @@ $('day').addEventListener('change', () => {
   renderRecommendations(view.recommendations);
   renderReplan();
 });
+$('today-open').addEventListener('click', () => {
+  const day = $('today-strip').dataset.day;
+  if (!day || ![...$('day').options].some((option) => option.value === day)) return;
+  $('day').value = day;
+  reorderMode = false;
+  renderDayTabs();
+  renderRecommendations(view.recommendations);
+  renderReplan();
+});
 $('add').addEventListener('click', () => openEditor());
 $('refresh').addEventListener('click', load);
 $('change-plan-toggle').addEventListener('click', () => {
@@ -1712,6 +2082,18 @@ function syncReplanWhatsAppLink() {
   const text = replanForm?.elements?.text?.value?.trim() || 'I need help changing my itinerary.';
   if (replanWhatsApp) replanWhatsApp.href = 'https://wa.me/?text=' + encodeURIComponent(text);
 }
+function setReplanPrompt(prompt) {
+  const input = $('replan-text');
+  if (!input) return;
+  input.value = prompt;
+  syncReplanWhatsAppLink();
+  input.focus();
+  if (typeof input.setSelectionRange === 'function')
+    input.setSelectionRange(input.value.length, input.value.length);
+}
+document.querySelectorAll?.('[data-replan-prompt]').forEach((button) => {
+  button.addEventListener('click', () => setReplanPrompt(button.dataset.replanPrompt || ''));
+});
 replanForm?.elements?.text?.addEventListener('input', syncReplanWhatsAppLink);
 syncReplanWhatsAppLink();
 $('change-plan-dialog').addEventListener('click', (event) => {

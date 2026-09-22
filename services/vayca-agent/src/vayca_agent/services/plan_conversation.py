@@ -2,6 +2,7 @@
 
 import inspect
 import json
+import logging
 import re
 from collections.abc import Mapping
 from datetime import UTC, datetime, timedelta
@@ -13,6 +14,8 @@ from pydantic import BaseModel, Field
 
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import active_inbox
+from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.messages import MessageAttachment
 from vayca_agent.recommendation import is_broad_sightseeing_request
 from vayca_agent.recommendation.intent import is_trip_planning_request
 
@@ -36,6 +39,7 @@ from .sightseeing import (
     split_destination_names,
     trip_days,
 )
+from .trip_cards import CARD_CONTENT_TYPE, CARD_FILENAME, render_trip_card
 from .trip_creation import (
     TripCreation,
     is_trip_creation_request,
@@ -44,6 +48,8 @@ from .trip_creation import (
 )
 from .trip_intake import trip_query_clues
 from .user_memory import save_memory
+
+logger = logging.getLogger(__name__)
 
 
 def planning_confirmation(answers, state=None):
@@ -726,6 +732,10 @@ If the input is a question unrelated to adding/editing plans, return action=none
 
 def plan_intent(text):
     text = text.casefold().replace("’", "'")
+    if re.search(r"\b(?:photo|photos|picture|pictures|image|images)\b", text) and re.search(
+        r"\b(?:itinerary|plan|trip|schedule|agenda)\b", text
+    ):
+        return "photos"
     # Keep read-only weather questions on their existing route while allowing
     # an actionable weather change to enter targeted replanning.
     if re.search(
@@ -813,7 +823,9 @@ def _trip_creation_text(trip) -> str:
 
 
 async def _create_trip_reply(coordinator, envelope, request: TripCreation, source_message_id: str):
-    if not request.destination or request.needs_dates:
+    invalid_duration = request.duration_days is not None and not 1 <= request.duration_days <= 30
+    duration_conflict = request.duration_conflicts_with_dates
+    if not request.destination or request.needs_dates or invalid_duration or duration_conflict:
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
                 envelope.tenant_id,
@@ -837,7 +849,15 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                     "year": request.year,
                     "duration_days": request.duration_days,
                     "timezone": request.timezone,
-                    "awaiting": "destination" if not request.destination else "dates",
+                    "starts_on": request.starts_on.isoformat() if request.starts_on else None,
+                    "ends_on": request.ends_on.isoformat() if request.ends_on else None,
+                    "awaiting": (
+                        "duration"
+                        if invalid_duration
+                        else "destination"
+                        if not request.destination
+                        else "dates"
+                    ),
                     "source_message_id": source_message_id,
                     "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
                 },
@@ -904,12 +924,22 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             )
         else:
             reply += "\nTell me which stretch of up to 30 days you'd like to plan first."
+        follow_up_attachments = ()
+        if coordinator.itinerary_base_url:
+            view = await agenda(repo, envelope.tenant_id, envelope.user_id, trip.id)
+            editor = await editor_reply(coordinator, repo, envelope, view)
+            link = next((line for line in editor.splitlines() if line.startswith("https://")), None)
+            if link:
+                reply += "\n\nOpen trip: " + link
+            card, _ = await _whatsapp_trip_card_attachment(coordinator, repo, envelope, view)
+            follow_up_attachments = (card,) if card is not None else ()
         return await queue_reply(
             coordinator,
             repo,
             envelope,
             reply,
-            choices=choices,
+            choices=choices if not follow_up_attachments else None,
+            follow_up_attachments=follow_up_attachments,
         )
 
 
@@ -930,6 +960,140 @@ async def editor_reply(coordinator, repo, envelope, view):
     )
 
 
+async def _whatsapp_itinerary_photo(coordinator, repo, envelope, trip_id):
+    """Upload the first owner-scoped source photo for a WhatsApp reply."""
+
+    if envelope.channel.value != "whatsapp":
+        return None, 0
+    registry = getattr(coordinator, "channel_registry", None)
+    adapter = registry.get("whatsapp") if registry is not None else None
+    upload = getattr(adapter, "upload_media", None)
+    providers = getattr(coordinator, "provider_registry", None)
+    rows = await repo.list_trip_items(envelope.tenant_id, trip_id)
+    available = 0
+    if not callable(upload) or providers is None:
+        for row in rows:
+            metadata = row.metadata_json or {}
+            content_type = str(metadata.get("source_attachment_content_type") or "")
+            if str(metadata.get("source_attachment_id") or "") and content_type.partition(";")[
+                0
+            ].casefold().startswith("image/"):
+                available += 1
+        return None, available
+    for row in rows:
+        metadata = row.metadata_json or {}
+        raw_attachment_id = metadata.get("source_attachment_id")
+        content_type = (
+            str(metadata.get("source_attachment_content_type") or "")
+            .partition(";")[0]
+            .strip()
+            .casefold()
+        )
+        if not raw_attachment_id or not content_type.startswith("image/"):
+            continue
+        available += 1
+        try:
+            attachment = await coordinator.owned_attachment(
+                envelope.tenant_id, envelope.user_id, UUID(str(raw_attachment_id))
+            )
+            if not attachment.storage_key:
+                continue
+            content = await providers.storage.get(attachment.storage_key)
+            if not content:
+                continue
+            media_id = await upload(
+                content,
+                filename=attachment.filename,
+                content_type=content_type,
+            )
+        except Exception:
+            logger.warning("itinerary photo upload failed", exc_info=True)
+            continue
+        return (
+            MessageAttachment(
+                filename=attachment.filename,
+                content_type=content_type,
+                external_id=media_id,
+                size_bytes=len(content),
+            ),
+            available,
+        )
+    return None, available
+
+
+async def _whatsapp_trip_card_attachment(coordinator, repo, envelope, view):
+    """Render one private source photo as a canonical trip card for WhatsApp."""
+
+    if envelope.channel is not Channel.WHATSAPP:
+        return None, 0
+    registry = getattr(coordinator, "channel_registry", None)
+    adapter = registry.get("whatsapp") if registry is not None else None
+    upload = getattr(adapter, "upload_media", None)
+    providers = getattr(coordinator, "provider_registry", None)
+    trip_id = UUID(str(view["trip"]["id"]))
+    rows = await repo.list_trip_items(envelope.tenant_id, trip_id)
+    available = 0
+    if not callable(upload) or providers is None:
+        return None, sum(
+            bool(
+                (row.metadata_json or {}).get("source_attachment_id")
+                and str((row.metadata_json or {}).get("source_attachment_content_type", ""))
+                .partition(";")[0]
+                .casefold()
+                .startswith("image/")
+            )
+            for row in rows
+        )
+    travelers = []
+    list_travelers = getattr(repo, "list_trip_travelers", None)
+    if callable(list_travelers):
+        travelers = [
+            {"display_name": row.display_name}
+            for row in await list_travelers(envelope.tenant_id, trip_id)
+        ]
+    card_view = {**view, "travelers": travelers}
+    for row in rows:
+        metadata = row.metadata_json or {}
+        raw_attachment_id = metadata.get("source_attachment_id")
+        content_type = (
+            str(metadata.get("source_attachment_content_type") or "")
+            .partition(";")[0]
+            .strip()
+            .casefold()
+        )
+        if not raw_attachment_id or not content_type.startswith("image/"):
+            continue
+        available += 1
+        try:
+            attachment = await coordinator.owned_attachment(
+                envelope.tenant_id, envelope.user_id, UUID(str(raw_attachment_id))
+            )
+            if not attachment.storage_key:
+                continue
+            content = await providers.storage.get(attachment.storage_key)
+            if not content:
+                continue
+            card = render_trip_card(card_view, content)
+            media_id = await upload(
+                card,
+                filename=CARD_FILENAME,
+                content_type=CARD_CONTENT_TYPE,
+            )
+        except Exception:
+            logger.warning("trip card upload failed", exc_info=True)
+            continue
+        return (
+            MessageAttachment(
+                filename=CARD_FILENAME,
+                content_type=CARD_CONTENT_TYPE,
+                external_id=media_id,
+                size_bytes=len(card),
+            ),
+            available,
+        )
+    return None, available
+
+
 def itinerary_button(text, base_url):
     """Turn only our own capability-link line into a native outbound URL button."""
     if not base_url or not base_url.startswith("https://"):
@@ -946,7 +1110,41 @@ def itinerary_button(text, base_url):
     body = text.replace(match[0], "").replace("\n\n\n", "\n\n").strip()
     if len(body) > 1024:
         return text, None
-    return body, {"display_text": "View my plan", "url": match[0]}
+    return body, {"display_text": "Open trip", "url": match[0]}
+
+
+def _draft_summary_lines(draft, destination, options=(), *, heading="Day-by-day plan"):
+    """Keep WhatsApp to a decision-sized summary; the editor owns the timeline."""
+
+    lines = [
+        f"*{heading} for {destination}*",
+        f"{draft['planned_count']} of {draft['target_count']} new stops · "
+        f"{len(draft['days'])} days",
+    ]
+    highlights = []
+    for day in draft["days"]:
+        for index in day.get("option_indices", ()):
+            if not isinstance(index, int) or not 0 <= index < len(options):
+                continue
+            title = " ".join(str(options[index].get("title") or "").split())[:45]
+            if title and title not in highlights:
+                highlights.append(title)
+            if len(highlights) == 3:
+                break
+        if len(highlights) == 3:
+            break
+    if highlights:
+        lines.append("Highlights: " + " · ".join(highlights))
+    if draft.get("interest_summary"):
+        lines.append(f"Your focus: {draft['interest_summary']}.")
+    if draft.get("unfulfilled_must_see"):
+        lines.append("Could not fit or verify: " + ", ".join(draft["unfulfilled_must_see"]))
+    if draft["planned_count"] < draft["target_count"]:
+        lines.append(
+            "Some slots remain open: not enough nearby places fit the available time "
+            "and known hours."
+        )
+    return lines
 
 
 def plan_time_text(plan):
@@ -2188,7 +2386,12 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 or parse_trip_request("Create a trip", reference_date=envelope.timestamp.date()),
                 str(envelope.envelope_id),
             )
-        reply = selected or "Send your trip's flight details first so I can attach plans to a trip."
+        reply = selected or (
+            "I don't have an itinerary photo saved yet. Tell me the destination—even if your "
+            "dates or flights are not exact—and I'll start the trip."
+            if plan_intent(text) == "photos"
+            else "Send your trip's flight details first so I can attach plans to a trip."
+        )
         choices = await coordinator._whatsapp_choices(envelope, reply)
         async with coordinator._unit_of_work() as uow:
             conversation = await uow.repository.find_conversation_by_thread(
@@ -2227,6 +2430,47 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             metadata = {**metadata, "trip_interests": interests, "recommendation_question": None}
     lowered = text.casefold()
     intent = resolved_intent or plan_intent(text)
+    if intent == "photos":
+        async with coordinator._unit_of_work() as uow:
+            conversation = await uow.repository.find_conversation_by_thread(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            if conversation is None or conversation.owner_user_id != envelope.user_id:
+                return None
+            await uow.repository.session.refresh(conversation, with_for_update=True)
+            if conversation.updated_at != revision:
+                return "Your trip context changed. Please ask for your itinerary photos again."
+            await owned_trip(uow.repository, envelope.tenant_id, envelope.user_id, trip_id)
+            attachment, available = await _whatsapp_itinerary_photo(
+                coordinator, uow.repository, envelope, trip_id
+            )
+            link = await editor_reply(coordinator, uow.repository, envelope, view)
+            if attachment is not None:
+                reply = f"Here is one of your {available} saved itinerary photo(s).\n\n{link}"
+                attachments = (attachment,)
+            elif available:
+                reply = (
+                    f"I found {available} saved itinerary photo(s), but I couldn't attach one "
+                    f"here. Open your private itinerary to view them:\n\n{link}"
+                )
+                attachments = ()
+            else:
+                reply = (
+                    "I don't have any saved itinerary photos yet. Send a booking or plan photo "
+                    "and I'll attach it to the correct trip.\n\n" + link
+                )
+                attachments = ()
+            return await queue_reply(
+                coordinator,
+                uow.repository,
+                envelope,
+                reply,
+                attachments=attachments,
+            )
     if intent == "replan":
         return await _replan_proposal_reply(coordinator, envelope, trip_id, text)
     if intent == "recommend":
@@ -2491,35 +2735,12 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
             lines = [f"*{heading} for {' → '.join(route) if route else plan_destination}*"]
             if draft:
                 choices = None
-                lines.append(
-                    f"{draft['planned_count']} of {draft['target_count']} new stops · "
-                    f"{len(draft['days'])} days"
+                lines = _draft_summary_lines(
+                    draft,
+                    " → ".join(route) if route else plan_destination,
+                    result.get("options") or (),
+                    heading=heading,
                 )
-                if draft.get("interest_summary"):
-                    lines.append(f"Your focus: {draft['interest_summary']}.")
-                if draft.get("unfulfilled_must_see"):
-                    lines.append(
-                        "Could not fit or verify: " + ", ".join(draft["unfulfilled_must_see"])
-                    )
-                for day in draft["days"][:3]:
-                    names = [result["options"][i]["title"][:35] for i in day["option_indices"]]
-                    lines.append(f"\n{day['date'][5:]} · " + (" → ".join(names) or "Open time"))
-                    open_meals = day.get("open_meal_windows") or []
-                    if open_meals:
-                        lines.append(
-                            "Open meal windows: " + ", ".join(item["meal"] for item in open_meals)
-                        )
-                if len(draft["days"]) > 3:
-                    lines.append(f"\nAll {len(draft['days'])} days are in your plan link.")
-                lines.append(
-                    "\nTimed draft with breaks and booking buffers. "
-                    "Visit/walk times are estimates; confirm hours and tickets."
-                )
-                if draft["planned_count"] < draft["target_count"]:
-                    lines.append(
-                        "Some slots remain open: not enough nearby places fit "
-                        "the available time and known hours."
-                    )
             for index, option in enumerate([] if draft else result["options"], 1):
                 prefix = "•" if choices else f"{index}."
                 title = option["title"][:80]
@@ -2529,6 +2750,8 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 )
                 if option.get("verification_level") == "discovery":
                     lines.append(f"Source: Google Maps · {option['source_url']}")
+            attachments = ()
+            follow_up_attachments = ()
             if choices:
                 reply = "\n".join(lines) + "\n\nTap a button below to review it. Nothing is booked."
             elif result["options"] and editor_available:
@@ -2536,13 +2759,19 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 link = next(line for line in editor.splitlines() if line.startswith("https://"))
                 reply = (
                     "\n".join(lines)
-                    + "\n\nView your plan for sources, Reserve links and Add as an idea. "
+                    + "\n\nOpen your trip for the full plan, sources, Reserve links "
+                    "and Add as an idea. "
                     "Nothing is booked.\n"
                     + link
                     + "\nPrivate edit access · preserved until you reset it. "
                     "Use Share & preserve to invite others."
                 )
+                card, _ = await _whatsapp_trip_card_attachment(
+                    coordinator, uow.repository, envelope, view
+                )
+                follow_up_attachments = (card,) if card is not None else ()
             else:
+                attachments = ()
                 for option in result["options"]:
                     lines.append(option["source_url"])
                     if option.get("reservation_url"):
@@ -2563,7 +2792,9 @@ async def plan_reply(coordinator, envelope, *, resolved_intent=None):
                 uow.repository,
                 envelope,
                 reply,
-                choices=choices,
+                choices=choices if not follow_up_attachments else None,
+                attachments=attachments,
+                follow_up_attachments=follow_up_attachments,
             )
     if intent == "view":
         async with coordinator._unit_of_work() as uow:

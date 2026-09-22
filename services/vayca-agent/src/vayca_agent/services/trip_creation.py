@@ -35,6 +35,7 @@ _MONTHS = {
 }
 _MONTH_PATTERN = "|".join(sorted(_MONTHS, key=len, reverse=True))
 _DURATION_NUMBERS = {
+    "zero": 0,
     "a": 1,
     "an": 1,
     "one": 1,
@@ -47,7 +48,25 @@ _DURATION_NUMBERS = {
     "eight": 8,
     "nine": 9,
     "ten": 10,
+    "eleven": 11,
+    "twelve": 12,
+    "thirteen": 13,
+    "fourteen": 14,
+    "fifteen": 15,
+    "sixteen": 16,
+    "seventeen": 17,
+    "eighteen": 18,
+    "nineteen": 19,
+    "twenty": 20,
+    "thirty": 30,
 }
+_DURATION_BASE_WORDS = "|".join(sorted(_DURATION_NUMBERS, key=len, reverse=True))
+_DURATION_WORD = (
+    rf"(?:\d+|(?:twenty|thirty)[- ]+(?:one|two|three|four|five|six|seven|eight|nine)|"
+    rf"{_DURATION_BASE_WORDS})"
+)
+_DURATION_RE = re.compile(rf"\b(?P<count>{_DURATION_WORD})[- ]+(?P<unit>days?|weeks?)\b", re.I)
+_DURATION_PHRASE = rf"{_DURATION_WORD}[- ]+(?:days?|weeks?)"
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,6 +83,15 @@ class TripCreation:
     def needs_dates(self) -> bool:
         return self.starts_on is None or self.ends_on is None
 
+    @property
+    def duration_conflicts_with_dates(self) -> bool:
+        return (
+            self.duration_days is not None
+            and self.starts_on is not None
+            and self.ends_on is not None
+            and (self.ends_on - self.starts_on).days + 1 != self.duration_days
+        )
+
 
 def is_trip_creation_request(text: str) -> bool:
     """Recognize creation, not a question about an existing trip."""
@@ -74,9 +102,12 @@ def is_trip_creation_request(text: str) -> bool:
         re.search(
             r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
             r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?"
+            rf"(?:{_DURATION_PHRASE}\s+)?"
             r"(?:trip|plan|itinerary)\b"
             r"|\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
             r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?"
+            rf"(?:{_DURATION_PHRASE}\s+)?"
+            rf"(?!(?:{_DURATION_PHRASE})\s+)"
             r"[A-Za-z][A-Za-z'’-]*(?:\s+[A-Za-z][A-Za-z'’-]*){0,5}\s+trip\b"
             r"|\bplanning\s+(?:for\s+)?(?:a\s+|an\s+|my\s+|our\s+|new\s+)?trip\b"
             r"|\b(?:new|another|separate)\s+(?:trip|plan|itinerary)\s+"
@@ -101,6 +132,10 @@ def _destination(text: str) -> str | None:
         match = re.search(
             r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
             r"(?:(?:a|an|my|our|the)\s+)?(?:(?:new|another|separate)\s+)?"
+            rf"(?:{_DURATION_PHRASE}\s+)?"
+            rf"(?!(?:{_DURATION_PHRASE})\s+)"
+            rf"(?!(?:(?:a|an|my|our|the|new|another|separate)\s+)?"
+            rf"{_DURATION_PHRASE}\s+)"
             r"(?!(?:a|an|my|our|the|new|another|separate)\s+trip\b)(.+?)\s+trip\b",
             text,
             re.I,
@@ -109,6 +144,7 @@ def _destination(text: str) -> str | None:
         match = re.search(
             r"\b(?:create|make|start|set\s+up|organize|plan|book)\s+"
             r"(?:(?:a|an|my|our|the|new|another|separate)\s+)*"
+            rf"(?:{_DURATION_PHRASE}\s+)?"
             r"(?:plan|itinerary)\s+(?:to|in|for)\s+(.+)",
             text,
             re.I,
@@ -124,7 +160,9 @@ def _destination(text: str) -> str | None:
         return None
     value = destination_name(match.group(1))
     value = re.split(
-        rf"\s+(?:in|from|between|on|starting|during)\s+|\s+(?:{_MONTH_PATTERN})\b|"
+        rf"\s+for\s+(?:about\s+|around\s+)?{_DURATION_PHRASE}\b|"
+        rf"\s+(?:(?:anytime|any\s+time)\s+)?(?:in|from|between|on|starting|during)\s+|"
+        rf"\s+(?:{_MONTH_PATTERN})\b|"
         r"\s+\d{1,2}(?:st|nd|rd|th)?\b|\s+\d{4}-\d{2}-\d{2}|[.!?]",
         value,
         maxsplit=1,
@@ -135,21 +173,18 @@ def _destination(text: str) -> str | None:
 
 
 def _parse_duration_days(text: str) -> int | None:
-    match = re.search(
-        r"\b(?P<count>\d{1,2}|a|an|one|two|three|four|five|six|seven|eight|nine|ten)"
-        r"[- ]+(?P<unit>days?|weeks?)\b",
-        text,
-        re.I,
-    )
+    match = _DURATION_RE.search(text)
     if not match:
         return None
+    count_text = match.group("count").casefold()
+    parts = re.split(r"[- ]+", count_text)
     count = (
-        int(match.group("count"))
-        if match.group("count").isdigit()
-        else _DURATION_NUMBERS[match.group("count").casefold()]
+        (int(count_text.lstrip("0") or "0") if len(count_text.lstrip("0") or "0") <= 3 else 31)
+        if count_text.isdigit()
+        else sum(_DURATION_NUMBERS[part] for part in parts)
     )
     days = count * (7 if match.group("unit").casefold().startswith("week") else 1)
-    return days if 1 <= days <= 30 else None
+    return days
 
 
 def _pending_destination(text: str, pending: dict[str, object]) -> str | None:
@@ -262,19 +297,37 @@ def parse_trip_request(
         or _pending_destination(text, pending)
         or ""
     ).strip()
-    if not destination and not is_trip_creation_request(text):
+    duration_answer = (
+        pending.get("awaiting") == "duration" and _parse_duration_days(text) is not None
+    )
+    if not destination and not is_trip_creation_request(text) and not duration_answer:
         return None
     pending_month = int(pending["month"]) if pending.get("month") else None
     pending_year = int(pending["year"]) if pending.get("year") else None
     duration_days = int(pending["duration_days"]) if pending.get("duration_days") else None
-    duration_days = _parse_duration_days(text) or duration_days
-    dates = _parse_iso_dates(text) or _parse_month_dates(
-        text,
-        reference_date=reference_date,
-        pending_month=pending_month,
-        pending_year=pending_year,
+    parsed_duration = _parse_duration_days(text)
+    if parsed_duration is not None:
+        duration_days = parsed_duration
+    pending_dates = None
+    if pending.get("starts_on") and pending.get("ends_on"):
+        try:
+            pending_dates = (
+                date.fromisoformat(str(pending["starts_on"])),
+                date.fromisoformat(str(pending["ends_on"])),
+            )
+        except (TypeError, ValueError):
+            pending_dates = None
+    dates = (
+        _parse_iso_dates(text)
+        or _parse_month_dates(
+            text,
+            reference_date=reference_date,
+            pending_month=pending_month,
+            pending_year=pending_year,
+        )
+        or pending_dates
     )
-    if dates and duration_days and dates[0] == dates[1]:
+    if dates and duration_days and 1 <= duration_days <= 30 and dates[0] == dates[1]:
         dates = dates[0], dates[0] + timedelta(days=duration_days - 1)
     month_match = re.search(rf"\b({_MONTH_PATTERN})\.?\s*(\d{{4}})?\b", text, re.I)
     month = pending_month or (_month_number(month_match.group(1)) if month_match else None)
@@ -297,6 +350,14 @@ def parse_trip_request(
 
 
 def trip_creation_question(request: TripCreation) -> str:
+    if request.duration_days is not None and not 1 <= request.duration_days <= 30:
+        return "I can plan 1–30 days at a time. Tell me a shorter stay or a specific stretch."
+    if request.duration_conflicts_with_dates:
+        days = (request.ends_on - request.starts_on).days + 1
+        return (
+            f"I have {request.duration_days} days, but those dates cover {days} days. "
+            "Tell me which dates or duration to use."
+        )
     if not request.destination:
         if request.month and request.year:
             return (

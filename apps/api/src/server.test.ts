@@ -26,7 +26,7 @@ test('every public surface uses the safe snapshot and omits unlisted collections
   const login = await app.inject({ method: 'POST', url: '/v1/auth/demo' });
   const headers = { authorization: `Bearer ${login.json().token}` };
   const forbidden =
-    /"(?:email|tenantId|ownerUserId|profileId|evidenceMediaAssetIds|evidenceSummary|evidenceImageUrl|latitude|longitude|mapPoints|clientKey|noteSuggestion|sources|selectedMediaAssetIds|coverMediaAssetId)"|PRIVATE_SENTINEL/;
+    /"(?:email|tenantId|ownerUserId|profileId|evidenceMediaAssetIds|evidenceSummary|latitude|longitude|mapPoints|clientKey|noteSuggestion|sources|selectedMediaAssetIds|coverMediaAssetId)"|PRIVATE_SENTINEL/;
   try {
     for (const url of [
       '/v1/users/maya',
@@ -42,6 +42,15 @@ test('every public surface uses the safe snapshot and omits unlisted collections
       assert.doesNotMatch(response.body, forbidden, url);
       assert.doesNotMatch(response.body, /trip-unlisted-boundary/, url);
     }
+    const publicTripResponse = await app.inject({
+      method: 'GET',
+      url: `/v1/public/trips/${source.slug}`,
+    });
+    assert.match(publicTripResponse.json().trip.coverMediaUrl, /images\.unsplash\.com/);
+    assert.match(
+      publicTripResponse.json().trip.days[0].stops[0].evidenceImageUrl,
+      /images\.unsplash\.com/,
+    );
     const direct = await app.inject({ method: 'GET', url: '/v1/public/trips/unlisted-boundary' });
     assert.equal(direct.statusCode, 200);
     assert.doesNotMatch(direct.body, forbidden);

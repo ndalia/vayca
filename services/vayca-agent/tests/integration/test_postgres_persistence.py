@@ -36,7 +36,7 @@ from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment
 from vayca_agent.domain.providers import FlightObservation
 from vayca_agent.services.conversation_state import decide_turn
 from vayca_agent.services.coordinator import ApplicationCoordinator
-from vayca_agent.services.flight_alerts import FlightAlertNotifier
+from vayca_agent.services.flight_alerts import FlightAlertNotifier, live_flight_states
 from vayca_agent.services.reservation_extractor import (
     ReservationDocumentExtraction,
     ReservationExtraction,
@@ -82,6 +82,7 @@ async def test_worker_readiness_is_tenant_scoped_fresh_and_schema_bound(engine):
 
     assert await _database_probe(factory, None)  # No configured channel or active work.
     assert not await _database_probe(factory, first.id)
+
     for role in ("inbox", "delivery"):
         await record_poll(factory, first.id, role)
     assert await _database_probe(factory, first.id)
@@ -154,6 +155,50 @@ async def test_worker_readiness_is_tenant_scoped_fresh_and_schema_bound(engine):
             await connection.execute(
                 text("ALTER TABLE hidden_heartbeats RENAME TO worker_heartbeats")
             )
+
+
+@pytest.mark.asyncio
+async def test_live_flight_states_ignore_subscriptions_for_non_flight_items(engine):
+    factory = create_session_factory(engine)
+    observed_at = datetime.now(UTC)
+    async with factory() as session:
+        repo = Repository(session)
+        tenant = await repo.create_tenant("live-state-scope", "Live state scope")
+        user = await repo.create_user(tenant.id, display_name="Traveler")
+        trip = await repo.create_trip(
+            tenant.id,
+            owner_user_id=user.id,
+            name="Scoped trip",
+            starts_on=date(2026, 9, 2),
+            ends_on=date(2026, 9, 3),
+        )
+        hotel = await repo.create_trip_item(
+            tenant.id,
+            trip_id=trip.id,
+            kind=TripItemKind.HOTEL,
+            title="Hotel",
+        )
+        subscription = await repo.create_monitoring_subscription(
+            tenant.id,
+            provider="synthetic-flight",
+            subject="UA218#2026-09-02",
+            trip_id=trip.id,
+            user_id=user.id,
+            metadata={"trip_item_id": str(hotel.id)},
+        )
+        subscription.last_state_payload = FlightObservation(
+            flight_number="UA218",
+            observed_at=observed_at,
+            status="delayed",
+            delay_minutes=45,
+            source="synthetic-flight",
+        ).model_dump(mode="json")
+        subscription.last_state_observed_at = observed_at
+        await session.commit()
+
+        states = await live_flight_states(repo, tenant.id, trip.id, now=observed_at)
+
+    assert states == []
 
 
 @pytest.mark.asyncio
@@ -392,6 +437,24 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
         flight = await repo.create_trip_item(
             tenant.id, trip_id=trip.id, kind=TripItemKind.FLIGHT, title="Imported flight"
         )
+        monitor = await repo.create_monitoring_subscription(
+            tenant.id,
+            provider="synthetic-flight",
+            subject="UA218#2026-09-10",
+            trip_id=trip.id,
+            user_id=user.id,
+            metadata={"trip_item_id": str(flight.id)},
+        )
+        monitor.last_state_payload = FlightObservation(
+            flight_number="UA218",
+            observed_at=datetime.now(UTC),
+            status="delayed",
+            delay_minutes=45,
+            departure_terminal="2",
+            departure_gate="B12",
+            source="synthetic-flight",
+        ).model_dump(mode="json")
+        monitor.last_state_observed_at = datetime.now(UTC)
         await session.commit()
     envelope = IncomingEnvelope(
         tenant_id=tenant.id,
@@ -479,7 +542,46 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
         response = await client.get("/itinerary/api", headers=auth)
         assert response.status_code == 200 and response.headers["cache-control"] == "no-store"
         assert "confirmation_code" not in response.text and "tenant_id" not in response.text
-        items = response.json()["items"]
+        body = response.json()
+        assert len(body["live_flights"]) == 1
+        live = body["live_flights"][0]
+        assert live["trip_item_id"] == str(flight.id)
+        assert live["status"] == "delayed"
+        assert live["evidence"] == "fresh"
+        assert live["flight_number"] == "UA218"
+        assert live["delay_minutes"] == 45
+        assert live["departure_terminal"] == "2"
+        assert live["departure_gate"] == "B12"
+        assert live["observed_at"] and live["checked_at"]
+        async with factory() as session:
+            stale_monitor = await session.get(MonitoringSubscription, monitor.id)
+            stale_monitor.last_state_payload = FlightObservation(
+                flight_number="UA218",
+                observed_at=datetime.now(UTC) - timedelta(minutes=16),
+                status="cancelled",
+                source="synthetic-flight",
+            ).model_dump(mode="json")
+            await session.commit()
+        stale_response = await client.get("/itinerary/api", headers=auth)
+        stale_live = stale_response.json()["live_flights"][0]
+        assert stale_live["status"] == "unknown"
+        assert stale_live["evidence"] == "stale"
+        assert "delay_minutes" not in stale_live
+        async with factory() as session:
+            mismatched_monitor = await session.get(MonitoringSubscription, monitor.id)
+            mismatched_monitor.last_state_payload = FlightObservation(
+                flight_number="UA999",
+                observed_at=datetime.now(UTC),
+                status="scheduled",
+                source="synthetic-flight",
+            ).model_dump(mode="json")
+            await session.commit()
+        mismatched_response = await client.get("/itinerary/api", headers=auth)
+        mismatched_live = mismatched_response.json()["live_flights"][0]
+        assert mismatched_live["status"] == "unknown"
+        assert mismatched_live["evidence"] == "invalid"
+        assert mismatched_live["reason"] == "flight_identity_mismatch"
+        items = body["items"]
         dinner = next(item for item in items if item["editable"])
         update = {
             **data.model_dump(mode="json"),
@@ -577,7 +679,9 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
             with pytest.raises(TenantScopeError):
                 await issue_grant(uow.repository, envelope, other_trip.id)
             fresh = await issue_grant(uow.repository, envelope, trip.id)
-        assert (await client.get("/itinerary/api", headers=auth)).status_code == 200
+        owner_view = await client.get("/itinerary/api", headers=auth)
+        assert owner_view.status_code == 200
+        assert owner_view.json()["personalization"]["version"] == "context-v1"
         owner_auth = {"Authorization": "Bearer " + fresh}
         assert (await client.get("/itinerary/api", headers=owner_auth)).status_code == 200
         share_response = await client.post("/itinerary/api/share", headers=owner_auth, json={})
@@ -592,6 +696,8 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
         assert shared.json()["trip"]["can_share"] is False
         assert all(item["editable"] is False for item in shared.json()["items"])
         assert shared.json()["recommendations"] is None
+        assert shared.json()["personalization"] is None
+        assert shared.json()["live_flights"] is None
         assert (
             await client.post("/itinerary/api/share", headers=shared_auth, json={})
         ).status_code == 403

@@ -9,6 +9,7 @@ import {
   clusterPhotos,
   haversineKm,
   normalizeUsername,
+  publicTrip,
   selectRepresentativeEvidence,
   slugify,
 } from '../src/index.js';
@@ -243,6 +244,7 @@ test('clones only public itinerary fields', () => {
     visibility: 'public' as const,
     slug: 'barcelona',
     coverMediaUrl: 'private://raw',
+    publicCoverMediaUrl: 'https://cdn.example/cover.jpg',
     tags: ['architecture'],
     version: 2,
     clonedFromTripId: null,
@@ -260,6 +262,7 @@ test('clones only public itinerary fields', () => {
             clientKey: 'stop-1',
             evidenceMediaAssetIds: ['private-media'],
             evidenceImageUrl: null,
+            publicEvidenceImageUrl: 'https://cdn.example/stop.jpg',
             placeName: 'Sagrada Família',
             placeType: 'landmark',
             approximateStartTime: '09:30',
@@ -282,6 +285,16 @@ test('clones only public itinerary fields', () => {
   };
   const clone = clonePublicTrip(source, 'trip-2', 'neha');
   assert.equal(clone.coverMediaUrl, null);
+  assert.equal(clone.publicCoverMediaUrl, null);
   assert.deepEqual(clone.days[0]?.stops[0]?.evidenceMediaAssetIds, []);
+  assert.equal(clone.days[0]?.stops[0]?.publicEvidenceImageUrl, null);
   assert.equal(clone.visibility, 'private');
+
+  const published = publicTrip(source);
+  assert.equal(published.coverMediaUrl, 'https://cdn.example/cover.jpg');
+  assert.equal(published.days[0]?.stops[0]?.evidenceImageUrl, 'https://cdn.example/stop.jpg');
+
+  const privateProjection = publicTrip({ ...source, visibility: 'private' });
+  assert.equal(privateProjection.coverMediaUrl, null);
+  assert.equal(privateProjection.days[0]?.stops[0]?.evidenceImageUrl, null);
 });

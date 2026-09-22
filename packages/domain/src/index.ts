@@ -69,6 +69,8 @@ export interface TripStopCandidate {
   clientKey: string;
   evidenceMediaAssetIds: string[];
   evidenceImageUrl: string | null;
+  /** Explicitly published derivative; raw evidenceImageUrl remains private. */
+  publicEvidenceImageUrl?: string | null;
   placeName: string | null;
   placeType: string | null;
   approximateStartTime: string | null;
@@ -112,6 +114,8 @@ export interface TripDraft {
   visibility: TripVisibility;
   slug: string | null;
   coverMediaUrl: string | null;
+  /** Explicitly published derivative; raw coverMediaUrl remains private. */
+  publicCoverMediaUrl?: string | null;
   days: TripDayDraft[];
   tags: string[];
   version: number;
@@ -612,7 +616,7 @@ export type PublicProfile = Pick<Profile, 'username' | 'displayName' | 'bio'>;
 export type PublicStop = Pick<
   TripStopCandidate,
   'id' | 'placeName' | 'placeType' | 'approximateStartTime' | 'approximateEndTime'
->;
+> & { evidenceImageUrl: string | null };
 export type PublicDay = Pick<TripDayDraft, 'id' | 'dayNumber' | 'localDate' | 'title'> & {
   stops: PublicStop[];
 };
@@ -633,14 +637,20 @@ export type PublicTrip = Pick<
   | 'tags'
   | 'version'
   | 'publishedAt'
-> & { coverMediaUrl: null; days: PublicDay[] };
+> & { coverMediaUrl: string | null; days: PublicDay[] };
 
 export function publicProfile(profile: PublicProfile): PublicProfile {
   return { username: profile.username, displayName: profile.displayName, bio: profile.bio };
 }
 
-/** Explicit allowlist. Raw media stays private until trusted derivatives are implemented. */
+/** Explicit allowlist. Raw media stays private; only published derivatives may be exposed. */
 export function publicTrip(trip: TripDraft | PublicTrip): PublicTrip {
+  const publicCoverMediaUrl =
+    trip.visibility !== 'private' &&
+    'publicCoverMediaUrl' in trip &&
+    typeof trip.publicCoverMediaUrl === 'string'
+      ? trip.publicCoverMediaUrl
+      : null;
   return {
     id: trip.id,
     title: trip.title,
@@ -657,7 +667,7 @@ export function publicTrip(trip: TripDraft | PublicTrip): PublicTrip {
     tags: [...trip.tags],
     version: trip.version,
     publishedAt: trip.publishedAt,
-    coverMediaUrl: null,
+    coverMediaUrl: publicCoverMediaUrl,
     days: trip.days.map((day, dayIndex) => ({
       id: `${trip.id}-day-${dayIndex + 1}`,
       dayNumber: day.dayNumber,
@@ -671,6 +681,12 @@ export function publicTrip(trip: TripDraft | PublicTrip): PublicTrip {
           placeType: stop.placeType,
           approximateStartTime: stop.approximateStartTime,
           approximateEndTime: stop.approximateEndTime,
+          evidenceImageUrl:
+            trip.visibility !== 'private' &&
+            'publicEvidenceImageUrl' in stop &&
+            typeof stop.publicEvidenceImageUrl === 'string'
+              ? stop.publicEvidenceImageUrl
+              : null,
         })),
     })),
   };
@@ -692,6 +708,7 @@ export function clonePublicTrip(
     visibility: 'private',
     slug: null,
     coverMediaUrl: null,
+    publicCoverMediaUrl: null,
     publishedAt: null,
     clonedFromTripId: source.id,
     version: 1,
@@ -705,6 +722,7 @@ export function clonePublicTrip(
         clientKey: `${newId}-${day.dayNumber}-${index + 1}`,
         evidenceMediaAssetIds: [],
         evidenceImageUrl: null,
+        publicEvidenceImageUrl: null,
         sources: ['user'],
         needsConfirmation: false,
         uncertaintyReason: null,

@@ -13,6 +13,10 @@ from vayca_agent.domain.context import (
     ContextMembership,
     ContextProvenance,
 )
+from vayca_agent.services.shared_context import (
+    personalization_person_ids,
+    project_trip_personalization,
+)
 
 TENANT, SPACE, NEHA, MAYA, SAM, SARAH = [UUID(int=i) for i in range(1, 7)]
 
@@ -35,9 +39,23 @@ def fact(person, kind, value, *, number=10, visibility="space", strength="weak",
     )
 
 
-def compile(facts, *, task="dining", participants=(NEHA, MAYA), grants=()):
+def compile(
+    facts,
+    *,
+    task="dining",
+    participants=(NEHA, MAYA),
+    grants=(),
+    actor=NEHA,
+    include_actor_private=False,
+):
     return ContextCompiler().compile(
-        CompileContextRequest(tenant_id=TENANT, actor_id=NEHA, shared_space_id=SPACE, task=task),
+        CompileContextRequest(
+            tenant_id=TENANT,
+            actor_id=actor,
+            shared_space_id=SPACE,
+            task=task,
+            include_actor_private=include_actor_private,
+        ),
         memberships=[
             ContextMembership(
                 tenant_id=TENANT,
@@ -89,6 +107,45 @@ def test_private_reason_never_leaks_through_use_only_grant():
     assert private.provenance.source_id not in result.model_dump_json()
 
 
+def test_group_projection_includes_only_authenticated_actor_private_facts():
+    neha_private = fact(
+        NEHA,
+        "cuisine",
+        {"text": "Japanese food"},
+        visibility="private",
+        number=12,
+    )
+    maya_private = fact(
+        MAYA,
+        "cuisine",
+        {"text": "Mexican food"},
+        visibility="private",
+        number=13,
+    )
+
+    neha_context = compile(
+        [neha_private, maya_private],
+        include_actor_private=True,
+    )
+    maya_context = compile(
+        [neha_private, maya_private],
+        actor=MAYA,
+        include_actor_private=True,
+    )
+
+    assert neha_context.relevant_facts == [neha_private]
+    assert maya_context.relevant_facts == [maya_private]
+    assert project_trip_personalization(neha_context)["preferences"] == [
+        {
+            "kind": "cuisine",
+            "strength": "weak",
+            "confidence": None,
+            "text": "Japanese food",
+        }
+    ]
+    assert project_trip_personalization(maya_context)["preferences"][0]["text"] == ("Mexican food")
+
+
 def test_strong_activity_conflict_is_not_consensus():
     result = compile(
         [
@@ -110,6 +167,39 @@ def test_social_recommendation_keeps_who_trusts_whom_and_place():
     result = compile([trust, recommendation])
     assert result.social_signals == [trust, recommendation]
     assert result.provenance[1].source_person_id == SARAH
+
+
+def test_personalization_projection_keeps_safe_social_attribution():
+    trust = fact(MAYA, "trust", {"person_id": str(SARAH), "category": "dining"}, strength="strong")
+    recommendation = fact(
+        SARAH,
+        "recommendation",
+        {"place_id": str(UUID(int=99)), "category": "dining"},
+        number=11,
+    )
+    result = compile([trust, recommendation])
+
+    assert personalization_person_ids(result) == {MAYA, SARAH}
+    projected = project_trip_personalization(
+        result,
+        person_labels={MAYA: "Maya", SARAH: "Sarah"},
+    )
+
+    assert projected["social"] == [
+        {
+            "type": "trust",
+            "category": "dining",
+            "from": "Maya",
+            "trusted_person": "Sarah",
+        },
+        {
+            "type": "recommendation",
+            "place_id": str(UUID(int=99)),
+            "category": "dining",
+            "recommended_by": "Sarah",
+        },
+    ]
+    assert "source:10" not in str(projected)
 
 
 def test_irrelevant_flight_memory_is_not_retrieved_for_ice_cream():
