@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import select
+from sqlalchemy import and_, or_, select
+from sqlalchemy.orm import aliased
 
 from vayca_agent.db.models import (
     ChannelIdentity,
@@ -21,9 +24,11 @@ from vayca_agent.db.models import (
     GraphRelationshipType,
     Invitation,
     Person,
+    PlaceRecord,
     ShareGrant,
     Signal,
     SignalType,
+    Trip,
     TripAccess,
     TripAccessSession,
     TripDependency,
@@ -37,6 +42,7 @@ from vayca_agent.db.models import (
     UserPersonLink,
 )
 from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.domain.enums import Channel, TripStatus
 
 DEFAULT_PERMISSIONS = {
     "view": True,
@@ -47,6 +53,22 @@ DEFAULT_PERMISSIONS = {
     "manage": False,
 }
 PERMISSION_KEYS = frozenset(DEFAULT_PERMISSIONS)
+SHARED_COPY_PLAN_METADATA = frozenset(
+    {
+        "plan_status",
+        "plan_travel_minutes",
+        "plan_travel_mode",
+        "plan_travel_source",
+        "plan_note",
+        "plan_order",
+        "plan_order_date",
+        "place_id",
+        "canonical_place_id",
+        "latitude",
+        "longitude",
+        "plan_managed",
+    }
+)
 
 
 class ShareUnavailable(TenantScopeError):
@@ -549,6 +571,7 @@ async def preview_share(repo, token: str):
         "status": "available",
         "preview": dict(grant.preview_json),
         "access_mode": "edit" if grant.permission_set.get("edit") else "view",
+        "permission_set": dict(grant.permission_set),
         "max_claims": grant.max_claims,
         "expires_at": grant.expires_at,
     }
@@ -630,6 +653,16 @@ async def _claim_grant(
 ):
     if await repo.get_user(tenant_id, user_id) is None:
         raise TenantScopeError("user is not in tenant scope")
+    if grant.intended_person_id is not None:
+        linked_person = await repo.session.scalar(
+            select(UserPersonLink.id).where(
+                UserPersonLink.tenant_id == tenant_id,
+                UserPersonLink.user_id == user_id,
+                UserPersonLink.person_id == grant.intended_person_id,
+            )
+        )
+        if linked_person is None:
+            raise ShareUnavailable("invitation unavailable")
     if grant.recipient_binding and not secrets.compare_digest(
         grant.recipient_binding,
         recipient_binding if binding_is_hashed else _binding_hash(recipient_binding or ""),
@@ -661,7 +694,7 @@ async def _claim_grant(
         )
     ).scalar_one_or_none()
     if access is not None and access.revoked_at is None:
-        if bool(access.permission_set.get("edit")) != bool(grant.permission_set.get("edit")):
+        if access.permission_set != grant.permission_set:
             raise ShareConflict(
                 "You already have access with different permissions. "
                 "Ask the owner to revoke the previous share before changing your access."
@@ -997,13 +1030,6 @@ async def trip_access(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID, *, re
             )
         )
     ).scalar_one_or_none()
-    if member is not None and required == "view":
-        return {
-            "trip": trip,
-            "mode": "member",
-            "access_id": None,
-            "permission_set": {"view": True},
-        }
     access = (
         await repo.session.execute(
             select(TripAccess).where(
@@ -1014,11 +1040,26 @@ async def trip_access(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID, *, re
             )
         )
     ).scalar_one_or_none()
+    if (
+        member is not None
+        and required == "view"
+        and (access is None or not access.permission_set.get("view"))
+    ):
+        return {
+            "trip": trip,
+            "mode": "member",
+            "access_id": None,
+            "permission_set": {"view": True},
+        }
     if access is None or not access.permission_set.get(required):
         raise TenantScopeError("trip access is not available")
     return {
         "trip": trip,
-        "mode": "edit" if access.permission_set.get("edit") else "view",
+        "mode": "edit"
+        if access.permission_set.get("edit")
+        else "member"
+        if member is not None
+        else "view",
         "access_id": access.id,
         "permission_set": dict(access.permission_set),
     }
@@ -1144,19 +1185,20 @@ async def can_edit_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID) -> 
 
 
 async def save_trip(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID):
-    if not await can_view_trip(repo, tenant_id, user_id, trip_id):
-        raise TenantScopeError("trip is not available")
+    decision = await trip_access(repo, tenant_id, user_id, trip_id)
     access = (
         await repo.session.execute(
-            select(TripAccess).where(
+            select(TripAccess)
+            .where(
                 TripAccess.tenant_id == tenant_id,
                 TripAccess.trip_id == trip_id,
                 TripAccess.user_id == user_id,
                 TripAccess.revoked_at.is_(None),
             )
+            .with_for_update()
         )
     ).scalar_one_or_none()
-    if access is not None and not access.permission_set.get("save"):
+    if decision["mode"] != "owner" and (access is None or not access.permission_set.get("save")):
         raise TenantScopeError("saving this trip is not permitted")
     row, inserted = await repo._insert_idempotent(
         TripSave,
@@ -1264,33 +1306,99 @@ async def copy_trip(
     trip_id: UUID,
     *,
     name: str | None = None,
+    request_id: UUID,
+    starts_on: date | None = None,
+    ends_on: date | None = None,
+    base_area: str | None = None,
+    pace: str | None = None,
 ):
     """Copy a permitted trip into a new owner-scoped itinerary."""
 
-    trip = await repo.get_trip(tenant_id, trip_id)
-    if trip is None or not await can_view_trip(repo, tenant_id, user_id, trip_id):
-        raise TenantScopeError("trip is not available")
+    decision = await trip_access(repo, tenant_id, user_id, trip_id)
+    trip = decision["trip"]
+    await repo.session.refresh(trip, with_for_update=True)
+    personalization_values = (starts_on, ends_on, base_area, pace)
+    if any(value is not None for value in personalization_values) and not all(
+        value is not None for value in personalization_values
+    ):
+        raise ValueError("Provide travel dates, a base area, and a pace together.")
+    if pace is not None and pace not in {"relaxed", "balanced", "full"}:
+        raise ValueError("Choose a relaxed, balanced, or full pace.")
+    if base_area is not None:
+        base_area = " ".join(base_area.split())
+        if not base_area:
+            raise ValueError("Enter a base area for the trip.")
+    requested_dates = starts_on is not None
+    starts_on = starts_on or trip.starts_on
+    ends_on = ends_on or trip.ends_on
+    if ends_on < starts_on:
+        raise ValueError("The trip end date must be on or after the start date.")
+    if requested_dates and ends_on - starts_on != trip.ends_on - trip.starts_on:
+        raise ValueError("Choose travel dates with the same trip length as the shared itinerary.")
+    personalization = (
+        {
+            "starts_on": starts_on.isoformat(),
+            "ends_on": ends_on.isoformat(),
+            "base_area": base_area,
+            "pace": pace,
+        }
+        if all(value is not None for value in personalization_values)
+        else None
+    )
+    personalization_digest = (
+        hashlib.sha256(
+            json.dumps(personalization, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+        if personalization is not None
+        else None
+    )
     access = (
         await repo.session.execute(
-            select(TripAccess).where(
+            select(TripAccess)
+            .where(
                 TripAccess.tenant_id == tenant_id,
                 TripAccess.trip_id == trip_id,
                 TripAccess.user_id == user_id,
                 TripAccess.revoked_at.is_(None),
             )
+            .with_for_update()
         )
     ).scalar_one_or_none()
-    if access is not None and not access.permission_set.get("copy"):
+    if decision["mode"] != "owner" and (access is None or not access.permission_set.get("copy")):
+        raise TenantScopeError("copying this trip is not permitted")
+    copy_key = f"trip-copy:{user_id}:{trip_id}:{request_id}"
+    previous = (
+        await repo.session.execute(
+            select(DomainEvent).where(
+                DomainEvent.tenant_id == tenant_id,
+                DomainEvent.idempotency_key == copy_key,
+            )
+        )
+    ).scalar_one_or_none()
+    if previous is not None:
+        payload = previous.payload or {}
+        if (
+            payload.get("requested_name") != name
+            or payload.get("personalization_digest") != personalization_digest
+        ):
+            raise ValueError("A copy request ID was reused with different details.")
+        return {
+            "trip_id": previous.aggregate_id,
+            "parent_trip_id": trip_id,
+            "copied": True,
+            "already_copied": True,
+        }
+    if decision["mode"] != "owner" and access is not None and not access.permission_set.get("copy"):
         raise TenantScopeError("copying this trip is not permitted")
     copied = await repo.create_trip(
         tenant_id,
         owner_user_id=user_id,
         name=(name or f"{trip.name} copy")[:200],
         destination=trip.destination,
-        starts_on=trip.starts_on,
-        ends_on=trip.ends_on,
+        starts_on=starts_on,
+        ends_on=ends_on,
         timezone=trip.timezone,
-        status=trip.status,
+        status=TripStatus.PLANNED if personalization is not None else trip.status,
     )
     lineage = TripLineage(
         id=uuid4(),
@@ -1300,6 +1408,7 @@ async def copy_trip(
         copied_by_user_id=user_id,
     )
     repo.session.add(lineage)
+    shared = access is not None
     travelers = list(
         (
             await repo.session.execute(
@@ -1310,7 +1419,7 @@ async def copy_trip(
         ).scalars()
     )
     traveler_ids: dict[UUID, UUID] = {}
-    for source in travelers:
+    for source in travelers if not shared else []:
         target_id = uuid4()
         traveler_ids[source.id] = target_id
         repo.session.add(
@@ -1331,26 +1440,173 @@ async def copy_trip(
         ).scalars()
     )
     item_ids: dict[UUID, UUID] = {}
-    shared = access is not None
+    copied_items = []
     for source in items:
         target_id = uuid4()
         item_ids[source.id] = target_id
-        repo.session.add(
-            TripItem(
-                id=target_id,
-                tenant_id=tenant_id,
-                trip_id=copied.id,
-                kind=source.kind,
-                title=source.title,
-                starts_at=source.starts_at,
-                ends_at=source.ends_at,
-                timezone=source.timezone,
-                location=source.location,
-                provider=source.provider,
-                external_id=None if shared else source.external_id,
-                confirmation_code=None if shared else source.confirmation_code,
-                metadata_json=dict(source.metadata_json),
+        target = TripItem(
+            id=target_id,
+            tenant_id=tenant_id,
+            trip_id=copied.id,
+            kind=source.kind,
+            title=source.title,
+            starts_at=source.starts_at,
+            ends_at=source.ends_at,
+            timezone=source.timezone,
+            location=source.location,
+            provider=source.provider,
+            external_id=None if shared else source.external_id,
+            confirmation_code=None if shared else source.confirmation_code,
+            metadata_json=(
+                {
+                    key: value
+                    for key, value in (source.metadata_json or {}).items()
+                    if key in SHARED_COPY_PLAN_METADATA
+                }
+                if shared
+                else dict(source.metadata_json or {})
+            ),
+        )
+        repo.session.add(target)
+        copied_items.append((source, target))
+    moved_items = 0
+    unscheduled_ideas = 0
+    if personalization is not None:
+        from vayca_agent.services.plans import _shift_row_to_day
+
+        for source, target in copied_items:
+            metadata = source.metadata_json or {}
+            status = metadata.get("plan_status", "imported")
+            if source.starts_at is None:
+                continue
+            try:
+                zone = ZoneInfo(source.timezone or trip.timezone)
+            except (KeyError, ValueError) as exc:
+                raise ValueError("A copied plan has an unsupported timezone.") from exc
+            source_day = source.starts_at.astimezone(zone).date()
+            end_day = (
+                source.ends_at.astimezone(zone).date() if source.ends_at is not None else source_day
             )
+            kind = getattr(source.kind, "value", source.kind)
+            fixed = (
+                kind == "flight"
+                or metadata.get("plan_managed") is not True
+                or status not in {"planned", "idea"}
+            )
+            if (
+                fixed
+                and status != "cancelled"
+                and (not starts_on <= source_day <= ends_on or not starts_on <= end_day <= ends_on)
+            ):
+                raise ValueError(
+                    "These dates would leave a flight, booking, or imported plan outside the trip. "
+                    "Choose dates that contain those fixed plans."
+                )
+            if not fixed and status == "planned":
+                if not trip.starts_on <= source_day <= trip.ends_on:
+                    raise ValueError("A flexible plan falls outside the shared trip dates.")
+                target_day = starts_on + (source_day - trip.starts_on)
+                _shift_row_to_day(target, target_day, trip.timezone)
+                target_zone = ZoneInfo(target.timezone or copied.timezone)
+                target_end_day = (
+                    target.ends_at.astimezone(target_zone).date()
+                    if target.ends_at is not None
+                    else target.starts_at.astimezone(target_zone).date()
+                )
+                if not starts_on <= target_end_day <= ends_on:
+                    raise ValueError("A flexible plan would fall outside your new trip dates.")
+                if type((target.metadata_json or {}).get("plan_order")) is int:
+                    target.metadata_json = {
+                        **(target.metadata_json or {}),
+                        "plan_order_date": target_day.isoformat(),
+                    }
+                moved_items += int(target.starts_at != source.starts_at)
+
+        activity_limit = {"relaxed": 2, "balanced": 4, "full": 6}[pace]
+        by_day: dict[date, list[TripItem]] = {}
+        for _, target in copied_items:
+            metadata = target.metadata_json or {}
+            if (
+                getattr(target.kind, "value", target.kind) == "activity"
+                and metadata.get("plan_managed") is True
+                and metadata.get("plan_status") == "planned"
+                and target.starts_at is not None
+            ):
+                day = target.starts_at.astimezone(
+                    ZoneInfo(target.timezone or copied.timezone)
+                ).date()
+                by_day.setdefault(day, []).append(target)
+        for rows in by_day.values():
+            rows.sort(
+                key=lambda row: (
+                    (row.metadata_json or {}).get("plan_order", 2**31),
+                    row.starts_at,
+                    str(row.id),
+                )
+            )
+            for target in rows[activity_limit:]:
+                target.starts_at = None
+                target.ends_at = None
+                target.metadata_json = {
+                    **(target.metadata_json or {}),
+                    "plan_status": "idea",
+                }
+                target.metadata_json.pop("plan_order", None)
+                target.metadata_json.pop("plan_order_date", None)
+                unscheduled_ideas += 1
+
+        from vayca_agent.domain.context import ContextFact, ContextProvenance
+        from vayca_agent.services.shared_context import add_context_fact
+
+        actor = await ensure_user_person(repo, tenant_id, user_id)
+        for kind, text in (
+            ("pace", f"Plan this trip at a {pace} pace."),
+            (
+                "activity",
+                f"Use {base_area} as this trip's base area and "
+                "prefer nearby activities when practical.",
+            ),
+        ):
+            await add_context_fact(
+                repo,
+                tenant_id,
+                user_id,
+                ContextFact(
+                    tenant_id=tenant_id,
+                    owner_person_id=actor.id,
+                    subject_id=actor.id,
+                    kind=kind,
+                    value={"text": text},
+                    space_id=copied.shared_space_id,
+                    visibility="private",
+                    provenance=ContextProvenance(
+                        source_type="user_explicit",
+                        source_id=f"make-mine:{request_id}:{kind}",
+                        source_person_id=actor.id,
+                        source_space_id=copied.shared_space_id,
+                    ),
+                ),
+            )
+
+        from vayca_agent.services.plan_conversation import planning_state
+
+        planning = planning_state(
+            copied.id,
+            f"Plan this trip around {base_area} at a {pace} pace",
+            copied.destination,
+            copied.starts_on,
+            copied.ends_on,
+        )
+        await repo.create_conversation(
+            tenant_id,
+            owner_user_id=user_id,
+            provider="vayca-web",
+            channel=Channel.WEB,
+            subject=f"{copied.destination or copied.name} itinerary",
+            metadata={
+                "active_trip_id": str(copied.id),
+                "itinerary_question": planning,
+            },
         )
     assignments = list(
         (
@@ -1404,11 +1660,34 @@ async def copy_trip(
         "trip",
         copied.id,
         actor_user_id=user_id,
-        payload={"parent_trip_id": str(trip_id)},
-        idempotency_key=f"trip:{copied.id}:copied",
+        payload={
+            "parent_trip_id": str(trip_id),
+            "requested_name": name,
+            "personalization_digest": personalization_digest,
+        },
+        idempotency_key=(
+            f"trip-copy:{user_id}:{trip_id}:{request_id}"
+            if request_id is not None
+            else f"trip:{copied.id}:copied"
+        ),
     )
     await repo.session.flush()
-    return {"trip_id": copied.id, "parent_trip_id": trip_id, "copied": True}
+    return {
+        "trip_id": copied.id,
+        "parent_trip_id": trip_id,
+        "copied": True,
+        "already_copied": False,
+        "adaptation": {
+            "starts_on": starts_on,
+            "ends_on": ends_on,
+            "pace": pace,
+            "base_area": base_area,
+            "shifted_plans": moved_items,
+            "saved_ideas": unscheduled_ideas,
+        }
+        if personalization is not None
+        else None,
+    }
 
 
 async def request_friendship(
@@ -1539,6 +1818,132 @@ async def decide_friend_request(
         idempotency_key=f"friend-request:{row.id}:{row.status}",
     )
     return {"request_id": row.id, "status": row.status}
+
+
+async def friend_visit_counts(repo, tenant_id: UUID, user_id: UUID, place_ids: set[UUID]):
+    """Count accepted friends with explicitly shared post-trip visits per canonical place."""
+    if not place_ids:
+        return {}
+    requester = aliased(Person)
+    friend = aliased(Person)
+    friend_user_ids = set(
+        (
+            await repo.session.execute(
+                select(friend.linked_user_id)
+                .select_from(FriendRequest)
+                .join(
+                    requester,
+                    and_(
+                        requester.tenant_id == tenant_id,
+                        requester.linked_user_id == user_id,
+                    ),
+                )
+                .join(
+                    friend,
+                    and_(
+                        friend.tenant_id == tenant_id,
+                        friend.linked_user_id.is_not(None),
+                        or_(
+                            and_(
+                                FriendRequest.sender_person_id == requester.id,
+                                FriendRequest.recipient_person_id == friend.id,
+                            ),
+                            and_(
+                                FriendRequest.recipient_person_id == requester.id,
+                                FriendRequest.sender_person_id == friend.id,
+                            ),
+                        ),
+                    ),
+                )
+                .where(
+                    FriendRequest.tenant_id == tenant_id,
+                    FriendRequest.status == "accepted",
+                    friend.linked_user_id != user_id,
+                )
+            )
+        ).scalars()
+    )
+    if not friend_user_ids:
+        return {}
+    events = await repo.session.execute(
+        select(DomainEvent.aggregate_id, DomainEvent.actor_user_id, DomainEvent.payload)
+        .join(
+            PlaceRecord,
+            and_(
+                PlaceRecord.tenant_id == DomainEvent.tenant_id,
+                PlaceRecord.id == DomainEvent.aggregate_id,
+            ),
+        )
+        .where(
+            DomainEvent.tenant_id == tenant_id,
+            DomainEvent.actor_user_id.in_(friend_user_ids),
+            DomainEvent.event_type == "places.interaction",
+            DomainEvent.aggregate_type == "place",
+            DomainEvent.aggregate_id.in_(place_ids),
+            DomainEvent.payload["event_type"].as_string() == "visited",
+            DomainEvent.payload["visibility"].as_string() == "friends",
+            DomainEvent.payload["context"]["source"].as_string() == "post_trip_feedback",
+        )
+    )
+    event_rows = []
+    item_ids = set()
+    trip_ids = set()
+    for place_id, actor_user_id, payload in events:
+        context = (payload or {}).get("context") or {}
+        try:
+            item_id = UUID(str(context.get("trip_item_id")))
+            trip_id = UUID(str((payload or {}).get("trip_id")))
+        except (TypeError, ValueError):
+            continue
+        event_rows.append((place_id, actor_user_id, item_id, trip_id))
+        item_ids.add(item_id)
+        trip_ids.add(trip_id)
+    if not event_rows:
+        return {}
+    completed_items = {
+        (item.trip_id, item.id): (item, owner_id)
+        for item, owner_id in (
+            await repo.session.execute(
+                select(TripItem, Trip.owner_user_id)
+                .join(
+                    Trip,
+                    and_(Trip.tenant_id == TripItem.tenant_id, Trip.id == TripItem.trip_id),
+                )
+                .where(
+                    TripItem.tenant_id == tenant_id,
+                    TripItem.id.in_(item_ids),
+                    TripItem.trip_id.in_(trip_ids),
+                    Trip.owner_user_id.in_(friend_user_ids),
+                    Trip.status == TripStatus.COMPLETED,
+                )
+            )
+        ).all()
+    }
+    actors_by_place: dict[UUID, set[UUID]] = {}
+    for place_id, actor_user_id, item_id, trip_id in event_rows:
+        record = completed_items.get((trip_id, item_id))
+        if record is None or actor_user_id is None or place_id is None:
+            continue
+        item, owner_id = record
+        metadata = item.metadata_json or {}
+        reference = metadata.get("canonical_place_id") or metadata.get("place_id")
+        try:
+            reference_id = UUID(str(reference))
+        except (TypeError, ValueError):
+            continue
+        if (
+            actor_user_id not in friend_user_ids
+            or actor_user_id != owner_id
+            or item.kind.value == "flight"
+            or metadata.get("plan_status", "imported") in {"cancelled", "idea"}
+            or metadata.get("plan_visibility") == "hidden_duplicate"
+            or item.starts_at is None
+            or item.starts_at > _now()
+            or reference_id != place_id
+        ):
+            continue
+        actors_by_place.setdefault(place_id, set()).add(actor_user_id)
+    return {place_id: len(actors) for place_id, actors in actors_by_place.items()}
 
 
 async def ensure_signal_type(repo, tenant_id: UUID, key: str, *, name: str | None = None):

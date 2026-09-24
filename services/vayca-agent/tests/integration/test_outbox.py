@@ -21,7 +21,7 @@ from vayca_agent.channels.whatsapp import WhatsAppChannelAdapter
 from vayca_agent.db.models import ChannelLinkChallenge, OutboundDelivery
 from vayca_agent.db.session import UnitOfWork, create_session_factory
 from vayca_agent.domain.enums import Channel
-from vayca_agent.domain.messages import OutboundMessage, SendResult
+from vayca_agent.domain.messages import MessageAttachment, OutboundMessage, SendResult
 from vayca_agent.graph import GraphDependencies, build_graph
 from vayca_agent.services.channel_linking import issue_challenge, redeem_challenge
 from vayca_agent.services.coordinator import ApplicationCoordinator
@@ -172,6 +172,61 @@ async def test_bounded_retries_uncertain_acceptance_and_expired_leases(engine): 
         rows = list(await session.scalars(select(OutboundDelivery)))
         assert "secret" not in str([r.last_error_code for r in rows]).lower()
         assert (await session.get(OutboundDelivery, retry)).last_error_code == "RETRY_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+async def test_follow_up_waits_for_primary_delivery_acceptance(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    attachment = MessageAttachment(
+        filename="trip.jpg", content_type="image/jpeg", url="https://cdn.test/trip.jpg"
+    )
+    async with UnitOfWork(factory) as uow:
+        primary, _ = await enqueue(
+            uow.repo,
+            "whatsapp",
+            OutboundMessage(
+                tenant_id=tenant,
+                channel=Channel.WHATSAPP,
+                recipient="15550000001",
+                text="Trip photo card",
+                attachments=[attachment],
+            ),
+            key="trip-card-primary",
+            user_id=owner,
+        )
+        follow_up, _ = await enqueue(
+            uow.repo,
+            "whatsapp",
+            OutboundMessage(
+                tenant_id=tenant,
+                channel=Channel.WHATSAPP,
+                recipient="15550000001",
+                text="Open trip",
+                metadata={"requires_delivery_id": str(primary.id)},
+            ),
+            key="trip-card-follow-up",
+            user_id=owner,
+        )
+
+    calls = []
+
+    async def send(message):
+        calls.append(message.text)
+        if len(calls) == 1:
+            raise httpx.ConnectError("connection failed")
+        return SendResult(
+            channel=Channel.WHATSAPP, accepted=True, external_message_id=f"sent-{len(calls)}"
+        )
+
+    registry = ChannelRegistry({"whatsapp": SimpleNamespace(send=send)})
+    assert await drain_once(factory, registry, tenant) == {"retry": 1, "waiting": 1}
+    assert calls == ["Trip photo card"]
+
+    due = datetime.now(UTC) - timedelta(seconds=1)
+    await set_row(factory, primary.id, available_at=due)
+    await set_row(factory, follow_up.id, available_at=due)
+    assert await drain_once(factory, registry, tenant) == {"accepted": 2}
+    assert calls == ["Trip photo card", "Trip photo card", "Open trip"]
 
 
 @pytest.mark.asyncio

@@ -306,12 +306,20 @@ class Runtime:
 
     async def _process_inbox_message(self, envelope, row):
         if envelope.attachments:
-            if _is_vision_board_image(envelope):
+            from .vision_board_inbox import trip_card_intent
+
+            if envelope.channel is Channel.WHATSAPP and trip_card_intent(envelope.text):
+                from .vision_board_inbox import create_trip_card
+
+                await create_trip_card(self, envelope, row)
+            elif _is_vision_board_image(envelope):
                 from .vision_board_inbox import extract
+
+                await extract(self, envelope, row)
             else:
                 from .photo_inbox import extract
 
-            await extract(self, envelope, row)
+                await extract(self, envelope, row)
             return
         if envelope.metadata.get("message_type") == "unsupported":
             # Meta sends a separate unsupported event for provider-level noise. It is

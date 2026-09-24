@@ -1912,14 +1912,22 @@ def create_app(
 
         scope = await _authorize(request, active)
         coordinator = getattr(active.coordinator, "coordinator", active.coordinator)
-        async with coordinator._unit_of_work() as uow:
-            result = await copy_trip(
-                uow.repository,
-                scope.tenant_id,
-                scope.user_id,
-                trip_id,
-                name=body.name,
-            )
+        try:
+            async with coordinator._unit_of_work() as uow:
+                result = await copy_trip(
+                    uow.repository,
+                    scope.tenant_id,
+                    scope.user_id,
+                    trip_id,
+                    name=body.name,
+                    request_id=body.request_id,
+                    starts_on=body.starts_on,
+                    ends_on=body.ends_on,
+                    base_area=body.base_area,
+                    pace=body.pace,
+                )
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
         return JSONResponse(content=_jsonable(result), headers={"Cache-Control": "no-store"})
 
     @app.post("/v1/trips/{trip_id}/join", tags=["sharing"])

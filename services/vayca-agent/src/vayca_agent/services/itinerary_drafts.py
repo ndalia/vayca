@@ -488,6 +488,18 @@ def _build_plan(
             "recommendation_request_id"
         ),
     }
+    option_provenance = option.get("provenance")
+    if isinstance(option_provenance, Mapping):
+        for key in ("provider", "provider_id"):
+            value = _string(option_provenance.get(key))
+            if value is not None:
+                provenance[key] = value
+    canonical_place_id = _string(option.get("canonical_place_id"))
+    if canonical_place_id:
+        try:
+            provenance["canonical_place_id"] = str(UUID(canonical_place_id))
+        except ValueError:
+            pass
     for key in ("destination_leg", "destination_leg_index"):
         value = option.get(key)
         if value is not None:

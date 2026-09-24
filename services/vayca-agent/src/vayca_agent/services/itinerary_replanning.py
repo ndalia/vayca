@@ -48,6 +48,8 @@ class ReplanInput(BaseModel):
 
     text: str = Field(min_length=3, max_length=500)
     day: date | None = None
+    selected_option_id: UUID | None = None
+    target_item_id: UUID | None = None
     request_id: UUID = Field(default_factory=uuid4)
     trip_id: UUID | None = None
     actor_user_id: UUID | None = None
@@ -1185,9 +1187,10 @@ def _day_view(
     preserved: list[dict],
     intent: ReplanIntent,
     now: datetime,
+    timezone: str | None = None,
 ) -> dict[str, Any]:
     bounded = list(preserved)
-    timezone = view["trip"]["timezone"]
+    timezone = timezone or view["trip"]["timezone"]
     local_now = now.astimezone(ZoneInfo(timezone))
     start = intent.window_start
     end = intent.window_end
@@ -1298,6 +1301,9 @@ def _plan_for_stop(
         note = (note + " Opening hours need checking for this date.").strip()
     if _travel_unverified(stop.get("travel_source")):
         note = (note + " Travel time is an estimate until you confirm the route.").strip()
+    option_provenance = option.get("provenance")
+    if not isinstance(option_provenance, Mapping):
+        option_provenance = {}
     return PlanInput(
         title=str(option.get("title") or "Suggested stop")[:200],
         kind=kind,
@@ -1315,12 +1321,16 @@ def _plan_for_stop(
         note=note[:1000],
         provenance={
             "schema": "itinerary-replan-provenance.v1",
-            "source": "frozen_itinerary_draft",
+            "source": draft.get("source", "frozen_itinerary_draft"),
             "draft_id": draft.get("draft_id") or draft.get("id"),
             "draft_version": draft.get("version"),
             "proposal_id": proposal_id,
             "source_url": source_url,
             "source_title": option.get("source_title"),
+            "canonical_place_id": option.get("canonical_place_id"),
+            "provider": option_provenance.get("provider"),
+            "provider_id": option_provenance.get("provider_id"),
+            "recommendation_request_id": option_provenance.get("recommendation_request_id"),
             "verification_level": option.get("verification_level", "unknown"),
             "hours_status": stop.get("hours_status", "unknown"),
             "travel_source": stop.get("travel_source", "unknown_transfer"),
@@ -1368,6 +1378,289 @@ def _source_urls(plans: list[Mapping[str, Any]]) -> list[str]:
             if plan.get("provenance", {}).get("source_url")
         )
     )
+
+
+def _question_option(
+    conversation: Conversation,
+    trip_id: UUID,
+    user_id: UUID,
+    option_id: UUID,
+    now: datetime,
+):
+    results = (conversation.metadata_json or {}).get("itinerary_ask_results")
+    trip_results = results.get(str(trip_id)) if isinstance(results, Mapping) else None
+    question = trip_results.get(str(user_id)) if isinstance(trip_results, Mapping) else None
+    if (
+        not isinstance(question, Mapping)
+        or question.get("trip_id") != str(trip_id)
+        or question.get("user_id") != str(user_id)
+    ):
+        raise ValueError("Ask a fresh question about this trip before fitting a place in.")
+    try:
+        expires_at = datetime.fromisoformat(question["expires_at"])
+        question_revision = datetime.fromisoformat(question["input_revision"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "These answers are no longer available. Ask again for fresh options."
+        ) from exc
+    if expires_at.tzinfo is None or expires_at <= now:
+        raise ValueError("These answers expired. Ask again for fresh options.")
+    if question_revision.tzinfo is None:
+        raise ValueError("These answers are no longer available. Ask again for fresh options.")
+    options = question.get("options")
+    matches = (
+        [
+            item
+            for item in options
+            if isinstance(item, Mapping) and item.get("option_id") == str(option_id)
+        ]
+        if isinstance(options, list)
+        else []
+    )
+    if len(matches) != 1:
+        raise ValueError("Choose a current place from Ask VAYCA first.")
+    return dict(matches[0]), dict(question), question_revision
+
+
+def _selected_place_proposal(
+    conversation: Conversation,
+    *,
+    user_id: UUID,
+    trip_id: UUID,
+    view: Mapping[str, Any],
+    data: ReplanInput,
+    intent: ReplanIntent,
+    day: str,
+    weather_evidence,
+    now: datetime,
+) -> dict[str, Any]:
+    if data.selected_option_id is None:
+        raise ValueError("Choose a current place from Ask VAYCA first.")
+    option, question, question_revision = _question_option(
+        conversation, trip_id, user_id, data.selected_option_id, now
+    )
+    current_revision = view["trip"].get("revision")
+    try:
+        current_revision = datetime.fromisoformat(str(current_revision))
+    except (TypeError, ValueError) as exc:
+        raise PlanConflict(
+            "Your itinerary changed after that search. Ask again for fresh options."
+        ) from exc
+    if not _same_instant(current_revision, question_revision):
+        raise PlanConflict("Your itinerary changed after that search. Ask again for fresh options.")
+    if option.get("latitude") is None or option.get("longitude") is None:
+        raise ValueError("I couldn't check a free time for this place. Try another sourced option.")
+    destination = view["trip"].get("destination")
+    if not destination or not in_destination_or_day_trip(
+        option, destination, allow_day_trips=False
+    ):
+        raise ValueError("That place is outside this trip's destination. Ask for a closer option.")
+
+    metadata = conversation.metadata_json or {}
+    drafts = metadata.get("itinerary_drafts")
+    draft = drafts.get(str(trip_id)) if isinstance(drafts, Mapping) else None
+    itinerary = draft.get("itinerary") if isinstance(draft, Mapping) else None
+    raw_preferences = itinerary.get("preferences") if isinstance(itinerary, Mapping) else None
+    if isinstance(raw_preferences, Mapping):
+        try:
+            preferences = SightseeingPreferences.model_validate(raw_preferences)
+        except ValueError as exc:
+            raise ValueError(
+                "I couldn't read this trip's day preferences. Refresh the plan and try again."
+            ) from exc
+    else:
+        # ponytail: default only when no draft exists; otherwise use saved trip preferences.
+        preferences = SightseeingPreferences(famous_share=0.5, stops_per_day=6)
+    if option.get("kind") == "dining" and not preferences.include_meals:
+        preferences = preferences.model_copy(update={"food_preferences": "selected place"})
+
+    target = None
+    if data.target_item_id is not None:
+        target = next(
+            (item for item in view.get("items", []) if item.get("id") == str(data.target_item_id)),
+            None,
+        )
+        if (
+            target is None
+            or not target.get("editable")
+            or target.get("kind") == "flight"
+            or target.get("status") != "planned"
+            or _local_day(target, view["trip"]["timezone"]) != day
+            or not target.get("starts_local")
+        ):
+            raise ValueError("Choose a future planned stop that can be replaced.")
+        target_start = datetime.fromisoformat(str(target["starts_local"]))
+        target_zone = ZoneInfo(target.get("timezone") or view["trip"]["timezone"])
+        local_now = now.astimezone(target_zone).replace(tzinfo=None)
+        if target_start <= local_now:
+            raise ValueError("Only a future stop can be replaced.")
+        target_end = _local_end(target, view["trip"]["timezone"])
+        if target_end is None:
+            target_end = target_start + timedelta(minutes=int(target.get("duration_minutes") or 60))
+        if target_end <= target_start or target_end.date() != target_start.date():
+            raise ValueError("Choose a stop with a single-day time slot to replace.")
+        slot_start = target_start.hour * 60 + target_start.minute
+        slot_end = target_end.hour * 60 + target_end.minute
+        intent = intent.model_copy(update={"window_start": slot_start, "window_end": slot_end})
+
+    preserved = [
+        item
+        for item in view.get("items", [])
+        if item.get("status") != "cancelled"
+        and (target is None or item.get("id") != target.get("id"))
+    ]
+    day_view = _day_view(view, day, preserved, intent, now)
+    schedule_result = build_day_draft([option], day_view, preferences)
+    record = next(
+        (item for item in schedule_result.get("days", []) if item.get("date") == day), None
+    )
+    day_timezone = (record or {}).get("timezone")
+    if day_timezone and day_timezone != view["trip"]["timezone"]:
+        day_view = _day_view(view, day, preserved, intent, now, timezone=day_timezone)
+        schedule_result = build_day_draft([option], day_view, preferences)
+        record = next(
+            (item for item in schedule_result.get("days", []) if item.get("date") == day), None
+        )
+    stop = next(
+        (item for item in (record or {}).get("schedule", []) if item.get("option_index") == 0),
+        None,
+    )
+    if stop is None:
+        raise ValueError(
+            "I couldn't fit this place around your saved plans that day. "
+            "Choose another day or adjust your day first."
+        )
+
+    proposal_id = str(uuid4())
+    plan = _plan_for_stop(
+        option,
+        stop,
+        day=day,
+        draft={
+            "source": "read_only_question",
+        },
+        timezone=str(stop.get("timezone") or view["trip"]["timezone"]),
+        proposal_id=proposal_id,
+    )
+    plan["provenance"].update(
+        {
+            "question_request_id": question.get("request_id"),
+            "recommendation_request_id": ((question.get("recommendation") or {}).get("request_id")),
+            "selected_option_id": str(data.selected_option_id),
+        }
+    )
+    preserved_ids = [str(item["id"]) for item in preserved if item.get("id")]
+    preserved_decisions = [
+        ReplanItemDecision(
+            item_id=str(item["id"]),
+            decision="preserved",
+            reason=(
+                "preserved_during_selected_place_replacement"
+                if target
+                else "selected_place_added_without_replacing_existing_plan"
+            ),
+        )
+        for item in preserved
+        if item.get("id")
+    ]
+    affected_decisions = (
+        [
+            ReplanItemDecision(
+                item_id=str(target["id"]),
+                decision="affected",
+                reason="traveler_selected_stop_for_replacement",
+                dependencies=["constraint:explicit_replacement_target"],
+            )
+        ]
+        if target
+        else []
+    )
+    state_changes = ReplanStateChanges(
+        preferences=_preference_state(intent),
+        weather=weather_evidence,
+        affected=affected_decisions,
+        preserved=preserved_decisions,
+    )
+    decision_metadata = ReplanDecisionMetadata(
+        dependencies=list(
+            dict.fromkeys(
+                [
+                    *(["constraint:explicit_replacement_target"] if target else []),
+                    *_decision_dependencies(intent),
+                ]
+            )
+        ),
+        decisions_evaluated=len(preserved_decisions) + len(affected_decisions),
+        decisions_invalidated=len(affected_decisions),
+        decisions_preserved=len(preserved_decisions),
+        decisions=[*affected_decisions, *preserved_decisions],
+    )
+    option_title = str(option.get("title") or "Selected place")
+    option_payload = {
+        "id": "option-1",
+        "title": (
+            f"Replace {target['title']} with {option_title}" if target else f"Add {option_title}"
+        ),
+        "variant": "selected_place_replacement" if target else "selected_place",
+        "summary": (
+            f"Replace {target['title']} near its saved time with {option_title}."
+            if target
+            else f"Add {option_title} at the available time shown, while keeping your saved plans."
+        ),
+        "day": day,
+        "plans": [plan],
+        "changes": {
+            "removed": [target["title"]] if target else [],
+            "added": [plan["title"]],
+            "preserved": [
+                item["title"]
+                for item in preserved
+                if str(item.get("starts_local") or "").startswith(day)
+            ],
+        },
+        "warnings": list((record or {}).get("warnings") or []),
+        "uncertainties": [
+            warning
+            for warning in (
+                "Opening hours are not confirmed for the date."
+                if plan["provenance"].get("hours_status") == "unknown"
+                else None,
+                "Travel time is estimated until the route is checked."
+                if _travel_unverified(plan["provenance"].get("travel_source"))
+                else None,
+            )
+            if warning
+        ],
+        "source_urls": _source_urls([plan]),
+    }
+    proposal = {
+        "schema": "itinerary-replan.v1",
+        "kind": "recommendation_replacement" if target else "recommendation_addition",
+        "proposal_id": proposal_id,
+        "request_id": str(data.request_id),
+        "question_request_id": question.get("request_id"),
+        "trip_id": str(trip_id),
+        "selected_option_id": str(data.selected_option_id),
+        "target_item_id": str(target["id"]) if target else None,
+        "status": "proposed",
+        "input_revision": current_revision.isoformat(),
+        "day": day,
+        "request": intent.model_dump(mode="json"),
+        "affected_item_ids": [str(target["id"])] if target else [],
+        "preserved_item_ids": preserved_ids,
+        "state_changes": state_changes.model_dump(mode="json", by_alias=True),
+        "weather_evidence": weather_evidence.model_dump(mode="json")
+        if weather_evidence is not None
+        else None,
+        "decision_metadata": decision_metadata.model_dump(mode="json", by_alias=True),
+        "unsupported_intents": state_changes.unsupported,
+        "options": [option_payload],
+        "reason": None,
+        "created_at": now.isoformat(),
+        "expires_at": (now + timedelta(hours=2)).isoformat(),
+    }
+    conversation.metadata_json = {**metadata, "replan_proposal": proposal}
+    return proposal
 
 
 def _item_time_window(item: Mapping[str, Any], timezone: str) -> tuple[int, int] | None:
@@ -1572,7 +1865,11 @@ async def create_replan_proposal(
 
     intent = parse_replan_request(data.text)
     if intent is None:
-        raise ValueError("Tell me what changed, such as ‘I’m tired—make this afternoon easier’.")
+        if data.selected_option_id is None:
+            raise ValueError(
+                "Tell me what changed, such as ‘I’m tired—make this afternoon easier’."
+            )
+        intent = ReplanIntent(raw=data.text)
     current = now or datetime.now(UTC)
     resolved_day = _resolve_day(view, intent, current, data.day)
     trip_weather = (
@@ -1581,6 +1878,8 @@ async def create_replan_proposal(
         else None
     )
     weather_evidence = _weather_evidence(intent, weather or trip_weather, target_date=resolved_day)
+    if data.target_item_id is not None and data.selected_option_id is None:
+        raise ValueError("Choose a sourced place from Ask VAYCA before replacing a stop.")
     existing = (conversation.metadata_json or {}).get("replan_proposal")
     if (
         isinstance(existing, Mapping)
@@ -1588,7 +1887,66 @@ async def create_replan_proposal(
         and existing.get("input_revision") == view["trip"].get("revision")
         and existing.get("status") == "proposed"
     ):
+        if (
+            data.selected_option_id is not None
+            and existing.get("selected_option_id") != str(data.selected_option_id)
+        ) or existing.get("target_item_id") != (
+            str(data.target_item_id) if data.target_item_id else None
+        ):
+            raise ValueError("A replan request ID was reused with different details.")
         return deepcopy(dict(existing))
+    if data.selected_option_id is not None:
+        if resolved_day is None:
+            raise ValueError("Choose a trip day for this place.")
+        proposal = _selected_place_proposal(
+            conversation,
+            user_id=user_id,
+            trip_id=trip_id,
+            view=view,
+            data=data,
+            intent=intent,
+            day=resolved_day,
+            weather_evidence=weather_evidence,
+            now=current,
+        )
+        record_trace("context.update", state_changes=0)
+        record_trace(
+            "invalidation.resolve",
+            decisions_evaluated=len(proposal["preserved_item_ids"])
+            + len(proposal["affected_item_ids"]),
+            decisions_invalidated=len(proposal["affected_item_ids"]),
+            decisions_preserved=len(proposal["preserved_item_ids"]),
+        )
+        await repo.create_audit_log(
+            tenant_id,
+            actor_user_id=user_id,
+            event_type="agent.plan_replan_proposed",
+            entity_type="trip",
+            entity_id=trip_id,
+            details={
+                "trip_id": str(trip_id),
+                "proposal_id": proposal["proposal_id"],
+                "request_id": str(data.request_id),
+                "selected_option_id": str(data.selected_option_id),
+                "question_request_id": proposal.get("question_request_id"),
+                "day": resolved_day,
+                "input_revision": view["trip"].get("revision"),
+                "affected_item_ids": proposal["affected_item_ids"],
+                "preserved_item_ids": proposal["preserved_item_ids"],
+                "option_ids": [option["id"] for option in proposal["options"]],
+                "operation": (
+                    "recommendation_replacement"
+                    if proposal["target_item_id"]
+                    else "recommendation_addition"
+                ),
+                "provenance": {
+                    "schema": "itinerary-replan-provenance.v1",
+                    "selected_option_id": str(data.selected_option_id),
+                    "target_item_id": proposal["target_item_id"],
+                },
+            },
+        )
+        return proposal
     draft = await get_or_freeze_draft(
         repo,
         conversation,
@@ -1799,7 +2157,7 @@ def _validate_plans(
     affected_ids: set[str],
     *,
     now: datetime,
-    timezone: str,
+    timezone: str | None = None,  # Kept for older callers; each plan carries its own timezone.
     day: str,
     weather: ReplanWeatherEvidence | Mapping[str, Any] | None = None,
 ):
@@ -1812,7 +2170,6 @@ def _validate_plans(
         if target_date is not None and str(target_date) != day:
             raise PlanConflict("Weather evidence targets a different itinerary day.")
     intervals = []
-    local_now = now.astimezone(ZoneInfo(timezone)).replace(tzinfo=None)
     for row in current:
         if (
             str(row.id) in affected_ids
@@ -1831,6 +2188,7 @@ def _validate_plans(
             )
         if validated.starts_local is None or validated.duration_minutes is None:
             raise PlanConflict("A selected replan option is not scheduled.")
+        local_now = now.astimezone(ZoneInfo(validated.timezone)).replace(tzinfo=None)
         if validated.starts_local.date().isoformat() != day or validated.starts_local < local_now:
             raise PlanConflict("A selected replan option would schedule time in the past.")
         start = validated.starts_local.replace(tzinfo=ZoneInfo(validated.timezone)).astimezone(UTC)
@@ -1970,18 +2328,17 @@ async def apply_replan(
         rows,
         affected_ids,
         now=acceptance_time,
-        timezone=trip.timezone,
         day=day,
         weather=weather,
     )
     related_ids = affected_ids | {str(item_id) for item_id in preserved_values}
     snapshot_rows = [row for row in rows if str(row.id) in related_ids]
-    if not snapshot_rows and plans:
+    if not snapshot_rows and plans and proposal.get("kind") != "recommendation_addition":
         raise PlanConflict("The saved itinerary changed. Request fresh alternatives.")
     snapshot_id = uuid4()
     snapshot = {
         "version": 1,
-        "kind": "replan",
+        "kind": proposal.get("kind") or "replan",
         "trip_id": str(trip_id),
         "day": day,
         "items": [_snapshot_row(row) for row in snapshot_rows],
@@ -2037,6 +2394,7 @@ async def apply_replan(
             "day": day,
             "proposal_id": str(data.proposal_id),
             "option_id": data.option_id,
+            "operation": proposal.get("kind") or "replan",
             "request_id": str(data.request_id),
             "snapshot_id": str(snapshot_id),
             "snapshot_version": 1,

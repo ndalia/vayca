@@ -73,12 +73,20 @@ function browser(search = '', hash = '', stored = {}) {
     addEventListener: (event, handler) => {
       events[event] = handler;
     },
+    setInterval: () => 0,
+    clearInterval: () => {},
     document: {
       visibilityState: 'visible',
       addEventListener: (event, handler) => {
         events[event] = handler;
       },
-      getElementById: (id) => (nodes[id] ||= { addEventListener() {}, hidden: true }),
+      getElementById: (id) =>
+        (nodes[id] ||= {
+          addEventListener() {},
+          dataset: {},
+          hidden: true,
+          querySelectorAll: () => [],
+        }),
     },
     fetch: () => new Promise(() => {}),
   });
@@ -251,6 +259,7 @@ test('share choices send recipient access and lifetime while link shares stay vi
     'share-audience-link',
     'share-audience-person',
     'share-audience-group',
+    'share-recipient',
     'share-access-view',
     'share-access-edit',
     'share-lifetime',
@@ -281,7 +290,10 @@ test('share choices send recipient access and lifetime while link shares stay vi
   await vm.runInContext('createShare()', b.context);
   assert.deepEqual(JSON.parse(calls[0].options.body), {
     audience: 'group',
+    recipient_user_id: null,
     access_mode: 'edit',
+    allow_save: false,
+    allow_copy: false,
     expires_in_seconds: 7776000,
   });
   b.nodes['share-audience-group'].checked = false;
@@ -289,7 +301,22 @@ test('share choices send recipient access and lifetime while link shares stay vi
   await vm.runInContext('createShare()', b.context);
   assert.deepEqual(JSON.parse(calls[2].options.body), {
     audience: 'link',
+    recipient_user_id: null,
     access_mode: 'view',
+    allow_save: false,
+    allow_copy: false,
+    expires_in_seconds: 7776000,
+  });
+  b.nodes['share-audience-group'].checked = false;
+  b.nodes['share-audience-person'].checked = true;
+  b.nodes['share-recipient'].value = 'friend-user-id';
+  await vm.runInContext('createShare()', b.context);
+  assert.deepEqual(JSON.parse(calls[4].options.body), {
+    audience: 'person',
+    recipient_user_id: 'friend-user-id',
+    access_mode: 'edit',
+    allow_save: false,
+    allow_copy: false,
     expires_in_seconds: 7776000,
   });
 });
@@ -518,6 +545,26 @@ test('accepting a suggestion preserves local schedule, duration, provenance and 
   assert.deepEqual(
     [mapped.place_id, mapped.latitude, mapped.longitude],
     ['ChIJmuseum123', 48.8584, 2.2945],
+  );
+  b.context.canonicalSuggestion = {
+    ...b.context.suggestion,
+    place_id: 'ChIJmuseum123',
+    canonical_place_id: '6f43d483-a2a6-455f-90f2-0a2f7d987392',
+    provenance: {
+      provider: 'google_places',
+      provider_id: 'ChIJmuseum123',
+      recommendation_request_id: 'a2f4cd13-6fb9-4b72-9d43-5f64c66374c1',
+    },
+  };
+  const canonicalPlan = vm.runInContext(
+    "recommendationPlan(canonicalSuggestion, null, null, 'Europe/Paris')",
+    b.context,
+  );
+  assert.equal(canonicalPlan.provenance.canonical_place_id, '6f43d483-a2a6-455f-90f2-0a2f7d987392');
+  assert.equal(canonicalPlan.provenance.provider_id, 'ChIJmuseum123');
+  assert.equal(
+    canonicalPlan.provenance.recommendation_request_id,
+    'a2f4cd13-6fb9-4b72-9d43-5f64c66374c1',
   );
   const coordinateFallback = vm.runInContext(
     "recommendationPlan({ ...suggestion, location: 'See Google Maps', latitude: 48.8584, longitude: 2.2945 }, null, null, 'Europe/Paris')",

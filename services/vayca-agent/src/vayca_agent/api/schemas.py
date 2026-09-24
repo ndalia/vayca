@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, Literal
 from uuid import UUID, uuid4
 
@@ -57,6 +57,22 @@ class AccessSessionRequest(APIRequestModel):
 
 class TripCopyRequest(APIRequestModel):
     name: str | None = Field(default=None, max_length=200)
+    request_id: UUID = Field(default_factory=uuid4)
+    starts_on: date | None = None
+    ends_on: date | None = None
+    base_area: str | None = Field(default=None, min_length=1, max_length=200)
+    pace: Literal["relaxed", "balanced", "full"] | None = None
+
+    @model_validator(mode="after")
+    def validate_personalization(self) -> TripCopyRequest:
+        values = (self.starts_on, self.ends_on, self.base_area, self.pace)
+        if any(value is not None for value in values) and not all(
+            value is not None for value in values
+        ):
+            raise ValueError("Provide travel dates, a base area, and a pace together.")
+        if self.starts_on and self.ends_on and self.ends_on < self.starts_on:
+            raise ValueError("The trip end date must be on or after the start date.")
+        return self
 
 
 class TripJoinRequest(APIRequestModel):

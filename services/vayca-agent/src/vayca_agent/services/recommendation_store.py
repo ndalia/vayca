@@ -28,6 +28,16 @@ from vayca_agent.recommendation.identity import normalize_name
 from vayca_agent.recommendation.models import RecommendationRequest, RecommendationResult
 
 
+def _include_external_identities(canonical_places, identities):
+    canonical_places.update(
+        {
+            (identity.provider, identity.provider_place_id): identity.place_id
+            for identity in identities
+        }
+    )
+    return canonical_places
+
+
 class RecommendationStore:
     """Persist ranking provenance without storing hidden model reasoning or raw media."""
 
@@ -102,7 +112,7 @@ class RecommendationStore:
         user_id: UUID,
         request: RecommendationRequest,
         result: RecommendationResult,
-    ) -> None:
+    ) -> dict[tuple[str, str], UUID]:
         async with self._unit_of_work_factory() as uow:
             row = await uow.session.scalar(
                 select(RecommendationRequestRecord).where(
@@ -111,8 +121,38 @@ class RecommendationStore:
                     RecommendationRequestRecord.user_id == user_id,
                 )
             )
-            if row is None or row.status != "running":
-                return
+            if row is None:
+                return {}
+            if row.status != "running":
+                candidates = (
+                    await uow.session.scalars(
+                        select(RecommendationCandidateRecord).where(
+                            RecommendationCandidateRecord.tenant_id == tenant_id,
+                            RecommendationCandidateRecord.recommendation_request_id
+                            == request.request_id,
+                        )
+                    )
+                ).all()
+                canonical_places = {
+                    (candidate.provider, candidate.provider_id): candidate.canonical_place_id
+                    for candidate in candidates
+                    if candidate.provider_id and candidate.canonical_place_id
+                }
+                identities = (
+                    await uow.session.scalars(
+                        select(PlaceExternalIdentity).where(
+                            PlaceExternalIdentity.tenant_id == tenant_id,
+                            PlaceExternalIdentity.place_id.in_(
+                                {
+                                    candidate.canonical_place_id
+                                    for candidate in candidates
+                                    if candidate.canonical_place_id
+                                }
+                            ),
+                        )
+                    )
+                ).all()
+                return _include_external_identities(canonical_places, identities)
             row.pack_id = result.pack_id
             row.pack_version = result.pack_version
             row.ranking_strategy = result.ranking_strategy
@@ -133,6 +173,7 @@ class RecommendationStore:
                 "provider_cache_hit": result.provider_cache_hit,
                 "provider_estimated_cost": result.provider_estimated_cost,
             }
+            canonical_places = {}
             for evaluation in result.candidate_evaluations:
                 canonical_place_id = await _upsert_canonical_place(
                     uow.session,
@@ -144,6 +185,10 @@ class RecommendationStore:
                     feature_version=result.feature_version,
                     provider_evidence=evaluation.evidence,
                 )
+                if evaluation.place.provider_id:
+                    canonical_places[(evaluation.place.provider, evaluation.place.provider_id)] = (
+                        canonical_place_id
+                    )
                 candidate = RecommendationCandidateRecord(
                     tenant_id=tenant_id,
                     recommendation_request_id=request.request_id,
@@ -181,6 +226,16 @@ class RecommendationStore:
                             explanation=feature.explanation,
                         )
                     )
+            if canonical_places:
+                identities = (
+                    await uow.session.scalars(
+                        select(PlaceExternalIdentity).where(
+                            PlaceExternalIdentity.tenant_id == tenant_id,
+                            PlaceExternalIdentity.place_id.in_(set(canonical_places.values())),
+                        )
+                    )
+                ).all()
+                _include_external_identities(canonical_places, identities)
             uow.session.add(
                 RecommendationEventRecord(
                     tenant_id=tenant_id,
@@ -201,6 +256,7 @@ class RecommendationStore:
                     data_provenance={"source": "recommendation_pipeline"},
                 )
             )
+            return canonical_places
 
     async def fail_request(
         self,

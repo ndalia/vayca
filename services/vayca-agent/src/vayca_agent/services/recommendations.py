@@ -12,8 +12,9 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 
-from vayca_agent.db.models import AuditLog, DomainEvent
+from vayca_agent.db.models import AuditLog, DomainEvent, PlaceExternalIdentity, Trip, TripItem
 from vayca_agent.domain.context import CompiledContext, ContextFact
+from vayca_agent.domain.enums import TripStatus
 from vayca_agent.recommendation import (
     DetourPreference,
     FailureAttributionError,
@@ -39,7 +40,10 @@ from vayca_agent.recommendation import (
 from vayca_agent.recommendation import (
     RecommendationRequest as PipelineRequest,
 )
-from vayca_agent.recommendation.models import SightseeingPreferences
+from vayca_agent.recommendation.models import (
+    FeatureContribution,
+    SightseeingPreferences,
+)
 
 from .execution_trace import traced_execution
 from .failure_recorder import record_failure, record_failure_observations
@@ -312,6 +316,223 @@ def rank_verified_options(
         }
         ranked_options.append(option)
     return ranked_options, result
+
+
+def _reflect_ranked_options(options, ranking):
+    by_id = {source_key(item["source_url"]): item for item in options}
+    reflected = []
+    for ranked in ranking.results:
+        option = by_id.get(ranked.place.provider_id or ranked.place.id)
+        if option is None:
+            continue
+        option = dict(option)
+        option["score"] = round(ranked.score, 4)
+        option["ranking"] = {
+            **option.get("ranking", {}),
+            "reasons": ranked.reasons,
+            "features": [item.model_dump() for item in ranked.contributions],
+        }
+        reflected.append(option)
+    return reflected
+
+
+def _attach_canonical_place_ids(options, canonical_places, request_id):
+    """Bind stored options to canonical places from their persisted request candidates."""
+    by_provider_id: dict[str, set[tuple[str, str, UUID]]] = {}
+    for (provider, provider_id), canonical_place_id in canonical_places.items():
+        by_provider_id.setdefault(provider_id, set()).add(
+            (provider, provider_id, canonical_place_id)
+        )
+    attached = []
+    for option in options:
+        option = dict(option)
+        option.pop("canonical_place_id", None)
+        source_url = option.get("source_url")
+        references = {
+            str(value)
+            for value in (
+                option.get("place_id"),
+                option.get("google_place_id"),
+                source_key(source_url) if isinstance(source_url, str) else None,
+            )
+            if value
+        }
+        matches = {
+            candidate for reference in references for candidate in by_provider_id.get(reference, ())
+        }
+        if len(matches) == 1:
+            provider, provider_id, canonical_place_id = next(iter(matches))
+            option["canonical_place_id"] = str(canonical_place_id)
+            provenance = option.get("provenance")
+            option["provenance"] = {
+                **(provenance if isinstance(provenance, Mapping) else {}),
+                "provider": provider,
+                "provider_id": provider_id,
+                "recommendation_request_id": str(request_id),
+            }
+        attached.append(option)
+    return attached
+
+
+async def _apply_prior_trip_loves(coordinator, tenant_id, user_id, ranking):
+    """Apply a small, exact-place preference after retrieval and hard filtering."""
+    if not ranking or not ranking.results:
+        return ranking
+    keys = {
+        (item.place.provider, item.place.provider_id or item.place.id) for item in ranking.results
+    }
+    async with coordinator._unit_of_work() as uow:
+        identities = (
+            await uow.repository.session.scalars(
+                select(PlaceExternalIdentity).where(
+                    PlaceExternalIdentity.tenant_id == tenant_id,
+                    PlaceExternalIdentity.provider.in_({provider for provider, _ in keys}),
+                    PlaceExternalIdentity.provider_place_id.in_({place_id for _, place_id in keys}),
+                )
+            )
+        ).all()
+        canonical_ids = {
+            (row.provider, row.provider_place_id): row.place_id
+            for row in identities
+            if (row.provider, row.provider_place_id) in keys
+        }
+        place_ids = set(canonical_ids.values())
+        events = (
+            (
+                await uow.repository.session.scalars(
+                    select(DomainEvent).where(
+                        DomainEvent.tenant_id == tenant_id,
+                        DomainEvent.actor_user_id == user_id,
+                        DomainEvent.aggregate_type == "place",
+                        DomainEvent.aggregate_id.in_(place_ids),
+                        DomainEvent.event_type == "places.interaction",
+                        DomainEvent.payload["event_type"].as_string() == "liked",
+                        DomainEvent.payload["context"]["source"].as_string()
+                        == "post_trip_feedback",
+                    )
+                )
+            ).all()
+            if place_ids
+            else []
+        )
+        event_rows = []
+        item_ids = set()
+        trip_ids = set()
+        for event in events:
+            try:
+                context = (event.payload or {}).get("context") or {}
+                item_id = UUID(str(context["trip_item_id"]))
+                trip_id = UUID(str((event.payload or {})["trip_id"]))
+            except (KeyError, TypeError, ValueError):
+                continue
+            event_rows.append((event, item_id, trip_id))
+            item_ids.add(item_id)
+            trip_ids.add(trip_id)
+        past_items = (
+            {
+                (item.trip_id, item.id): item
+                for item in (
+                    await uow.repository.session.scalars(
+                        select(TripItem)
+                        .join(
+                            Trip,
+                            (Trip.tenant_id == TripItem.tenant_id) & (Trip.id == TripItem.trip_id),
+                        )
+                        .where(
+                            TripItem.tenant_id == tenant_id,
+                            TripItem.id.in_(item_ids),
+                            TripItem.trip_id.in_(trip_ids),
+                            Trip.owner_user_id == user_id,
+                            Trip.status == TripStatus.COMPLETED,
+                        )
+                    )
+                ).all()
+            }
+            if event_rows
+            else {}
+        )
+        loved_ids = set()
+        for event, item_id, trip_id in event_rows:
+            item = past_items.get((trip_id, item_id))
+            if item is None or item.starts_at is None or item.starts_at > datetime.now(UTC):
+                continue
+            metadata = item.metadata_json or {}
+            place_ref = metadata.get("canonical_place_id") or metadata.get("place_id")
+            try:
+                place_ref_id = UUID(str(place_ref))
+            except (TypeError, ValueError):
+                continue
+            if (
+                item.kind.value != "flight"
+                and metadata.get("plan_status", "imported") not in {"cancelled", "idea"}
+                and metadata.get("plan_visibility") != "hidden_duplicate"
+                and place_ref_id == event.aggregate_id
+            ):
+                loved_ids.add(event.aggregate_id)
+    if not loved_ids:
+        return ranking
+    results = []
+    for item in ranking.results:
+        place_id = canonical_ids.get((item.place.provider, item.place.provider_id or item.place.id))
+        if place_id not in loved_ids:
+            results.append(item)
+            continue
+        contributions = [
+            feature.model_copy(
+                update={
+                    "weight": feature.weight * 0.9,
+                    "contribution": feature.contribution * 0.9,
+                }
+            )
+            for feature in item.contributions
+        ]
+        contributions.append(
+            FeatureContribution(
+                name="prior_trip_love",
+                raw_value=1,
+                normalized_value=1,
+                weight=0.1,
+                contribution=0.1,
+                explanation="You loved this place on a past trip",
+            )
+        )
+        score = item.score * 0.9 + 0.1
+        breakdown = (
+            item.score_breakdown.model_copy(update={"personalization": 1, "final": score})
+            if item.score_breakdown
+            else None
+        )
+        results.append(
+            item.model_copy(
+                update={
+                    "score": score,
+                    "contributions": contributions,
+                    "reasons": ["You loved this place on a past trip", *item.reasons][:10],
+                    "score_breakdown": breakdown,
+                }
+            )
+        )
+    results.sort(key=lambda item: (-item.score, item.retrieval_position, item.place.id))
+    ranked_by_identity = {
+        (item.place.provider, item.place.provider_id or item.place.id): (index, item)
+        for index, item in enumerate(results, 1)
+    }
+    evaluations = []
+    for evaluation in ranking.candidate_evaluations:
+        match = ranked_by_identity.get(
+            (evaluation.place.provider, evaluation.place.provider_id or evaluation.place.id)
+        )
+        evaluations.append(
+            evaluation.model_copy(
+                update={
+                    "rank_position": match[0] if match else None,
+                    "score": match[1].score if match else None,
+                    "contributions": match[1].contributions if match else [],
+                    "reasons": match[1].reasons if match else [],
+                }
+            )
+        )
+    return ranking.model_copy(update={"results": results, "candidate_evaluations": evaluations})
 
 
 def _google_options(result):
@@ -911,6 +1132,7 @@ async def recommend(
                 pack,
                 routing_provider=getattr(coordinator, "routing_provider", None),
             )
+            ranking = await _apply_prior_trip_loves(coordinator, tenant_id, user_id, ranking)
             options = _google_options(ranking)
             result = None
         else:
@@ -965,8 +1187,15 @@ async def recommend(
                 request_id=recommendation_request_id,
                 pipeline_request=pipeline_request,
             )
+            ranking = await _apply_prior_trip_loves(coordinator, tenant_id, user_id, ranking)
+            options = _reflect_ranked_options(options, ranking)
         if store is not None:
-            await store.complete_request(tenant_id, user_id, pipeline_request, ranking)
+            canonical_places = await store.complete_request(
+                tenant_id, user_id, pipeline_request, ranking
+            )
+            options = _attach_canonical_place_ids(
+                options, canonical_places or {}, recommendation_request_id
+            )
         await record_failure_observations(
             coordinator,
             tenant_id=tenant_id,

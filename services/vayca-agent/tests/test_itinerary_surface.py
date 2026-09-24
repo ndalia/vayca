@@ -69,7 +69,7 @@ def test_itinerary_shell_exposes_durable_sharing_and_invitation_landing() -> Non
     assert "Anyone with the link" in html
     assert "One person" in html
     assert "Whole group" in html
-    assert "Up to 100 verified VAYCA recipients" in html
+    assert "Up to 100 VAYCA recipients who receive the invitation can claim it." in html
     assert "accept trip TOKEN" in html
     assert "Authorization: 'Bearer invite:'" in editor
     assert "/itinerary/api/invitation" in editor

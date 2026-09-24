@@ -894,6 +894,9 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
         }
         reply = _trip_creation_text(trip)
         choices = None
+        if coordinator.itinerary_base_url:
+            itinerary = await agenda(repo, envelope.tenant_id, envelope.user_id, trip.id)
+            reply += "\n\n" + await editor_reply(coordinator, repo, envelope, itinerary)
         if planning:
             prompt, choices = sightseeing_prompt(planning)
             reply += (
@@ -903,7 +906,10 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
                 + _shelved_workload_hint(metadata)
             )
         else:
-            reply += "\nTell me which stretch of up to 30 days you'd like to plan first."
+            reply += (
+                "\nTell me which stretch of up to 30 days you'd like to plan first."
+                + _shelved_workload_hint(metadata)
+            )
         return await queue_reply(
             coordinator,
             repo,
@@ -924,7 +930,7 @@ async def editor_reply(coordinator, repo, envelope, view):
         f"{view['trip']['name']}\n"
         f"{view['trip']['starts_on']} – {view['trip']['ends_on']}\n"
         f"✈ {flights} flights · {plans} plans\n\n"
-        "Your plan, all in one place. Tap to explore or edit.\n"
+        "Your plan, all in one place. Open it to explore or edit.\n"
         f"{coordinator.itinerary_base_url.rstrip('/')}/itinerary?trip={trip_id}#{token}\n"
         "Private edit access · preserved until you reset it. Use Share & preserve to invite others."
     )
@@ -946,7 +952,7 @@ def itinerary_button(text, base_url):
     body = text.replace(match[0], "").replace("\n\n\n", "\n\n").strip()
     if len(body) > 1024:
         return text, None
-    return body, {"display_text": "View my plan", "url": match[0]}
+    return body, {"display_text": "Open trip", "url": match[0]}
 
 
 def plan_time_text(plan):
@@ -1389,7 +1395,7 @@ async def _owner_share_reply(coordinator, repo, envelope, request):
         envelope.tenant_id,
         envelope.user_id,
         matches[0].id,
-        permissions={"view": True, "edit": mode == "edit"},
+        permissions={"view": True, "edit": mode == "edit", "save": False, "copy": False},
         expires_in=timedelta(days=30),
         intended_person_id=contact["person"].id,
         recipient_binding=contact["identity"].external_identity,

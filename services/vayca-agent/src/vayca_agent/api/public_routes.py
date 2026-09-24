@@ -150,6 +150,7 @@ def allowed(method: str, path: str) -> bool:
             "/itinerary/api",
             "/itinerary/api/invitation",
             "/itinerary/api/shares",
+            "/itinerary/api/share-recipients",
             "/script.js",
             "/styles.css",
             "/v1/admin/costs",

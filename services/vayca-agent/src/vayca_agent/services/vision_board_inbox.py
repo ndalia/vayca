@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from base64 import b64encode
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -12,7 +13,8 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from vayca_agent.db.models import Message
+from vayca_agent.db.models import Conversation, Message, TripTraveler
+from vayca_agent.domain.enums import Channel
 from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment
 from vayca_agent.services.modeling import ModelRequest
 
@@ -20,6 +22,45 @@ from . import vision_boards
 
 MAX_IMAGE_ATTACHMENTS = 3
 VISION_TASK = "vision_board_inspiration"
+_TRIP_CARD_RE = re.compile(
+    r"\b(?:trip|itinerary)\s+(?:photo\s+)?card\b|"
+    r"\bcard\s+(?:for|of)\s+(?:my\s+|the\s+)?trip\b",
+    re.IGNORECASE,
+)
+_TRIP_CARD_NEGATION_RE = re.compile(
+    r"\b(?:no|don't|don’t|dont|do\s+not|not|never|cancel|skip)\b"
+    r"[^.!?]{0,80}\b(?:trip|itinerary)\s+(?:photo\s+)?card\b|"
+    r"\b(?:trip|itinerary)\s+(?:photo\s+)?card\b[^.!?]{0,40}"
+    r"\b(?:not|never\s+mind|cancel|skip)\b",
+    re.IGNORECASE,
+)
+
+
+def trip_card_intent(text: str) -> bool:
+    """Require an explicit trip-card request before using an attached photo."""
+    return bool(_TRIP_CARD_RE.search(text) and not _TRIP_CARD_NEGATION_RE.search(text))
+
+
+def _trip_card_caption(view: dict[str, Any], travelers: list[str]) -> str:
+    trip = view["trip"]
+    title = trip["name"]
+    destination = trip.get("destination")
+    if destination and destination.casefold() not in title.casefold():
+        title += f" · {destination}"
+    lines = [f"{title} · {trip['starts_on']} – {trip['ends_on']}"]
+    if travelers:
+        shown_travelers = [name[:40] for name in travelers[:4]]
+        if len(travelers) > 4:
+            shown_travelers.append(f"+{len(travelers) - 4} more")
+        lines.append("Travelers: " + ", ".join(shown_travelers))
+    highlights = [
+        item["title"]
+        for item in view["items"]
+        if item.get("kind") != "flight" and item.get("status") != "cancelled" and item.get("title")
+    ][:3]
+    if highlights:
+        lines.append("Highlights: " + " · ".join(title[:60] for title in highlights))
+    return "\n".join(lines)
 
 
 class InspirationInference(BaseModel):
@@ -166,7 +207,13 @@ async def _resolve_board(repo: Any, envelope: IncomingEnvelope, row: Any):
 
 
 async def _capture(
-    runtime: Any, envelope: IncomingEnvelope, row: Any, index: int, incoming: MessageAttachment
+    runtime: Any,
+    envelope: IncomingEnvelope,
+    row: Any,
+    index: int,
+    incoming: MessageAttachment,
+    *,
+    storage_key_prefix: str = "vision",
 ):
     service = runtime.attachment_service
     if service is None:
@@ -197,7 +244,9 @@ async def _capture(
     else:
         stored = await service.capture(
             incoming,
-            storage_key=f"{envelope.tenant_id}/messages/{row.id}/vision-{index}-{safe_name}",
+            storage_key=(
+                f"{envelope.tenant_id}/messages/{row.id}/{storage_key_prefix}-{index}-{safe_name}"
+            ),
             content=content,
         )
     if content is None:
@@ -222,6 +271,130 @@ async def _capture(
             attachments[index] = stored.model_dump(mode="json")
             message.attachments = attachments
     return stored, content
+
+
+async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -> None:
+    """Send one explicitly selected private photo with the active trip's editor link."""
+
+    from .outbox import queue_reply
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        repo = uow.repo
+        if envelope.user_id is None:
+            await queue_reply(
+                runtime.coordinator,
+                repo,
+                envelope,
+                "Link your WhatsApp to Vayca before creating a trip photo card.",
+            )
+            return
+        if envelope.channel is not Channel.WHATSAPP:
+            return
+        if len(envelope.attachments) != 1:
+            await queue_reply(
+                runtime.coordinator,
+                repo,
+                envelope,
+                "For a trip photo card, send one photo with the request.",
+            )
+            return
+        conversation = await repo.session.scalar(
+            select(Conversation)
+            .where(
+                Conversation.id == row.conversation_id,
+                Conversation.tenant_id == envelope.tenant_id,
+                Conversation.owner_user_id == envelope.user_id,
+            )
+            .with_for_update()
+        )
+        metadata = dict(getattr(conversation, "metadata_json", {}) or {})
+        try:
+            trip_id = UUID(str(metadata.get("active_trip_id")))
+        except (TypeError, ValueError):
+            trip_id = None
+        trip = await repo.get_trip(envelope.tenant_id, trip_id) if trip_id else None
+        if trip is None or trip.owner_user_id != envelope.user_id:
+            await queue_reply(
+                runtime.coordinator,
+                repo,
+                envelope,
+                "Open your trip in Vayca first, then resend one photo with ‘make a trip card’.",
+            )
+            return
+
+        stored, content = await _capture(
+            runtime,
+            envelope,
+            row,
+            0,
+            envelope.attachments[0],
+            storage_key_prefix="trip-card",
+        )
+        from .plans import agenda
+
+        view = await agenda(repo, envelope.tenant_id, envelope.user_id, trip.id)
+        owner = await repo.get_user(envelope.tenant_id, envelope.user_id)
+        traveler_names = [owner.display_name] if owner else []
+        for traveler in await repo.session.scalars(
+            select(TripTraveler)
+            .where(
+                TripTraveler.tenant_id == envelope.tenant_id,
+                TripTraveler.trip_id == trip.id,
+            )
+            .order_by(TripTraveler.display_name)
+        ):
+            if traveler.display_name not in traveler_names:
+                traveler_names.append(traveler.display_name)
+        caption = _trip_card_caption(view, traveler_names)
+        from .vision_boards import _whatsapp_image_attachment
+
+        attachments = await _whatsapp_image_attachment(
+            runtime.coordinator,
+            envelope,
+            content,
+            filename=stored.filename,
+            content_type=stored.content_type,
+        )
+        if attachments:
+            from .social import record_event
+
+            await record_event(
+                repo,
+                envelope.tenant_id,
+                "trip.card_photo_selected",
+                "trip",
+                trip.id,
+                actor_user_id=envelope.user_id,
+                payload={
+                    "source_message_id": str(row.id),
+                    "source_attachment_id": str(stored.attachment_id)
+                    if stored.attachment_id
+                    else None,
+                    "attachment_index": 0,
+                },
+                idempotency_key=f"trip-card-photo:{trip.id}:{row.id}",
+            )
+            reply = f"Trip photo card\n\n{caption}"
+        else:
+            reply = f"I saved the photo privately, but couldn't attach it in WhatsApp.\n\n{caption}"
+        follow_up = None
+        if runtime.coordinator.itinerary_base_url:
+            from .plans import issue_grant
+
+            access_token = await issue_grant(repo, envelope, trip.id)
+            follow_up = (
+                "Your trip is ready.\n"
+                f"{runtime.coordinator.itinerary_base_url.rstrip('/')}/itinerary?"
+                f"trip={trip.id}#{access_token}"
+            )
+        await queue_reply(
+            runtime.coordinator,
+            repo,
+            envelope,
+            reply,
+            attachments=attachments,
+            follow_up=follow_up,
+        )
 
 
 def _note(inference: InspirationInference) -> str:
@@ -330,4 +503,11 @@ async def extract(runtime: Any, envelope: IncomingEnvelope, row: Any) -> None:
         )
 
 
-__all__ = ["InspirationInference", "VISION_TASK", "extract", "image_intent"]
+__all__ = [
+    "InspirationInference",
+    "VISION_TASK",
+    "create_trip_card",
+    "extract",
+    "image_intent",
+    "trip_card_intent",
+]

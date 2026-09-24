@@ -21,7 +21,12 @@ from vayca_agent.main import create_app
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.plan_conversation import itinerary_button
 from vayca_agent.services.runtime import Runtime
-from vayca_agent.services.social import claim_share, create_access_session, resolve_access_session
+from vayca_agent.services.social import (
+    ShareUnavailable,
+    claim_share,
+    create_access_session,
+    resolve_access_session,
+)
 
 
 def auth(token):
@@ -45,6 +50,17 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
         tenant = await repo.create_tenant("preserved-links", "Preserved links")
         owner = await repo.create_user(tenant.id, display_name="Owner")
         people = [await repo.create_user(tenant.id, display_name=f"Friend {i}") for i in range(3)]
+        identities = [
+            await repo.create_channel_identity(
+                tenant.id,
+                provider="whatsapp",
+                channel=Channel.WHATSAPP,
+                external_identity=f"+1555000000{i}",
+                user_id=person.id,
+                display_name=person.display_name,
+            )
+            for i, person in enumerate(people)
+        ]
         trip = await repo.create_trip(
             tenant.id,
             owner_user_id=owner.id,
@@ -77,6 +93,11 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
         transport=httpx.ASGITransport(app=app), base_url="https://test"
     ) as client:
         headers = auth(owner_token)
+        recipients = await client.get("/itinerary/api/share-recipients", headers=headers)
+        assert recipients.status_code == 200
+        assert {row["user_id"] for row in recipients.json()["recipients"]} == {
+            str(person.id) for person in people
+        }
         upgraded = await client.post("/itinerary/api/preserve", headers=auth(legacy_token), json={})
         assert upgraded.status_code == 200, upgraded.text
         upgraded_token = upgraded.json()["url"].split("#")[1]
@@ -110,27 +131,45 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
             await client.post(
                 "/itinerary/api/share",
                 headers=headers,
-                json={"audience": "person", "access_mode": "view"},
+                json={
+                    "audience": "person",
+                    "recipient_user_id": str(people[2].id),
+                    "access_mode": "view",
+                },
             )
         ).json()
         single_token = single["share_url"].split("#invite:")[1]
+        assert "Friend 2" in str(
+            (await client.get("/itinerary/api/shares", headers=headers)).json()["shares"]
+        )
         async with factory() as session:
             repo = Repository(session)
-            await claim_share(repo, tenant.id, people[0].id, single_token)
+            with pytest.raises(ShareUnavailable):
+                await claim_share(
+                    repo,
+                    tenant.id,
+                    people[0].id,
+                    single_token,
+                    recipient_binding=identities[0].external_identity,
+                )
+            with pytest.raises(ShareUnavailable):
+                await claim_share(repo, tenant.id, people[2].id, single_token)
+            await claim_share(
+                repo,
+                tenant.id,
+                people[2].id,
+                single_token,
+                recipient_binding=identities[2].external_identity,
+            )
             view_session = await create_access_session(
-                repo, tenant.id, people[0].id, trip.id, expires_in=None
+                repo, tenant.id, people[2].id, trip.id, expires_in=None
             )
             with pytest.raises(TenantScopeError):
-                await claim_share(repo, tenant.id, people[1].id, single_token)
+                await resolve_access_session(repo, view_session["token"], required="edit")
             with pytest.raises(TenantScopeError):
                 # The old view session cannot obtain edits through a second invitation.
                 await resolve_access_session(repo, view_session["token"], required="edit")
             await session.commit()
-        from vayca_agent.services.social import ShareConflict
-
-        async with factory() as session:
-            with pytest.raises(ShareConflict):
-                await claim_share(Repository(session), tenant.id, people[0].id, group_token)
         assert (
             await client.delete("/itinerary/api/shares/" + single["grant_id"], headers=headers)
         ).status_code == 200

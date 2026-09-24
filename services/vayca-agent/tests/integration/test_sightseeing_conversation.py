@@ -741,6 +741,11 @@ async def test_new_trip_date_reply_uses_pending_destination(engine):  # noqa: F8
 async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypatch):  # noqa: F811
     import json
 
+    from vayca_agent.db.models import (
+        PlaceRecord,
+        RecommendationCandidateRecord,
+        RecommendationRequestRecord,
+    )
     from vayca_agent.recommendation.models import SightseeingPreferences
     from vayca_agent.services.itinerary_replanning import (
         ReplanAccept,
@@ -756,6 +761,8 @@ async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypa
     message, _ = await coordinator.persist_message(source, thread_id=source.external_thread_id)
     day = date(2030, 1, 2)
     frozen_now = datetime(2030, 1, 1, 12, tzinfo=UTC)
+    canonical_place_ids = [uuid4() for _ in range(6)]
+    recommendation_request_id = uuid4()
     options = [
         {
             "title": f"Museum {index}",
@@ -767,6 +774,13 @@ async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypa
             "longitude": 2.3,
             "categories": ["museum"],
             "verification_level": "checked",
+            "place_id": f"ChIJmuseum{index}",
+            "canonical_place_id": str(canonical_place_ids[index]),
+            "provenance": {
+                "provider": "google_places",
+                "provider_id": f"ChIJmuseum{index}",
+                "recommendation_request_id": str(recommendation_request_id),
+            },
         }
         for index in range(6)
     ]
@@ -810,6 +824,60 @@ async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypa
                 timezone="Europe/Paris",
             ),
         )
+        uow.session.add_all(
+            [
+                PlaceRecord(
+                    id=place_id,
+                    tenant_id=tenant,
+                    canonical_name=f"Museum {index}",
+                    normalized_name=f"museum {index}",
+                    primary_category="museum",
+                )
+                for index, place_id in enumerate(canonical_place_ids)
+            ]
+        )
+        await uow.session.flush()
+        uow.session.add(
+            RecommendationRequestRecord(
+                id=recommendation_request_id,
+                tenant_id=tenant,
+                user_id=owner,
+                trip_id=trip.id,
+                query="museum",
+                entity_type="attraction",
+                pack_id="test",
+                pack_version=1,
+                ranking_strategy="test",
+                ranking_version="test",
+                status="completed",
+                retrieved_count=6,
+                filtered_count=0,
+                filter_reasons={},
+                context_snapshot={},
+                taste_evidence_keys=[],
+                data_provenance={},
+            )
+        )
+        await uow.session.flush()
+        uow.session.add_all(
+            [
+                RecommendationCandidateRecord(
+                    tenant_id=tenant,
+                    recommendation_request_id=recommendation_request_id,
+                    provider="google_places",
+                    provider_id=f"ChIJmuseum{index}",
+                    entity_type="attraction",
+                    canonical_place_id=place_id,
+                    retrieval_position=index,
+                    passed_filters=True,
+                    rank_position=index + 1,
+                    place_snapshot={},
+                    data_provenance={},
+                )
+                for index, place_id in enumerate(canonical_place_ids)
+            ]
+        )
+        await uow.session.flush()
         view = await agenda(uow.repo, tenant, owner, trip.id)
         draft = {
             "draft_id": str(uuid4()),
@@ -855,7 +923,11 @@ async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypa
         assert proposal["affected_item_ids"]
         assert proposal["preserved_item_ids"]
 
-    option = proposal["options"][0]
+    option = next(
+        option
+        for option in proposal["options"]
+        if option.get("plans") and option["plans"][0]["title"] == "Museum 0"
+    )
     accept = ReplanAccept(
         proposal_id=UUID(proposal["proposal_id"]),
         option_id=option["id"],
@@ -912,6 +984,8 @@ async def test_replan_proposal_accept_refresh_followup_and_undo(engine, monkeypa
             item["status"] == "planned" and item["title"].startswith("Museum")
             for item in result["items"]
         )
+        saved_museum = next(item for item in result["items"] if item["title"] == "Museum 0")
+        assert saved_museum["provenance"]["canonical_place_id"] == str(canonical_place_ids[0])
         assert result["change"]["after_revision"] == result["trip"]["revision"]
 
     refreshed = json.loads((await get_agenda((coordinator, (tenant, owner, trip.id), token))).body)
