@@ -64,12 +64,22 @@
         <p class="eyebrow">AFTER THE TRIP</p>
         <h2 id="post-trip-memory-title">Trip memories</h2>
         <p id="post-trip-memory-intro">
-          Mark only the places you remember. Your feedback stays private unless you choose to share
-          visits.
+          Mark the places you remember and tell VAYCA which pace worked for future trips. Your
+          feedback stays private unless you choose to share visits.
         </p>
         <form id="post-trip-memory-form">
           <div id="post-trip-memory-items"></div>
           <p id="post-trip-memory-coverage" class="hint" hidden></p>
+          <label class="memory-pace-choice">
+            What pace worked for you on this trip?
+            <select id="post-trip-memory-pace" required>
+              <option value="">Choose a pace or skip</option>
+              <option value="relaxed">Relaxed · fewer stops, more room</option>
+              <option value="balanced">Balanced · plans and downtime</option>
+              <option value="packed">Packed · see as much as possible</option>
+              <option value="skip">Skip pace memory</option>
+            </select>
+          </label>
           <label class="memory-sharing-choice">
             <input id="share-post-trip-memory" type="checkbox" />
             Share visits with friends
@@ -178,6 +188,14 @@
                 <button type="button" data-now-action="food">We're hungry</button>
                 <button type="button" data-now-action="walking">Less walking</button>
                 <button type="button" data-now-action="nearby">Something fun nearby</button>
+                <button id="now-weather-check" type="button">Check local weather</button>
+                <p
+                  id="now-weather-status"
+                  class="now-weather-status"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></p>
               </div>
               <nav id="day-tabs" class="day-tabs" aria-label="Itinerary days"></nav>
               <p id="reorder-hint" class="hint" hidden></p>

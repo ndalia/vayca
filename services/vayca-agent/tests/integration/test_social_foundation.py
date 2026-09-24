@@ -541,6 +541,7 @@ async def test_completed_trip_feedback_orders_memories_and_shares_only_visits(en
                 TripMemoryItemRequest(item_id=UUID(loved["id"]), action="loved"),
             ],
             share_with_friends=True,
+            pace_decision="relaxed",
         ),
         auth,
     )
@@ -553,4 +554,17 @@ async def test_completed_trip_feedback_orders_memories_and_shares_only_visits(en
         counts = await friend_visit_counts(
             uow.repo, tenant, friend, {visited_place.id, loved_place.id}
         )
+        next_trip = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Next Paris trip",
+            destination="Paris",
+            starts_on=date(2026, 10, 1),
+            ends_on=date(2026, 10, 2),
+            timezone="Europe/Paris",
+        )
+        context = await compile_trip_context(uow.repo, tenant, owner, next_trip.id, "itinerary")
     assert counts == {visited_place.id: 1}
+    assert any(
+        fact.kind == "pace" and fact.value["text"] == "relaxed" for fact in context.soft_preferences
+    )

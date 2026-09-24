@@ -42,7 +42,9 @@ if (location.hash) {
 }
 const offlineDbName = 'vayca.itinerary.v1';
 const offlineSchemaVersion = 2;
-let offlineDbPromise;
+let offlineDbPromise,
+  localMutationVersion = 0,
+  refreshAfterLoad = false;
 function offlineDb() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   if (!offlineDbPromise)
@@ -315,45 +317,145 @@ function tripToday() {
         Number.isFinite(Date.parse(item.starts_at || '')),
     )
     .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
-  const current = scheduled.find(
-    (item) =>
-      Number.isFinite(Date.parse(item.ends_at || '')) &&
-      Date.parse(item.starts_at) <= now &&
-      now < Date.parse(item.ends_at),
-  );
+  const distinctStarts = [...new Set(scheduled.map((item) => Date.parse(item.starts_at)))];
+  const current = scheduled.find((item) => {
+    const startsAt = Date.parse(item.starts_at);
+    if (startsAt > now) return false;
+    const endsAt = Date.parse(item.ends_at || '');
+    const inferredEnd = distinctStarts.find((start) => start > startsAt);
+    const currentUntil = Number.isFinite(endsAt) ? endsAt : inferredEnd;
+    return currentUntil === undefined || now < currentUntil;
+  });
   const next = scheduled.find((item) => Date.parse(item.starts_at) > now);
   return dateAt(now, (current || next)?.timezone || view.trip.timezone) || dateAt(now, 'UTC');
 }
 let nowStopForActions = null;
 let nowStopIsCurrent = false;
+let liveWeather = null;
+let checkingWeather = false;
+let weatherOptInRevision = null;
+let lastLiveInteractionAt = 0;
+function renderLiveWeather() {
+  const status = $('now-weather-status');
+  if (!status) return;
+  if (!liveWeather) {
+    status.hidden = true;
+    return;
+  }
+  status.hidden = false;
+  if (!['available', 'stale'].includes(liveWeather.status) || !liveWeather.forecast) {
+    status.textContent =
+      (liveWeather.message || 'Weather is unavailable right now.') +
+      ' Your itinerary has not changed.';
+    return;
+  }
+  const forecast = liveWeather.forecast;
+  const details = [forecast.summary];
+  if (Number.isFinite(forecast.temperature_c))
+    details.push(Math.round(forecast.temperature_c) + '°C');
+  if (Number.isFinite(forecast.precipitation_probability))
+    details.push(Math.round(forecast.precipitation_probability * 100) + '% rain chance');
+  const fetched = forecast.fetched_at ? new Date(forecast.fetched_at) : null;
+  const updated =
+    fetched && Number.isFinite(fetched.getTime())
+      ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(fetched)
+      : 'just now';
+  const freshness = liveWeather.status === 'stale' ? ' · may be out of date' : '';
+  const source = forecast.source ? ' · ' + forecast.source : '';
+  const autoRefresh =
+    weatherOptInRevision === view?.trip?.revision ? ' · refreshes while this trip is open' : '';
+  const forecastFor =
+    liveWeather.forecast_for === 'now'
+      ? 'now'
+      : liveWeather.forecast_for === 'today'
+        ? "today's outlook"
+        : liveWeather.forecast_for
+          ? 'at ' + clockText(liveWeather.forecast_for) + ' ' + (liveWeather.timezone_label || '')
+          : '';
+  status.textContent = [
+    [liveWeather.stop_title ? 'Near ' + liveWeather.stop_title : 'Local weather', forecastFor]
+      .filter(Boolean)
+      .join(' '),
+    details.join(' · '),
+    'updated ' + updated + freshness + source + autoRefresh,
+  ].join(' · ');
+}
+async function checkLiveWeather({ background = false } = {}) {
+  if (checkingWeather || !view || view.trip.access_mode === 'view') return;
+  checkingWeather = true;
+  const checkedRevision = view.trip.revision;
+  const checkedTripId = view.trip.id;
+  const button = $('now-weather-check');
+  if (!background) {
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    liveWeather = null;
+    $('now-weather-status').hidden = false;
+    $('now-weather-status').textContent = 'Checking local weather…';
+  }
+  try {
+    const result = await api('/live/weather');
+    if (view?.trip?.revision !== checkedRevision || view?.trip?.id !== checkedTripId) {
+      liveWeather = null;
+      return;
+    }
+    liveWeather = result;
+    if (['available', 'stale'].includes(liveWeather.status) && view.trip.revision)
+      weatherOptInRevision = checkedRevision;
+  } catch (_error) {
+    liveWeather = { status: 'unavailable' };
+  } finally {
+    checkingWeather = false;
+    if (!background) {
+      button.disabled = false;
+      button.textContent = 'Check local weather';
+    }
+    renderLiveWeather();
+  }
+}
 function updateNowStatus() {
   const status = $('now-status');
   const actions = $('now-actions');
   if (!status || !view?.trip) return;
   const now = Date.now();
   const scheduled = view.items
-    .filter(
-      (item) =>
-        item.starts_local &&
-        dateAt(now, item.timezone || view.trip.timezone) === item.starts_local.slice(0, 10) &&
-        item.status !== 'cancelled' &&
-        item.status !== 'completed' &&
-        item.status !== 'idea' &&
-        Number.isFinite(Date.parse(item.starts_at || '')),
-    )
+    .filter((item) => {
+      if (
+        !item.starts_local ||
+        item.status === 'cancelled' ||
+        item.status === 'completed' ||
+        item.status === 'idea'
+      )
+        return false;
+      const startsAt = Date.parse(item.starts_at || '');
+      if (!Number.isFinite(startsAt)) return false;
+      const sameDay =
+        dateAt(now, item.timezone || view.trip.timezone) === item.starts_local.slice(0, 10);
+      const endsAt = Date.parse(item.ends_at || '');
+      return sameDay || (startsAt <= now && Number.isFinite(endsAt) && now < endsAt);
+    })
     .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
-  const current = scheduled.find(
-    (item) =>
-      Number.isFinite(Date.parse(item.ends_at || '')) &&
-      Date.parse(item.starts_at) <= now &&
-      now < Date.parse(item.ends_at),
-  );
+  const distinctStarts = [...new Set(scheduled.map((item) => Date.parse(item.starts_at)))];
+  const current = scheduled.find((item) => {
+    const startsAt = Date.parse(item.starts_at);
+    if (startsAt > now) return false;
+    const endsAt = Date.parse(item.ends_at || '');
+    const inferredEnd = distinctStarts.find((start) => start > startsAt);
+    const currentUntil = Number.isFinite(endsAt) ? endsAt : inferredEnd;
+    return currentUntil === undefined || now < currentUntil;
+  });
   const next = scheduled.find((item) => Date.parse(item.starts_at) > now);
   nowStopForActions = current || next || null;
   nowStopIsCurrent = Boolean(current);
   const selectedDay = $('day')?.value;
+  const activeOnSelectedDay =
+    nowStopIsCurrent &&
+    Date.parse(nowStopForActions.ends_at || '') > now &&
+    dateAt(now, nowStopForActions.timezone || view.trip.timezone) === selectedDay;
   const showToday =
-    selectedDay === 'all' || nowStopForActions?.starts_local?.slice(0, 10) === selectedDay;
+    selectedDay === 'all' ||
+    nowStopForActions?.starts_local?.slice(0, 10) === selectedDay ||
+    activeOnSelectedDay;
   const activeTrip = !['completed', 'archived'].includes(view.trip.status);
   const travelMinutes = Number(next?.travel_minutes);
   const leaveAt =
@@ -391,6 +493,7 @@ function updateNowStatus() {
         copy?.append(badge);
       }
     });
+  renderLiveWeather();
 }
 function mapsLinks(item, previous) {
   const place = (plan) =>
@@ -437,6 +540,7 @@ function authorizationToken() {
 }
 async function api(path = '', options = {}) {
   const isMutation = Boolean(options.method && options.method !== 'GET' && mutationPath(path));
+  if (isMutation) localMutationVersion++;
   const requestOptions = { ...options };
   if (isMutation && typeof options.body === 'string') {
     try {
@@ -1275,7 +1379,7 @@ function renderPostTripMemory() {
   const visible = Boolean(
     view?.trip?.access_mode === 'owner' &&
       view.trip.status === 'completed' &&
-      (captured || (candidates.length && !memoryDismissed)),
+      (captured || !memoryDismissed),
   );
   panel.hidden = !visible;
   if (!visible) return;
@@ -1316,23 +1420,29 @@ function renderPostTripMemory() {
     });
     recap.append(list);
     if (!summary.length) {
+      recap.append(element('p', 'Your trip review has been saved.', 'hint'));
+    }
+    if (['relaxed', 'balanced', 'packed'].includes(view.trip.memory_pace_decision))
       recap.append(
         element(
           'p',
-          'Your saved trip feedback is ready to guide future place suggestions.',
+          `Saved a ${view.trip.memory_pace_decision} pace preference for future trips.`,
           'hint',
         ),
       );
-    }
+    else if (view.trip.memory_pace_decision === 'skip')
+      recap.append(element('p', 'Your existing pace preference was left unchanged.', 'hint'));
     return;
   }
   const list = $('post-trip-memory-items');
   const coverage = $('post-trip-memory-coverage');
   const unmatched = Number(view.trip.memory_unmatched_count || 0);
-  coverage.hidden = !unmatched;
+  coverage.hidden = !unmatched && candidates.length > 0;
   coverage.textContent = unmatched
     ? `${unmatched} planned ${unmatched === 1 ? 'stop has' : 'stops have'} no exact saved place match and won't be used for place memories.`
-    : '';
+    : candidates.length
+      ? ''
+      : 'No past stop has an exact saved place match. You can still save the pace that worked.';
   list.replaceChildren();
   candidates.forEach((candidate) => {
     const row = element('label', null, 'memory-row');
@@ -1525,21 +1635,67 @@ function renderSecondaryViews() {
   setSection(activeSection);
 }
 
-async function load() {
-  if (loading || savingDay) return;
+async function quietLoadIsStale(mutationVersion, interactionAtLoad) {
+  const queued = await queuedMutations();
+  const active = document.activeElement;
+  return (
+    mutationVersion !== localMutationVersion ||
+    interactionAtLoad !== lastLiveInteractionAt ||
+    savingDay ||
+    savingReorder ||
+    pendingReorder ||
+    flushing ||
+    tripActionBusy ||
+    replanBusy ||
+    checkingWeather ||
+    shareBusy ||
+    document.visibilityState !== 'visible' ||
+    document.querySelector?.('dialog[open]') ||
+    (active && active !== document.body && active !== document.documentElement) ||
+    queued.length > 0
+  );
+}
+
+async function load({ quiet = false } = {}) {
+  if (loading) {
+    if (!quiet) refreshAfterLoad = true;
+    return;
+  }
+  if (savingDay) return;
   loading = true;
-  $('workspace').hidden = true;
-  $('trip-name').textContent = 'Loading your itinerary…';
-  $('dates').textContent = '';
+  const mutationVersion = localMutationVersion;
+  const interactionAtLoad = lastLiveInteractionAt;
   const previousView = view;
   try {
-    view = await api();
+    if (!quiet) {
+      $('workspace').hidden = true;
+      $('trip-name').textContent = 'Loading your itinerary…';
+      $('dates').textContent = '';
+    }
+    if (quiet && (await quietLoadIsStale(mutationVersion, interactionAtLoad))) return null;
+    const loadedView = await api();
+    if (quiet && (await quietLoadIsStale(mutationVersion, interactionAtLoad))) return null;
+    view = loadedView;
     if (expectedTrip && view.trip.id !== expectedTrip) {
       throw new Error(
         'This link does not match the loaded trip. Request a fresh link in WhatsApp.',
       );
     }
     await writeSnapshot(view);
+    if (quiet && (await quietLoadIsStale(mutationVersion, interactionAtLoad))) {
+      if (mutationVersion === localMutationVersion) view = previousView;
+      else if (previousView?.trip?.revision !== view.trip.revision) {
+        liveWeather = null;
+        weatherOptInRevision = null;
+        renderLiveWeather();
+      }
+      return null;
+    }
+    if (previousView?.trip?.revision !== view.trip.revision) {
+      liveWeather = null;
+      weatherOptInRevision = null;
+      renderLiveWeather();
+    }
     $('message').textContent = '';
     $('workspace').hidden = false;
     $('trip-name').textContent = view.trip.destination || view.trip.name;
@@ -1593,16 +1749,27 @@ async function load() {
     renderQuestionOptions(view.question_options);
     renderMap();
     render();
-    await flushMutations();
+    if (!quiet) await flushMutations();
+    return view;
   } catch (error) {
+    if (quiet) {
+      view = previousView;
+      syncText('Offline · showing the last loaded itinerary');
+      return previousView;
+    }
     const cached = await readSnapshot();
     if (cached && (!expectedTrip || cached.view?.trip?.id === expectedTrip)) {
       renderCachedView(cached);
+      return cached.view;
     } else {
       $('message').textContent = error.message;
     }
   } finally {
     loading = false;
+    if (refreshAfterLoad) {
+      refreshAfterLoad = false;
+      Promise.resolve().then(refreshLiveWhenIdle);
+    }
   }
 }
 function renderReplan() {
@@ -1996,8 +2163,9 @@ $('post-trip-memory-form').addEventListener('submit', async (event) => {
   const items = [...$('post-trip-memory-items').querySelectorAll('[data-memory-item-id]')]
     .map((choice) => ({ item_id: choice.dataset.memoryItemId, action: choice.value || null }))
     .filter((item) => item.action);
-  if (!items.length) {
-    message.textContent = 'Choose a memory to save, or select Maybe later.';
+  const paceDecision = $('post-trip-memory-pace').value;
+  if (!items.length && !paceDecision) {
+    message.textContent = 'Choose a place memory or a pace option to save.';
     return;
   }
   button.disabled = true;
@@ -2009,14 +2177,24 @@ $('post-trip-memory-form').addEventListener('submit', async (event) => {
       body: JSON.stringify({
         expected_revision: view.trip.revision,
         items,
+        pace_decision: paceDecision,
         share_with_friends: shared,
       }),
     });
     await load();
     const sharedPositive = result.shared_items > 0;
-    $('message').textContent = result.already_captured
-      ? 'Trip memories were already saved.'
-      : `Saved feedback for ${items.length} ${items.length === 1 ? 'place' : 'places'}${sharedPositive ? ' · visits shared with friends' : ' privately'}.`;
+    if (result.already_captured) {
+      $('message').textContent = 'Trip memories were already saved.';
+    } else {
+      const saved = [];
+      if (items.length)
+        saved.push(`Saved feedback for ${items.length} ${items.length === 1 ? 'place' : 'places'}`);
+      if (paceDecision === 'skip') saved.push('left your pace preference unchanged');
+      else if (paceDecision) saved.push(`saved a ${paceDecision} pace preference for future trips`);
+      $('message').textContent =
+        saved.join(' and ') +
+        (sharedPositive ? ' · visits shared with friends.' : ' · place feedback stays private.');
+    }
   } catch (error) {
     message.textContent = error.message;
     button.disabled = false;
@@ -2540,6 +2718,7 @@ $('map-filters').addEventListener('click', (event) => {
 });
 $('add').addEventListener('click', () => openEditor());
 $('refresh').addEventListener('click', load);
+$('now-weather-check').addEventListener('click', () => checkLiveWeather());
 $('assistant-ask-mode').addEventListener('click', () => {
   setAssistantMode('ask');
   $('ask-question').focus();
@@ -2737,6 +2916,35 @@ $('timeline').addEventListener('pointercancel', finishPointerDrag);
 function refreshOnReturn() {
   if (token && document.visibilityState === 'visible' && !$('editor').open) load();
 }
+async function refreshLiveWhenIdle() {
+  const active = document.activeElement;
+  if (
+    !token ||
+    !view ||
+    document.visibilityState !== 'visible' ||
+    loading ||
+    savingDay ||
+    savingReorder ||
+    pendingReorder ||
+    flushing ||
+    tripActionBusy ||
+    replanBusy ||
+    checkingWeather ||
+    shareBusy ||
+    document.querySelector?.('dialog[open]') ||
+    (active && active !== document.body && active !== document.documentElement) ||
+    Date.now() - lastLiveInteractionAt < 60_000
+  )
+    return;
+  const refreshed = await load({ quiet: true });
+  if (weatherOptInRevision && refreshed?.trip?.revision === weatherOptInRevision)
+    await checkLiveWeather({ background: true });
+}
+for (const eventName of ['pointerdown', 'keydown', 'scroll'])
+  document.addEventListener(eventName, () => (lastLiveInteractionAt = Date.now()), {
+    capture: true,
+    passive: eventName === 'scroll',
+  });
 addEventListener('focus', refreshOnReturn);
 document.addEventListener('visibilitychange', refreshOnReturn);
 addEventListener('online', flushMutations);
@@ -3465,6 +3673,7 @@ placeReplanComposer();
 syncViewportHeight();
 setSection('plan');
 setInterval(updateNowStatus, 60_000);
+setInterval(refreshLiveWhenIdle, 300_000);
 if (initialInviteToken) loadInvitation();
 else if (token) load();
 else $('message').textContent = 'Send “open itinerary” in WhatsApp for a private link.';

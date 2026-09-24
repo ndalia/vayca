@@ -1,10 +1,11 @@
 """Durable traveler itinerary snapshots, approvals, reorder guards and undo."""
 
 import json
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
+from fastapi import HTTPException
 from sqlalchemy import select
 from tests.integration.test_channel_linking import envelope, setup
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
@@ -29,6 +30,7 @@ from vayca_agent.services.plans import (
     save_plan,
     undo_plans,
 )
+from vayca_agent.services.weather import WeatherService
 
 
 def draft_payload(*, overlap=False):
@@ -507,3 +509,211 @@ async def test_cross_day_move_snapshots_both_days_and_refuses_fixed_source(engin
         )
         with pytest.raises(ValueError, match="timing stays fixed"):
             await reorder_plans(uow.repo, tenant, owner, trip.id, fixed_move)
+
+
+@pytest.mark.asyncio
+async def test_live_weather_is_cached_and_unavailable_to_public_shares(engine):  # noqa: F811
+    from vayca_agent.api.itinerary import _current_or_next_stop, get_live_weather
+    from vayca_agent.db.models import TripAccess
+    from vayca_agent.domain.providers import WeatherForecast
+    from vayca_agent.services.social import claim_share, create_access_session, create_share
+
+    factory, coordinator, _, tenant, owner, peer, trip, token = await owner_context(engine)
+    now = datetime.now(UTC)
+    started = {
+        "kind": "activity",
+        "status": "planned",
+        "title": "Open-ended current stop",
+        "starts_at": (now - timedelta(minutes=20)).isoformat(),
+        "timezone": "UTC",
+    }
+    future_stop = {
+        "kind": "activity",
+        "status": "planned",
+        "title": "Future activity",
+        "starts_at": (now + timedelta(minutes=20)).isoformat(),
+        "timezone": "UTC",
+    }
+    current_view = {"trip": {"timezone": "UTC"}, "items": [started, future_stop]}
+    current = _current_or_next_stop(current_view, now)
+    assert current is not None and current["title"] == "Open-ended current stop"
+    next_stop = _current_or_next_stop(current_view, now + timedelta(minutes=20))
+    assert next_stop is not None and next_stop["title"] == "Future activity"
+
+    midnight = datetime(2026, 10, 9, 0, 15, tzinfo=UTC)
+    overnight_stop = {
+        "kind": "activity",
+        "status": "planned",
+        "title": "Overnight stop",
+        "starts_at": "2026-10-08T23:30:00+00:00",
+        "ends_at": "2026-10-09T01:00:00+00:00",
+        "timezone": "UTC",
+    }
+    after_midnight_stop = {
+        "kind": "activity",
+        "status": "planned",
+        "title": "After midnight stop",
+        "starts_at": "2026-10-09T01:30:00+00:00",
+        "timezone": "UTC",
+    }
+    overnight_view = {
+        "trip": {"timezone": "UTC"},
+        "items": [overnight_stop, after_midnight_stop],
+    }
+    current_overnight = _current_or_next_stop(overnight_view, midnight)
+    assert current_overnight is not None and current_overnight["title"] == "Overnight stop"
+    after_overnight = _current_or_next_stop(overnight_view, midnight + timedelta(minutes=45))
+    assert after_overnight is not None and after_overnight["title"] == "After midnight stop"
+
+    upcoming = _current_or_next_stop(
+        {
+            "trip": {"timezone": "UTC"},
+            "items": [
+                {
+                    "kind": "activity",
+                    "status": "planned",
+                    "starts_at": (now + timedelta(minutes=20)).isoformat(),
+                    "timezone": "UTC",
+                }
+            ],
+        },
+        now,
+    )
+    assert upcoming is not None
+
+    class Weather:
+        name = "fixture"
+        calls = 0
+
+        async def forecast(self, latitude, longitude, *, at):
+            self.calls += 1
+            return WeatherForecast(
+                latitude=latitude,
+                longitude=longitude,
+                forecast_at=at,
+                summary="light rain",
+                temperature_c=19.5,
+                precipitation_probability=0.7,
+                source=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
+    weather = Weather()
+    coordinator.weather_service = WeatherService(weather)
+    async with UnitOfWork(factory) as uow:
+        await uow.repo.create_trip_item(
+            tenant,
+            trip_id=trip.id,
+            kind=TripItemKind.ACTIVITY,
+            title="Current stop",
+            starts_at=now - timedelta(minutes=15),
+            ends_at=now + timedelta(minutes=30),
+            timezone="UTC",
+            location="Paris",
+            metadata={"plan_status": "planned", "latitude": 48.8566, "longitude": 2.3522},
+        )
+
+    auth = (coordinator, (tenant, owner, trip.id), token)
+    first = json.loads((await get_live_weather(auth)).body)
+    second = json.loads((await get_live_weather(auth)).body)
+    assert first["status"] == second["status"] == "available"
+    assert first["stop_title"] == "Current stop"
+    assert first["forecast"]["summary"] == "light rain"
+    assert first["forecast"]["source"] == "fixture"
+    assert weather.calls == 1
+
+    with pytest.raises(HTTPException) as public_error:
+        await get_live_weather((coordinator, (tenant, owner, trip.id), "share:public-token"))
+    assert public_error.value.status_code == 403
+    assert weather.calls == 1
+
+    async with UnitOfWork(factory) as uow:
+        edit_share = await create_share(
+            uow.repo,
+            tenant,
+            owner,
+            trip.id,
+            permissions={"view": True, "edit": True},
+        )
+        await claim_share(uow.repo, tenant, peer, edit_share["token"])
+        edit_session = await create_access_session(uow.repo, tenant, peer, trip.id, mode="edit")
+        access = await uow.session.scalar(
+            select(TripAccess).where(
+                TripAccess.tenant_id == tenant,
+                TripAccess.trip_id == trip.id,
+                TripAccess.user_id == peer,
+            )
+        )
+        access.permission_set = {"view": True, "edit": False}
+    with pytest.raises(HTTPException) as revoked_edit:
+        await get_live_weather((coordinator, (tenant, peer, trip.id), edit_session["token"]))
+    assert revoked_edit.value.status_code == 404
+    assert weather.calls == 1
+
+    class LocationWeather:
+        name = "location-fixture"
+        queries = []
+
+        async def get_weather(self, location, *, date, days):
+            self.queries.append((location, date, days))
+            return WeatherForecast(
+                latitude=48.8566,
+                longitude=2.3522,
+                forecast_at=datetime.now(UTC),
+                summary="clear",
+                temperature_c=20,
+                precipitation_probability=0,
+                source=self.name,
+                fetched_at=datetime.now(UTC),
+            )
+
+    location_weather = LocationWeather()
+    coordinator.weather_service = WeatherService(location_weather)
+    location_result = json.loads((await get_live_weather(auth)).body)
+    assert location_result["status"] == "available"
+    assert location_result["forecast_for"] == "today"
+    assert location_weather.queries[0][0] == "Paris"
+
+    class FutureWeather:
+        async def forecast(self, latitude, longitude, *, at):
+            return WeatherForecast(
+                latitude=latitude,
+                longitude=longitude,
+                forecast_at=at,
+                summary="light rain",
+                temperature_c=19.5,
+                precipitation_probability=0.7,
+                source="future-fixture",
+                fetched_at=datetime.now(UTC) + timedelta(minutes=10),
+            )
+
+    coordinator.weather_service = WeatherService(FutureWeather())
+    future = json.loads((await get_live_weather(auth)).body)
+    assert future["status"] == "unavailable"
+
+    class UnavailableWeather:
+        async def forecast(self, latitude, longitude, *, at):
+            raise RuntimeError("provider unavailable")
+
+    coordinator.weather_service = WeatherService(UnavailableWeather())
+    unavailable = json.loads((await get_live_weather(auth)).body)
+    assert unavailable["status"] == "unavailable"
+    assert unavailable["stop_title"] == "Current stop"
+
+    async with UnitOfWork(factory) as uow:
+        await uow.repo.create_trip_item(
+            tenant,
+            trip_id=trip.id,
+            kind=TripItemKind.ACTIVITY,
+            title="Location-only stop",
+            starts_at=now - timedelta(minutes=35),
+            ends_at=now + timedelta(minutes=25),
+            timezone="UTC",
+            location="Cafe near the park",
+            metadata={"plan_status": "planned"},
+        )
+    coordinator.weather_service = WeatherService(weather)
+    no_coordinates = json.loads((await get_live_weather(auth)).body)
+    assert no_coordinates["status"] == "unavailable"
+    assert no_coordinates["stop_title"] == "Location-only stop"
+    assert "map pin" in no_coordinates["message"]

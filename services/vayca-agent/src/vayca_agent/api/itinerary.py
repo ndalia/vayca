@@ -3,8 +3,9 @@
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
@@ -107,6 +108,7 @@ class TripMemoryCaptureRequest(BaseModel):
     expected_revision: AwareDatetime
     items: list[TripMemoryItemRequest] = Field(default_factory=list, max_length=100)
     share_with_friends: bool = False
+    pace_decision: Literal["relaxed", "balanced", "packed", "skip"] | None = None
 
 
 class AskRequest(BaseModel):
@@ -390,18 +392,22 @@ async def get_agenda(auth=Depends(access)):
         result["trip"]["memory_candidates"] = []
         result["trip"]["memory_summary"] = []
         result["trip"]["memory_unmatched_count"] = 0
+        result["trip"]["memory_pace_decision"] = None
         if decision["mode"] == "owner" and result["trip"]["status"] == TripStatus.COMPLETED.value:
             from vayca_agent.places.user_input import itinerary_memory_candidates
 
             marker = f"trip-memory-captured:{scope[1]}:{scope[2]}"
-            result["trip"]["memory_captured"] = (
-                await uow.repository.session.scalar(
-                    select(DomainEvent.id).where(
-                        DomainEvent.tenant_id == scope[0],
-                        DomainEvent.idempotency_key == marker,
-                    )
+            capture_event = await uow.repository.session.scalar(
+                select(DomainEvent).where(
+                    DomainEvent.tenant_id == scope[0],
+                    DomainEvent.idempotency_key == marker,
                 )
-            ) is not None
+            )
+            result["trip"]["memory_captured"] = capture_event is not None
+            if capture_event is not None:
+                result["trip"]["memory_pace_decision"] = (capture_event.payload or {}).get(
+                    "pace_decision"
+                )
             if not result["trip"]["memory_captured"]:
                 result["trip"]["memory_candidates"] = await itinerary_memory_candidates(
                     uow.repository, *scope
@@ -523,6 +529,154 @@ async def get_agenda(auth=Depends(access)):
     return JSONResponse(result, headers=HEADERS)
 
 
+def _current_or_next_stop(view: Mapping[str, Any], now: datetime) -> Mapping[str, Any] | None:
+    trip = view.get("trip") if isinstance(view.get("trip"), Mapping) else {}
+    default_zone = str(trip.get("timezone") or "UTC")
+    current = []
+    upcoming = []
+    scheduled: dict[datetime, list[tuple[datetime | None, Mapping[str, Any]]]] = {}
+    for item in view.get("items") or []:
+        if not isinstance(item, Mapping) or item.get("kind") == "flight":
+            continue
+        if item.get("status") in {"cancelled", "completed", "idea"}:
+            continue
+        try:
+            starts_at = datetime.fromisoformat(str(item.get("starts_at")))
+            if starts_at.tzinfo is None or starts_at.utcoffset() is None:
+                continue
+            try:
+                zone = ZoneInfo(str(item.get("timezone") or default_zone))
+            except ZoneInfoNotFoundError:
+                zone = ZoneInfo("UTC")
+        except (TypeError, ValueError):
+            continue
+        ends_at = None
+        if item.get("ends_at"):
+            try:
+                ends_at = datetime.fromisoformat(str(item["ends_at"]))
+                if ends_at.tzinfo is None or ends_at.utcoffset() is None:
+                    continue
+            except ValueError:
+                continue
+        same_local_day = starts_at.astimezone(zone).date() == now.astimezone(zone).date()
+        ongoing_from_previous_day = starts_at <= now and ends_at is not None and now < ends_at
+        if not same_local_day and not ongoing_from_previous_day:
+            continue
+        scheduled.setdefault(starts_at, []).append((ends_at, item))
+    starts = sorted(scheduled)
+    for index, starts_at in enumerate(starts):
+        next_start = starts[index + 1] if index + 1 < len(starts) else None
+        for ends_at, item in scheduled[starts_at]:
+            if starts_at <= now:
+                current_until = ends_at or next_start
+                if current_until is None or now < current_until:
+                    current.append((starts_at, item))
+            else:
+                upcoming.append((starts_at, item))
+    if current:
+        return min(current, key=lambda row: row[0])[1]
+    return min(upcoming, key=lambda row: row[0])[1] if upcoming else None
+
+
+@router.get("/api/live/weather")
+async def get_live_weather(auth=Depends(access)):
+    coordinator, _, token = auth
+    checked_at = datetime.now(UTC)
+    unavailable = {"status": "unavailable", "checked_at": checked_at.isoformat()}
+    if token.startswith("share:"):
+        raise HTTPException(403, "Public itinerary links are view-only.", headers=HEADERS)
+    async with coordinator._unit_of_work() as uow:
+        try:
+            decision = await itinerary_scope(uow.repository, token, required="edit")
+        except TenantScopeError as exc:
+            raise HTTPException(404, "Itinerary not available", headers=HEADERS) from exc
+        if decision["mode"] not in {"owner", "edit"}:
+            raise HTTPException(403, "Weather checks need itinerary edit access.", headers=HEADERS)
+        view = await agenda(uow.repository, *decision["scope"])
+    stop = _current_or_next_stop(view, checked_at)
+    if stop is None or view["trip"]["status"] in {
+        TripStatus.COMPLETED.value,
+        TripStatus.ARCHIVED.value,
+    }:
+        return JSONResponse(unavailable, headers=HEADERS)
+    weather_service = getattr(coordinator, "weather_service", None)
+    if weather_service is None:
+        return JSONResponse(unavailable, headers=HEADERS)
+    starts_at = datetime.fromisoformat(str(stop["starts_at"]))
+    forecast_at = max(checked_at, starts_at)
+    try:
+        stop_zone = ZoneInfo(str(stop.get("timezone") or view["trip"].get("timezone") or "UTC"))
+    except ZoneInfoNotFoundError:
+        stop_zone = ZoneInfo("UTC")
+    try:
+        latitude = stop.get("latitude")
+        longitude = stop.get("longitude")
+        coordinate_forecast = getattr(weather_service.provider, "forecast", None)
+        location_forecast = getattr(weather_service.provider, "get_weather", None)
+        forecast_is_timed = True
+        if latitude is not None and longitude is not None and callable(coordinate_forecast):
+            forecast = await weather_service.get_forecast(
+                float(latitude), float(longitude), at=forecast_at
+            )
+        elif callable(location_forecast):
+            forecast_is_timed = False
+            destination = str(stop.get("location") or view["trip"].get("destination") or "").strip()
+            if not destination:
+                return JSONResponse(
+                    {
+                        **unavailable,
+                        "stop_title": stop.get("title"),
+                        "message": "Add a location or map pin to check local weather.",
+                    },
+                    headers=HEADERS,
+                )
+            forecast = await weather_service.get_weather(
+                destination, date=forecast_at.astimezone(stop_zone).date(), days=1
+            )
+        else:
+            return JSONResponse(
+                {
+                    **unavailable,
+                    "stop_title": stop.get("title"),
+                    "message": (
+                        "Add a map pin or use a location-based weather provider to check this stop."
+                    ),
+                },
+                headers=HEADERS,
+            )
+    except Exception:
+        return JSONResponse({**unavailable, "stop_title": stop.get("title")}, headers=HEADERS)
+    fetched_at = forecast.fetched_at or checked_at
+    age_seconds = (checked_at - fetched_at).total_seconds()
+    if age_seconds < -5 * 60:
+        return JSONResponse({**unavailable, "stop_title": stop.get("title")}, headers=HEADERS)
+    stale = age_seconds > 30 * 60
+    return JSONResponse(
+        {
+            "status": "stale" if stale else "available",
+            "checked_at": checked_at.isoformat(),
+            "stop_title": stop.get("title"),
+            "forecast_for": (
+                "today"
+                if not forecast_is_timed
+                else "now"
+                if starts_at <= checked_at
+                else stop.get("starts_local")
+            ),
+            "timezone_label": stop.get("timezone_label"),
+            "forecast": {
+                "summary": forecast.summary,
+                "temperature_c": forecast.temperature_c,
+                "precipitation_probability": forecast.precipitation_probability,
+                "forecast_at": forecast.forecast_at.isoformat(),
+                "fetched_at": fetched_at.isoformat(),
+                "source": forecast.source,
+            },
+        },
+        headers=HEADERS,
+    )
+
+
 @router.post("/api/trip/complete")
 async def complete_browser_trip(auth=Depends(access)):
     coordinator, _, token = auth
@@ -584,8 +738,8 @@ async def capture_browser_trip_memories(body: TripMemoryCaptureRequest, auth=Dep
             if trip.status != TripStatus.COMPLETED:
                 raise ValueError("Mark this trip complete before saving memories.")
             selected = [item for item in body.items if item.action]
-            if not selected:
-                raise ValueError("Choose at least one place memory to save.")
+            if not selected and body.pace_decision is None:
+                raise ValueError("Choose a place memory or a pace option to save.")
             if len({item.item_id for item in body.items}) != len(body.items):
                 raise ValueError("A trip item can only appear once in the memory form.")
             marker = f"trip-memory-captured:{user_id}:{trip_id}"
@@ -642,6 +796,19 @@ async def capture_browser_trip_memories(body: TripMemoryCaptureRequest, auth=Dep
                             interaction,
                         )
                         recorded += 1
+                if body.pace_decision in {"relaxed", "balanced", "packed"}:
+                    await uow.repository.set_preference(
+                        tenant_id,
+                        user_id=user_id,
+                        preference_key="travel_pace",
+                        value={
+                            "text": body.pace_decision,
+                            "confirmed": True,
+                            "source_trip_id": str(trip_id),
+                            "confirmed_at": datetime.now(UTC).isoformat(),
+                        },
+                        source="user_explicit",
+                    )
                 await uow.repository._insert_idempotent(
                     DomainEvent,
                     {
@@ -656,6 +823,7 @@ async def capture_browser_trip_memories(body: TripMemoryCaptureRequest, auth=Dep
                             "interaction_events": recorded,
                             "shared_items": shared_items,
                             "visibility": "friends" if shared_items else "private",
+                            "pace_decision": body.pace_decision,
                         },
                         "idempotency_key": marker,
                         "processing_status": "completed",
@@ -668,6 +836,7 @@ async def capture_browser_trip_memories(body: TripMemoryCaptureRequest, auth=Dep
                     "already_captured": False,
                     "interaction_events": recorded,
                     "shared_items": shared_items,
+                    "pace_decision": body.pace_decision,
                 }
     except TenantScopeError as exc:
         raise HTTPException(403, str(exc), headers=HEADERS) from exc

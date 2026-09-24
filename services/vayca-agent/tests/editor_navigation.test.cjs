@@ -153,6 +153,469 @@ test('compact date and time labels preserve local clocks across midnight', () =>
   );
 });
 
+test('live trip status shows the current stop, next stop, and saved departure estimate', () => {
+  const b = browser();
+  b.nodes.day.value = 'all';
+  vm.runInContext(
+    `Date.now = () => Date.parse('2026-10-08T06:00:00Z');
+    view = {
+      trip: { timezone: 'Asia/Tokyo', status: 'planned', access_mode: 'owner' },
+      items: [
+        { id: 'lunch', title: 'Afuri', starts_local: '2026-10-08T14:00',
+          starts_at: '2026-10-08T14:00:00+09:00', ends_at: '2026-10-08T15:30:00+09:00',
+          timezone: 'Asia/Tokyo', timezone_label: 'JST', status: 'planned' },
+        { id: 'dinner', title: 'Dinner', starts_local: '2026-10-08T18:30',
+          starts_at: '2026-10-08T18:30:00+09:00', ends_at: '2026-10-08T20:00:00+09:00',
+          timezone: 'Asia/Tokyo', timezone_label: 'JST', travel_minutes: 20,
+          travel_mode: 'train', status: 'planned' },
+      ],
+    };`,
+    b.context,
+  );
+
+  vm.runInContext('updateNowStatus()', b.context);
+
+  assert.equal(b.nodes['now-status'].hidden, false);
+  assert.match(b.nodes['now-status'].textContent, /Now · Afuri/);
+  assert.match(b.nodes['now-status'].textContent, /Up next · Dinner at 6:30 PM JST/);
+  assert.match(b.nodes['now-status'].textContent, /leave around 6:10 PM/);
+  assert.match(b.nodes['now-status'].textContent, /saved train estimate/);
+  assert.match(b.nodes['now-status'].textContent, /not live tracking/);
+  assert.equal(b.nodes['now-actions'].hidden, false);
+});
+
+test('an open-ended current stop remains active until its next scheduled stop begins', () => {
+  const b = browser();
+  b.nodes.day.value = 'all';
+  vm.runInContext(
+    `Date.now = () => Date.parse('2026-10-08T06:00:00Z');
+    view = {
+      trip: { timezone: 'UTC', status: 'planned', access_mode: 'owner' },
+      items: [
+        { id: 'current', title: 'Current stop', starts_local: '2026-10-08T05:40',
+          starts_at: '2026-10-08T05:40:00Z', timezone: 'UTC', status: 'planned' },
+        { id: 'next', title: 'Next stop', starts_local: '2026-10-08T07:00',
+          starts_at: '2026-10-08T07:00:00Z', ends_at: '2026-10-08T08:00:00Z',
+          timezone: 'UTC', status: 'planned' },
+      ],
+    };`,
+    b.context,
+  );
+
+  vm.runInContext('updateNowStatus()', b.context);
+  assert.match(b.nodes['now-status'].textContent, /Now · Current stop/);
+  assert.equal(b.nodes['now-actions'].hidden, false);
+
+  vm.runInContext(
+    "Date.now = () => Date.parse('2026-10-08T07:00:00Z'); updateNowStatus()",
+    b.context,
+  );
+  assert.match(b.nodes['now-status'].textContent, /Now · Next stop/);
+});
+
+test('Live Now keeps an explicitly overnight stop current after local midnight', () => {
+  const b = browser();
+  b.nodes.day.value = '2026-10-09';
+  vm.runInContext(
+    `Date.now = () => Date.parse('2026-10-09T00:15:00Z');
+    view = {
+      trip: { timezone: 'UTC', status: 'planned', access_mode: 'owner' },
+      items: [
+        { id: 'overnight', title: 'Overnight stop', starts_local: '2026-10-08T23:30',
+          starts_at: '2026-10-08T23:30:00Z', ends_at: '2026-10-09T01:00:00Z',
+          timezone: 'UTC', status: 'planned' },
+        { id: 'next', title: 'After midnight stop', starts_local: '2026-10-09T01:30',
+          starts_at: '2026-10-09T01:30:00Z', ends_at: '2026-10-09T02:00:00Z',
+          timezone: 'UTC', status: 'planned' },
+      ],
+    };`,
+    b.context,
+  );
+
+  vm.runInContext('updateNowStatus()', b.context);
+
+  assert.match(b.nodes['now-status'].textContent, /Now · Overnight stop/);
+  assert.match(b.nodes['now-status'].textContent, /Up next · After midnight stop at 1:30 AM/);
+});
+
+test('live weather shows provider time and failure state without changing the itinerary', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  b.nodes['now-weather-status'] = { hidden: true, textContent: '' };
+  b.nodes['now-weather-check'] = { disabled: false, textContent: 'Check local weather' };
+  vm.runInContext(
+    `view = { trip: { access_mode: 'owner', revision: 'rev-1' } };
+    api = async (path) => ({
+      status: 'stale', stop_title: 'Afuri', forecast_for: 'today',
+      forecast: { summary: 'light rain', temperature_c: 19.5,
+        precipitation_probability: 0.7, fetched_at: '2026-10-08T06:00:00Z', source: 'Open-Meteo' }
+    });`,
+    b.context,
+  );
+
+  await vm.runInContext('checkLiveWeather()', b.context);
+  assert.match(b.nodes['now-weather-status'].textContent, /Near Afuri/);
+  assert.match(b.nodes['now-weather-status'].textContent, /today's outlook/);
+  assert.match(b.nodes['now-weather-status'].textContent, /light rain · 20°C · 70% rain chance/);
+  assert.match(b.nodes['now-weather-status'].textContent, /may be out of date · Open-Meteo/);
+  assert.match(b.nodes['now-weather-status'].textContent, /refreshes while this trip is open/);
+  assert.equal(b.nodes['now-weather-check'].disabled, false);
+  assert.equal(vm.runInContext('weatherOptInRevision', b.context), 'rev-1');
+
+  vm.runInContext("liveWeather = { status: 'unavailable' }; renderLiveWeather()", b.context);
+  assert.match(b.nodes['now-weather-status'].textContent, /Weather is unavailable/);
+  assert.match(b.nodes['now-weather-status'].textContent, /has not changed/);
+});
+
+test('periodic itinerary refresh stays quiet and pauses during user interaction', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  vm.runInContext(
+    `loading = false;
+    var refreshOptions = [];
+    view = { trip: { id: 'trip-a' } };
+    load = (options) => refreshOptions.push(options);`,
+    b.context,
+  );
+
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+  assert.equal(vm.runInContext('refreshOptions[0].quiet', b.context), true);
+  vm.runInContext('pendingReorder = true', b.context);
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+  vm.runInContext('pendingReorder = false', b.context);
+  vm.runInContext('document.activeElement = { matches: () => true }', b.context);
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+  vm.runInContext('document.activeElement = {};', b.context);
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+  vm.runInContext('document.activeElement = null; document.querySelector = () => ({})', b.context);
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+  vm.runInContext(
+    "document.querySelector = undefined; document.visibilityState = 'hidden'",
+    b.context,
+  );
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+  vm.runInContext(
+    "document.visibilityState = 'visible'; lastLiveInteractionAt = Date.now()",
+    b.context,
+  );
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+});
+
+test('quiet loads claim the loading slot and recheck interaction after queue preflight', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  let finishQueue;
+  let apiCalls = 0;
+  vm.runInContext(
+    `loading = false;
+    view = { trip: { id: 'stl', revision: 'rev-1' }, items: [] };
+    var selectedMemory = 'loved';
+    var renderCount = 0;
+    render = () => { selectedMemory = ''; renderCount++; };`,
+    b.context,
+  );
+  b.context.queuedMutations = () => new Promise((resolve) => (finishQueue = resolve));
+  b.context.api = () => {
+    apiCalls++;
+    return Promise.reject(new Error('offline'));
+  };
+
+  const quietLoad = vm.runInContext('load({ quiet: true })', b.context);
+  await Promise.resolve();
+  assert.equal(vm.runInContext('loading', b.context), true);
+  await vm.runInContext('load()', b.context);
+  assert.equal(apiCalls, 0);
+  b.events.pointerdown();
+  b.context.document.activeElement = {};
+  finishQueue([]);
+  await quietLoad;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(apiCalls, 0);
+  assert.equal(vm.runInContext('selectedMemory', b.context), 'loved');
+  assert.equal(vm.runInContext('renderCount', b.context), 0);
+});
+
+test('a quiet refresh keeps the saved view while offline edits are queued', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  vm.runInContext(
+    `loading = false;
+    pendingReorder = false;
+    queuedMutations = async () => [{ status: 'queued' }];`,
+    b.context,
+  );
+
+  const result = await vm.runInContext('load({ quiet: true })', b.context);
+  assert.equal(result, null);
+  assert.equal(vm.runInContext('loading', b.context), false);
+});
+
+test('weather refresh stays opted in only for the trip revision the traveler checked', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  vm.runInContext(
+    `loading = false;
+    view = { trip: { id: 'trip-a', revision: 'rev-1', access_mode: 'owner' } };
+    var weatherChecks = 0;
+    var refreshOptions = [];
+    api = async () => { weatherChecks++; return { status: 'available', forecast: {} }; };
+    load = async (options) => { refreshOptions.push(options); return { trip: { revision: 'rev-1' } }; };
+    weatherOptInRevision = 'rev-1';`,
+    b.context,
+  );
+
+  await vm.runInContext('refreshLiveWhenIdle()', b.context);
+  assert.equal(vm.runInContext('weatherChecks', b.context), 1);
+  assert.equal(vm.runInContext('refreshOptions.length', b.context), 1);
+  assert.equal(vm.runInContext('refreshOptions[0].quiet', b.context), true);
+});
+
+test('a late weather response cannot opt a newer trip revision into refresh', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  b.nodes['now-weather-status'] = { hidden: true, textContent: '' };
+  b.nodes['now-weather-check'] = { disabled: false, textContent: 'Check local weather' };
+  let resolveWeather;
+  b.context.weatherResponse = new Promise((resolve) => (resolveWeather = resolve));
+  vm.runInContext(
+    `view = { trip: { id: 'trip-a', revision: 'rev-1', access_mode: 'owner' } };
+    api = () => weatherResponse;`,
+    b.context,
+  );
+  const checking = vm.runInContext('checkLiveWeather()', b.context);
+  await Promise.resolve();
+  vm.runInContext("view.trip.revision = 'rev-2'", b.context);
+  resolveWeather({ status: 'available', forecast: {} });
+  await checking;
+
+  assert.equal(vm.runInContext('weatherOptInRevision', b.context), null);
+  assert.equal(vm.runInContext('liveWeather', b.context), null);
+});
+
+test('a quiet refresh discards an older agenda response after a saved mutation', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  b.context.console = console;
+  for (const id of [
+    'workspace',
+    'trip-name',
+    'dates',
+    'message',
+    'subtitle',
+    'add',
+    'day',
+    'warnings',
+    'timeline',
+    'sync-status',
+  ]) {
+    b.nodes[id] = {
+      hidden: false,
+      textContent: '',
+      value: 'all',
+      options: [],
+      replaceChildren(...children) {
+        this.options = children;
+      },
+      add(option) {
+        this.options.push(option);
+      },
+      querySelectorAll: () => [],
+    };
+  }
+  b.context.Option = function (label, value) {
+    return { label, value };
+  };
+  vm.runInContext(
+    `loading = false;
+    view = { trip: { id: 'stl', revision: 'rev-1' }, items: [] };
+    writeSnapshot = async () => {};
+    renderDayTabs = renderRecommendations = renderReplan = renderQuestionOptions = renderMap = render = () => {};
+    flushMutations = async () => {};`,
+    b.context,
+  );
+  let resolveOldAgenda;
+  let agendaReads = 0;
+  let markAgendaStarted;
+  const agendaStarted = new Promise((resolve) => (markAgendaStarted = resolve));
+  const response = (data) => ({ ok: true, json: async () => data });
+  b.context.fetch = async (url, options = {}) => {
+    if (url.endsWith('/items')) return response({});
+    agendaReads++;
+    if (agendaReads === 1) {
+      const pending = new Promise((resolve) => (resolveOldAgenda = resolve));
+      markAgendaStarted();
+      return pending;
+    }
+    return response({
+      trip: {
+        id: 'stl',
+        revision: 'rev-2',
+        name: 'Paris trip',
+        destination: 'Paris',
+        starts_on: '2026-09-24',
+        ends_on: '2026-09-24',
+        timezone: 'UTC',
+        status: 'planned',
+        access_mode: 'owner',
+      },
+      items: [],
+      warnings: [],
+    });
+  };
+
+  const refresh = vm.runInContext('load({ quiet: true })', b.context);
+  await agendaStarted;
+  await vm.runInContext("api('/items', { method: 'POST', body: '{}' })", b.context);
+  await vm.runInContext('load()', b.context);
+  resolveOldAgenda(response({ trip: { id: 'stl', revision: 'rev-1' }, items: [], warnings: [] }));
+  await refresh;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(agendaReads, 2);
+  assert.equal(vm.runInContext('view.trip.revision', b.context), 'rev-2');
+});
+
+test('a quiet refresh does not rerender while the traveler interacts during the request', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  let resolveAgenda;
+  let markApiStarted;
+  const apiStarted = new Promise((resolve) => (markApiStarted = resolve));
+  vm.runInContext(
+    `loading = false;
+    view = { trip: { id: 'stl', revision: 'rev-1' }, items: [] };
+    queuedMutations = async () => [];
+    var renderCount = 0;
+    render = () => renderCount++;`,
+    b.context,
+  );
+  b.context.api = () =>
+    new Promise((resolve) => {
+      resolveAgenda = resolve;
+      markApiStarted();
+    });
+
+  const refresh = vm.runInContext('load({ quiet: true })', b.context);
+  await apiStarted;
+  b.events.pointerdown();
+  resolveAgenda({ trip: { id: 'stl', revision: 'rev-2' }, items: [], warnings: [] });
+  const result = await refresh;
+
+  assert.equal(result, null);
+  assert.equal(vm.runInContext('view.trip.revision', b.context), 'rev-1');
+  assert.equal(vm.runInContext('renderCount', b.context), 0);
+});
+
+test('a queued follow-up refresh waits for the traveler to finish interacting', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  let resolveAgenda;
+  let markRequestStarted;
+  let requestCount = 0;
+  const requestStarted = new Promise((resolve) => (markRequestStarted = resolve));
+  vm.runInContext(
+    `loading = false;
+    view = { trip: { id: 'stl', revision: 'rev-1' }, items: [] };
+    queuedMutations = async () => [];
+    var selectedMemory = 'loved';
+    var renderCount = 0;
+    render = () => { selectedMemory = ''; renderCount++; };`,
+    b.context,
+  );
+  b.context.api = () => {
+    requestCount++;
+    markRequestStarted();
+    return new Promise((resolve) => (resolveAgenda = resolve));
+  };
+
+  const initialLoad = vm.runInContext('load({ quiet: true })', b.context);
+  await requestStarted;
+  await vm.runInContext('load()', b.context);
+  b.events.pointerdown();
+  resolveAgenda({ trip: { id: 'stl', revision: 'rev-2' }, items: [], warnings: [] });
+  await initialLoad;
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  assert.equal(requestCount, 1);
+  assert.equal(vm.runInContext('view.trip.revision', b.context), 'rev-1');
+  assert.equal(vm.runInContext('selectedMemory', b.context), 'loved');
+  assert.equal(vm.runInContext('renderCount', b.context), 0);
+});
+
+test('a quiet refresh preserves an open post-trip choice while its snapshot saves', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  let finishSnapshot;
+  let startSnapshot;
+  const snapshotStarted = new Promise((resolve) => (startSnapshot = resolve));
+  vm.runInContext(
+    `loading = false;
+    view = { trip: { id: 'stl', revision: 'rev-1' }, items: [] };
+    liveWeather = { status: 'available' };
+    weatherOptInRevision = 'rev-1';
+    queuedMutations = async () => [];
+    var selectedMemory = 'loved';
+    render = () => { selectedMemory = ''; };
+    renderLiveWeather = () => {};`,
+    b.context,
+  );
+  b.context.api = async () => ({
+    trip: { id: 'stl', revision: 'rev-2' },
+    items: [],
+    warnings: [],
+  });
+  b.context.writeSnapshot = () => {
+    startSnapshot();
+    return new Promise((resolve) => (finishSnapshot = resolve));
+  };
+
+  const refresh = vm.runInContext('load({ quiet: true })', b.context);
+  await snapshotStarted;
+  b.events.pointerdown();
+  finishSnapshot();
+  const result = await refresh;
+
+  assert.equal(result, null);
+  assert.equal(vm.runInContext('view.trip.revision', b.context), 'rev-1');
+  assert.equal(vm.runInContext('selectedMemory', b.context), 'loved');
+  assert.equal(vm.runInContext('weatherOptInRevision', b.context), 'rev-1');
+});
+
+test('a quiet refresh does not roll back a local edit made while its snapshot saves', async () => {
+  const b = browser('?trip=stl', '#stl-token');
+  let finishSnapshot;
+  let startSnapshot;
+  const snapshotStarted = new Promise((resolve) => (startSnapshot = resolve));
+  vm.runInContext(
+    `loading = false;
+    view = { trip: { id: 'stl', revision: 'rev-1' }, items: [] };
+    liveWeather = { status: 'available' };
+    weatherOptInRevision = 'rev-1';
+    queuedMutations = async () => [];
+    renderLiveWeather = () => {};`,
+    b.context,
+  );
+  b.context.api = async () => ({
+    trip: { id: 'stl', revision: 'rev-2' },
+    items: [],
+    warnings: [],
+  });
+  b.context.writeSnapshot = () => {
+    startSnapshot();
+    return new Promise((resolve) => (finishSnapshot = resolve));
+  };
+
+  const refresh = vm.runInContext('load({ quiet: true })', b.context);
+  await snapshotStarted;
+  vm.runInContext("localMutationVersion++; view.items.push({ id: 'offline-added' })", b.context);
+  finishSnapshot();
+  const result = await refresh;
+
+  assert.equal(result, null);
+  assert.equal(vm.runInContext('view.trip.revision', b.context), 'rev-2');
+  assert.equal(vm.runInContext('view.items[0].id', b.context), 'offline-added');
+  assert.equal(vm.runInContext('weatherOptInRevision', b.context), null);
+  assert.equal(vm.runInContext('liveWeather', b.context), null);
+});
+
 test('saved proposals overlapping the same sourced stop are treated as already saved', () => {
   const b = browser();
   const duplicate = vm.runInContext(

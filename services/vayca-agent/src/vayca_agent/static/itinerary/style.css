@@ -298,13 +298,23 @@ h3 {
   font-weight: 650;
 }
 
-.memory-row select {
+.memory-row select,
+.memory-pace-choice select {
   min-height: 42px;
   padding: 7px 11px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
   color: var(--ink);
+}
+
+.memory-pace-choice {
+  display: grid;
+  gap: 8px;
+  max-width: 380px;
+  margin: 18px 0;
+  font-size: 13px;
+  font-weight: 650;
 }
 
 .memory-sharing-choice {
@@ -537,6 +547,13 @@ h3 {
   background: var(--surface);
   color: var(--navy);
   font: inherit;
+}
+
+.now-weather-status {
+  flex-basis: 100%;
+  margin: 0;
+  color: var(--ink-muted);
+  font-size: 13px;
 }
 
 .day-actions {
