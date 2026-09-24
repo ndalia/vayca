@@ -123,6 +123,8 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
         first = await send("October 1-7, 2026")
         assert "Created your Paris trip" in first["text"]
         assert "whole day-by-day itinerary" in first["text"]
+        assert "Want a trip photo card here?" in first["text"]
+        assert "I’ll use only the photo you choose." in first["text"]
         assert "Europe/Paris" not in first["text"]
         async with UnitOfWork(factory) as uow:
             row = await uow.session.get(Conversation, message.conversation_id)

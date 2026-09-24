@@ -2,21 +2,38 @@
 
 import json
 from datetime import UTC, date, datetime, timedelta
+from io import BytesIO
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi import HTTPException
+from PIL import Image
 from sqlalchemy import select
 from tests.integration.test_channel_linking import envelope, setup
 from tests.integration.test_postgres_persistence import engine, pytestmark  # noqa: F401
 
 from vayca_agent.api import itinerary as itinerary_api
 from vayca_agent.api.itinerary import DraftDayApproval, DuplicateCleanupRequest
-from vayca_agent.db.models import AuditLog, Conversation
+from vayca_agent.channels.registry import ChannelRegistry
+from vayca_agent.channels.whatsapp import DownloadedAttachment
+from vayca_agent.db.models import (
+    AuditLog,
+    Conversation,
+    DomainEvent,
+    Message,
+    MonitoringSubscription,
+    OutboundDelivery,
+)
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import UnitOfWork
-from vayca_agent.domain.enums import TripItemKind
+from vayca_agent.domain.enums import TripItemKind, TripStatus
+from vayca_agent.domain.messages import MessageAttachment, SendResult
+from vayca_agent.providers.storage import LocalFilesystemStorage
+from vayca_agent.services.attachment_service import AttachmentService
 from vayca_agent.services.coordinator import ApplicationCoordinator
+from vayca_agent.services.inbox import process, receive
+from vayca_agent.services.outbox import dispatch
 from vayca_agent.services.plans import (
     PlanConflict,
     PlanCreate,
@@ -30,6 +47,7 @@ from vayca_agent.services.plans import (
     save_plan,
     undo_plans,
 )
+from vayca_agent.services.runtime import Runtime
 from vayca_agent.services.weather import WeatherService
 
 
@@ -243,6 +261,206 @@ async def test_existing_draft_is_frozen_once_and_get_never_reschedules(engine, m
         )
     second = json.loads((await itinerary_api.get_agenda(auth)).body)
     assert second["recommendations"] == frozen
+
+
+@pytest.mark.asyncio
+async def test_owner_live_view_uses_only_current_trip_flight_monitoring(engine):  # noqa: F811
+    factory, coordinator, _, tenant, owner, _, trip, token = await owner_context(engine)
+    observed_at = datetime.now(UTC)
+    subscription_id = uuid4()
+    async with UnitOfWork(factory) as uow:
+        flight = await uow.repo.create_trip_item(
+            tenant,
+            trip_id=trip.id,
+            kind=TripItemKind.FLIGHT,
+            title="UA123 to Paris",
+            starts_at=observed_at + timedelta(days=7),
+            timezone="Europe/Paris",
+            external_id="UA123",
+        )
+        departure_date = flight.starts_at.date().isoformat()
+        uow.session.add(
+            MonitoringSubscription(
+                id=subscription_id,
+                tenant_id=tenant,
+                trip_id=trip.id,
+                user_id=owner,
+                provider="fixture-flight",
+                subject=f"UA123#{departure_date}",
+                status="active",
+                interval_seconds=900,
+                last_state_payload={
+                    "flight_number": "UA123",
+                    "scheduled_departure_at": flight.starts_at.isoformat(),
+                    "observed_at": observed_at.isoformat(),
+                    "status": "delayed",
+                    "delay_minutes": 35,
+                    "source": "fixture",
+                },
+                last_state_observed_at=observed_at,
+                metadata_json={
+                    "trip_item_id": str(flight.id),
+                    "departure_date": departure_date,
+                },
+            )
+        )
+    response = await itinerary_api.get_agenda((coordinator, (tenant, owner, trip.id), token))
+    changes = json.loads(response.body)["trip"]["flight_changes"]
+    assert changes == [
+        {
+            "item_id": str(flight.id),
+            "flight_number": "UA123",
+            "status": "delayed",
+            "delay_minutes": 35,
+            "last_observed_at": observed_at.isoformat(),
+        }
+    ]
+    async with UnitOfWork(factory) as uow:
+        subscription = await uow.session.get(MonitoringSubscription, subscription_id)
+        assert subscription is not None
+        subscription.last_state_payload = {
+            **subscription.last_state_payload,
+            "scheduled_departure_at": (flight.starts_at + timedelta(days=1)).isoformat(),
+        }
+    response = await itinerary_api.get_agenda((coordinator, (tenant, owner, trip.id), token))
+    assert json.loads(response.body)["trip"]["flight_changes"] == []
+    async with UnitOfWork(factory) as uow:
+        subscription = await uow.session.get(MonitoringSubscription, subscription_id)
+        assert subscription is not None
+        subscription.last_state_payload = {
+            **subscription.last_state_payload,
+            "scheduled_departure_at": flight.starts_at.isoformat(),
+            "flight_number": "UA124",
+        }
+    response = await itinerary_api.get_agenda((coordinator, (tenant, owner, trip.id), token))
+    assert json.loads(response.body)["trip"]["flight_changes"] == []
+
+
+@pytest.mark.asyncio
+async def test_trip_card_photo_is_delivered_then_reused_privately(engine, tmp_path):  # noqa: F811
+    factory, coordinator, source, tenant, owner, _, trip, token = await owner_context(engine)
+    storage = LocalFilesystemStorage(tmp_path)
+    photo_output = BytesIO()
+    Image.new("RGB", (32, 24), (220, 30, 40)).save(photo_output, format="JPEG")
+    photo_bytes = photo_output.getvalue()
+    sent, downloaded, uploaded = [], [], []
+
+    async def download_attachment(media_id):
+        downloaded.append(media_id)
+        return DownloadedAttachment(photo_bytes, "image/jpeg", len(photo_bytes))
+
+    async def upload_media(content, *, filename, content_type):
+        uploaded.append((content, filename, content_type))
+        return "uploaded-trip-photo"
+
+    async def send(message):
+        sent.append(message)
+        return SendResult(
+            channel=message.channel,
+            accepted=True,
+            external_message_id=f"sent-{len(sent)}",
+        )
+
+    coordinator.channel_registry = ChannelRegistry(
+        {
+            "whatsapp": SimpleNamespace(
+                download_attachment=download_attachment,
+                upload_media=upload_media,
+                send=send,
+            )
+        }
+    )
+    coordinator.provider_registry = SimpleNamespace(storage=storage)
+    coordinator.itinerary_base_url = "https://vayca.example"
+    runtime = Runtime(
+        coordinator,
+        graph=None,
+        attachment_service=AttachmentService(storage=storage),
+    )
+    photo_message = source.model_copy(
+        update={
+            "envelope_id": uuid4(),
+            "external_message_id": str(uuid4()),
+            "text": "Make a trip card",
+            "attachments": [
+                MessageAttachment(
+                    filename="selected-trip-photo.jpg",
+                    content_type="image/jpeg",
+                    external_id="traveler-selected-photo",
+                )
+            ],
+        }
+    )
+    queued = await receive(
+        coordinator,
+        photo_message,
+        "whatsapp",
+        photo_message.external_message_id,
+        {},
+        photo_message.external_thread_id,
+    )
+    assert await process(runtime, tenant, UUID(queued["work_id"])) == "completed"
+    assert downloaded == ["traveler-selected-photo"]
+    assert len(uploaded) == 1
+    assert uploaded[0][1:] == ("vayca-trip-card.png", "image/png")
+    with Image.open(BytesIO(uploaded[0][0])) as card:
+        assert card.format == "PNG"
+        assert card.size == (1080, 1350)
+
+    async with UnitOfWork(factory) as uow:
+        trip_row = await uow.repo.get_trip(tenant, trip.id)
+        trip_row.status = TripStatus.COMPLETED
+        event = await uow.session.scalar(
+            select(DomainEvent).where(
+                DomainEvent.tenant_id == tenant,
+                DomainEvent.aggregate_id == trip.id,
+                DomainEvent.event_type == "trip.card_photo_selected",
+            )
+        )
+        assert event is not None
+        assert event.actor_user_id == owner
+        assert event.payload["source_message_id"] == str(photo_message.envelope_id)
+        assert event.payload["source_attachment_id"]
+        message = await uow.session.get(Message, UUID(event.payload["source_message_id"]))
+        assert message.attachments[0]["attachment_id"] == event.payload["source_attachment_id"]
+        deliveries = list(
+            await uow.session.scalars(
+                select(OutboundDelivery).where(
+                    OutboundDelivery.tenant_id == tenant,
+                    OutboundDelivery.user_id == owner,
+                )
+            )
+        )
+
+    card_delivery = next(
+        row for row in deliveries if not row.message.get("metadata", {}).get("requires_delivery_id")
+    )
+    link_delivery = next(
+        row for row in deliveries if row.message.get("metadata", {}).get("requires_delivery_id")
+    )
+    assert (
+        await dispatch(factory, coordinator.channel_registry, tenant, card_delivery.id)
+        == "accepted"
+    )
+    assert (
+        await dispatch(factory, coordinator.channel_registry, tenant, link_delivery.id)
+        == "accepted"
+    )
+    assert len(sent) == 2
+    assert sent[0].attachments[0].external_id == "uploaded-trip-photo"
+    assert f"/itinerary?trip={trip.id}#" in sent[1].metadata["whatsapp_cta"]["url"]
+
+    auth = (coordinator, (tenant, owner, trip.id), token)
+    agenda_result = json.loads((await itinerary_api.get_agenda(auth)).body)
+    assert agenda_result["trip"]["memory_photo_available"] is True
+    response = await itinerary_api.trip_memory_photo(auth)
+    assert response.media_type == "image/jpeg"
+    assert response.body == photo_bytes
+    with pytest.raises(HTTPException) as denied:
+        await itinerary_api.trip_memory_photo(
+            (coordinator, (tenant, owner, trip.id), "share:public-view-only")
+        )
+    assert denied.value.status_code == 404
 
 
 @pytest.mark.asyncio

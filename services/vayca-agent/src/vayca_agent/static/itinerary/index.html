@@ -62,11 +62,27 @@
         aria-labelledby="post-trip-memory-title"
       >
         <p class="eyebrow">AFTER THE TRIP</p>
-        <h2 id="post-trip-memory-title">Trip memories</h2>
+        <h2 id="post-trip-memory-title">Your trip, remembered</h2>
         <p id="post-trip-memory-intro">
-          Mark the places you remember and tell VAYCA which pace worked for future trips. Your
-          feedback stays private unless you choose to share visits.
+          Your trip story starts with the itinerary. Add the places you visited or loved when you’re
+          ready. Place memories stay private unless you choose to share visits.
         </p>
+        <div class="memory-story">
+          <h3 id="post-trip-memory-story-title"></h3>
+          <p id="post-trip-memory-story-dates" class="hint"></p>
+          <div id="post-trip-memory-photo" class="memory-photo" hidden>
+            <button id="show-memory-photo" class="quiet" type="button">
+              View your selected trip photo
+            </button>
+            <p id="memory-photo-status" class="hint" role="status" aria-live="polite"></p>
+            <img id="memory-photo-image" alt="A photo you selected for this trip" hidden />
+          </div>
+          <h3 id="post-trip-memory-route-title"></h3>
+          <ol id="post-trip-memory-route" class="memory-story-route"></ol>
+          <button id="post-trip-memory-map" class="quiet" type="button" hidden>
+            See your visited route on the map
+          </button>
+        </div>
         <form id="post-trip-memory-form">
           <div id="post-trip-memory-items"></div>
           <p id="post-trip-memory-coverage" class="hint" hidden></p>
@@ -181,6 +197,7 @@
                 </div>
               </div>
               <p id="now-status" class="now-status" role="status" aria-live="polite" hidden></p>
+              <div id="live-flight-changes" class="live-flight-changes" hidden></div>
               <div id="now-actions" class="now-actions" hidden>
                 <button type="button" data-now-action="late">Running late</button>
                 <button type="button" data-now-action="tired">We're tired</button>
@@ -230,6 +247,9 @@
                 <button type="button" data-map-filter="plan" aria-pressed="true">Plan</button>
                 <button type="button" data-map-filter="saved" aria-pressed="false">
                   Saved ideas
+                </button>
+                <button type="button" data-map-filter="visited" aria-pressed="false" hidden>
+                  Visited
                 </button>
                 <button type="button" data-map-filter="friends" aria-pressed="false">
                   Friends

@@ -214,6 +214,7 @@ async def _capture(
     incoming: MessageAttachment,
     *,
     storage_key_prefix: str = "vision",
+    repo: Any | None = None,
 ):
     service = runtime.attachment_service
     if service is None:
@@ -254,8 +255,9 @@ async def _capture(
         content = await storage.get(stored.storage_key) if storage and stored.storage_key else None
     if not content:
         raise ValueError("image content is unavailable")
-    async with runtime.coordinator._unit_of_work() as uow:
-        message = await uow.session.scalar(
+
+    async def persist_message_attachment(session):
+        message = await session.scalar(
             select(Message)
             .where(
                 Message.tenant_id == envelope.tenant_id,
@@ -270,6 +272,12 @@ async def _capture(
                 attachments.append({})
             attachments[index] = stored.model_dump(mode="json")
             message.attachments = attachments
+
+    if repo is not None:
+        await persist_message_attachment(repo.session)
+    else:
+        async with runtime.coordinator._unit_of_work() as uow:
+            await persist_message_attachment(uow.session)
     return stored, content
 
 
@@ -329,6 +337,7 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
             0,
             envelope.attachments[0],
             storage_key_prefix="trip-card",
+            repo=repo,
         )
         from .plans import agenda
 
@@ -346,19 +355,43 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
             if traveler.display_name not in traveler_names:
                 traveler_names.append(traveler.display_name)
         caption = _trip_card_caption(view, traveler_names)
+        from .vision_board_cards import (
+            CARD_CONTENT_TYPE,
+            TRIP_CARD_FILENAME,
+            render_trip_photo_card,
+        )
         from .vision_boards import _whatsapp_image_attachment
 
+        highlights = [
+            item["title"]
+            for item in view["items"]
+            if item.get("kind") != "flight"
+            and item.get("status") != "cancelled"
+            and item.get("title")
+        ][:3]
+        card_content, card_filename, card_content_type = (
+            content,
+            stored.filename,
+            stored.content_type,
+        )
+        try:
+            card_content = render_trip_photo_card(view["trip"], traveler_names, highlights, content)
+        except (OSError, ValueError):
+            pass
+        else:
+            card_filename = TRIP_CARD_FILENAME
+            card_content_type = CARD_CONTENT_TYPE
         attachments = await _whatsapp_image_attachment(
             runtime.coordinator,
             envelope,
-            content,
-            filename=stored.filename,
-            content_type=stored.content_type,
+            card_content,
+            filename=card_filename,
+            content_type=card_content_type,
         )
         if attachments:
-            from .social import record_event
+            from .social import _event
 
-            await record_event(
+            await _event(
                 repo,
                 envelope.tenant_id,
                 "trip.card_photo_selected",

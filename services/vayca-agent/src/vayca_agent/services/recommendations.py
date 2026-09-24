@@ -378,9 +378,12 @@ async def _apply_prior_trip_loves(coordinator, tenant_id, user_id, ranking):
     """Apply a small, exact-place preference after retrieval and hard filtering."""
     if not ranking or not ranking.results:
         return ranking
-    keys = {
-        (item.place.provider, item.place.provider_id or item.place.id) for item in ranking.results
-    }
+    keys = set()
+    for item in ranking.results:
+        keys.add((item.place.provider, item.place.provider_id or item.place.id))
+        google_place_id = item.place.metadata.get("google_place_id")
+        if google_place_id:
+            keys.add(("google_places", str(google_place_id)))
     async with coordinator._unit_of_work() as uow:
         identities = (
             await uow.repository.session.scalars(
@@ -473,7 +476,12 @@ async def _apply_prior_trip_loves(coordinator, tenant_id, user_id, ranking):
         return ranking
     results = []
     for item in ranking.results:
-        place_id = canonical_ids.get((item.place.provider, item.place.provider_id or item.place.id))
+        identity_keys = [(item.place.provider, item.place.provider_id or item.place.id)]
+        google_place_id = item.place.metadata.get("google_place_id")
+        if google_place_id:
+            identity_keys.append(("google_places", str(google_place_id)))
+        matched_place_ids = {canonical_ids[key] for key in identity_keys if key in canonical_ids}
+        place_id = next(iter(matched_place_ids)) if len(matched_place_ids) == 1 else None
         if place_id not in loved_ids:
             results.append(item)
             continue

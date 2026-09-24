@@ -1,13 +1,19 @@
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
+from vayca_agent.recommendation.models import Place, RankedCandidate, RecommendationResult
 from vayca_agent.services.itinerary_replanning import _plan_for_stop
 from vayca_agent.services.plans import PlanCreate, _verified_canonical_place_id
 from vayca_agent.services.recommendation_store import _include_external_identities
-from vayca_agent.services.recommendations import _attach_canonical_place_ids
+from vayca_agent.services.recommendations import (
+    _apply_prior_trip_loves,
+    _attach_canonical_place_ids,
+)
 
 
 def test_recommendation_options_keep_only_unambiguous_canonical_place_bindings():
@@ -126,3 +132,74 @@ async def test_replan_provenance_verifies_provider_identity_alias():
 
     assert result == str(canonical_place_id)
     assert session.scalar.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_prior_trip_love_matches_overture_candidate_google_identity():
+    tenant_id, user_id, trip_id, item_id, canonical_place_id = (uuid4() for _ in range(5))
+    google_place_id = "ChIJmuseum"
+    place = Place(
+        id="overture:museum",
+        entity_type="museum",
+        provider="overture_google",
+        provider_id="overture:museum",
+        name="Museum",
+        metadata={"google_place_id": google_place_id},
+    )
+    ranking = RecommendationResult(
+        request_id=uuid4(),
+        pack_id="default",
+        pack_version=1,
+        ranking_strategy="test",
+        ranking_version="test-v1",
+        retrieved_count=1,
+        filtered_count=0,
+        candidate_evaluations=[],
+        results=[RankedCandidate(place=place, score=0.7, retrieval_position=1)],
+    )
+    identities = [
+        SimpleNamespace(
+            provider="google_places",
+            provider_place_id=google_place_id,
+            place_id=canonical_place_id,
+        )
+    ]
+    events = [
+        SimpleNamespace(
+            aggregate_id=canonical_place_id,
+            payload={
+                "trip_id": str(trip_id),
+                "context": {"source": "post_trip_feedback", "trip_item_id": str(item_id)},
+            },
+        )
+    ]
+    past_items = [
+        SimpleNamespace(
+            trip_id=trip_id,
+            id=item_id,
+            starts_at=datetime.now(UTC) - timedelta(days=1),
+            metadata_json={"canonical_place_id": str(canonical_place_id)},
+            kind=SimpleNamespace(value="activity"),
+        )
+    ]
+    session = SimpleNamespace(
+        scalars=AsyncMock(
+            side_effect=[
+                SimpleNamespace(all=lambda: identities),
+                SimpleNamespace(all=lambda: events),
+                SimpleNamespace(all=lambda: past_items),
+            ]
+        )
+    )
+
+    @asynccontextmanager
+    async def unit_of_work():
+        yield SimpleNamespace(repository=SimpleNamespace(session=session))
+
+    result = await _apply_prior_trip_loves(
+        SimpleNamespace(_unit_of_work=unit_of_work), tenant_id, user_id, ranking
+    )
+
+    assert result.results[0].score == pytest.approx(0.73)
+    assert result.results[0].reasons[0] == "You loved this place on a past trip"
+    assert result.results[0].contributions[-1].name == "prior_trip_love"

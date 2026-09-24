@@ -583,7 +583,7 @@ async def test_itinerary_editor_and_text_plans_are_owned_and_versioned(engine):
         share_response = await client.post("/itinerary/api/share", headers=owner_auth, json={})
         assert share_response.status_code == 200, share_response.text
         share_url = share_response.json()["share_url"]
-        assert share_url.startswith("http://test/itinerary?trip=" + str(trip.id) + "#share:")
+        assert share_url.startswith("http://test/itinerary?trip=shared#share:")
         share_token = share_url.split("#share:", 1)[1]
         shared_auth = {"Authorization": "Bearer share:" + share_token}
         shared = await client.get("/itinerary/api", headers=shared_auth)

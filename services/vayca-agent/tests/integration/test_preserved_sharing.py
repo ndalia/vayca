@@ -2,6 +2,7 @@
 
 import hashlib
 import importlib
+import json
 from datetime import UTC, date, datetime, timedelta
 from uuid import uuid4
 
@@ -15,7 +16,7 @@ from tests.integration.test_postgres_persistence import engine, pytestmark  # no
 from vayca_agent.config import Settings
 from vayca_agent.db.repositories import Repository, TenantScopeError
 from vayca_agent.db.session import create_session_factory
-from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.enums import Channel, TripItemKind
 from vayca_agent.domain.messages import IncomingEnvelope
 from vayca_agent.main import create_app
 from vayca_agent.services.coordinator import ApplicationCoordinator
@@ -69,6 +70,24 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
             starts_on=date(2026, 10, 1),
             ends_on=date(2026, 10, 8),
         )
+        shared_stop = await repo.create_trip_item(
+            tenant.id,
+            trip_id=trip.id,
+            kind=TripItemKind.DINING,
+            title="Dinner at Le Jules Verne",
+            starts_at=datetime(2026, 10, 2, 17, tzinfo=UTC),
+            timezone="Europe/Paris",
+            location="Champ de Mars, Paris",
+            metadata={
+                "plan_status": "planned",
+                "plan_managed": True,
+                "plan_note": "Secret birthday surprise",
+                "plan_provenance": {"source_message_id": "private-message-id"},
+                "place_id": "private-place-id",
+                "latitude": 48.8584,
+                "longitude": 2.2945,
+            },
+        )
         owner_session = await create_access_session(
             repo, tenant.id, owner.id, trip.id, mode="edit", expires_in=None
         )
@@ -110,6 +129,24 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
         public = (await client.post("/itinerary/api/share", headers=headers, json={})).json()
         assert public["expires_at"] is None
         public_headers = auth("share:" + public["share_url"].split("#share:")[1])
+        assert "?trip=shared#share:" in public["share_url"]
+        public_view = await client.get("/itinerary/api", headers=public_headers)
+        assert public_view.status_code == 200
+        public_data = public_view.json()
+        assert public_data["trip"]["id"] == "shared"
+        public_item = public_data["items"][0]
+        assert public_item["id"] == "shared-stop-1"
+        assert str(shared_stop.id) not in json.dumps(public_data)
+        assert not {
+            "note",
+            "provenance",
+            "place_id",
+            "latitude",
+            "longitude",
+            "revision",
+        }.intersection(public_item)
+        assert "Secret birthday surprise" not in json.dumps(public_data)
+        assert "private-message-id" not in json.dumps(public_data)
         group = (
             await client.post(
                 "/itinerary/api/share",

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.db.session import active_inbox
+from vayca_agent.domain.enums import Channel
 from vayca_agent.recommendation import is_broad_sightseeing_request
 from vayca_agent.recommendation.intent import is_trip_planning_request
 
@@ -897,6 +898,11 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
         if coordinator.itinerary_base_url:
             itinerary = await agenda(repo, envelope.tenant_id, envelope.user_id, trip.id)
             reply += "\n\n" + await editor_reply(coordinator, repo, envelope, itinerary)
+        if envelope.channel is Channel.WHATSAPP:
+            reply += (
+                "\n\nWant a trip photo card here? Send one photo with ‘make a trip card’. "
+                "I’ll use only the photo you choose."
+            )
         if planning:
             prompt, choices = sightseeing_prompt(planning)
             reply += (

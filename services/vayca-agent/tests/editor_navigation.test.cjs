@@ -1153,6 +1153,154 @@ test('day maps list every mapped stop without exposing private notes or titles',
   assert.doesNotMatch(JSON.stringify(figure), /Private|Secret|SEA/);
 });
 
+test('visited map layer uses only owner-recorded visited stops', () => {
+  const b = browser();
+  const node = (tag, dataset = {}) => ({
+    tag,
+    dataset,
+    children: [],
+    classList: { add() {} },
+    textContent: '',
+    append(...children) {
+      this.children.push(...children);
+    },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    setAttribute(name, value) {
+      this[name] = value;
+    },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  });
+  const visitedButton = node('button', { mapFilter: 'visited' });
+  const planButton = node('button', { mapFilter: 'plan' });
+  b.nodes['map-filters'] = {
+    querySelector: (selector) => (selector.includes('visited') ? visitedButton : null),
+    querySelectorAll: () => [planButton, visitedButton],
+  };
+  b.nodes['map-day'] = {
+    value: '2026-10-01',
+    replaceChildren(...options) {
+      this.children = options;
+    },
+  };
+  b.nodes['map-content'] = node('div');
+  b.nodes['map-title'] = node('h2');
+  b.nodes['map-summary'] = node('p');
+  b.nodes['map-message'] = node('p');
+  b.context.document.createElement = node;
+  b.context.Option = function (text, value) {
+    this.textContent = text;
+    this.value = value;
+  };
+  vm.runInContext(
+    `view = {
+      maps_embed_key: null,
+      trip: {
+        destination: 'Paris', starts_on: '2026-10-01', ends_on: '2026-10-01',
+        timezone: 'UTC', memory_captured: true,
+        memory_summary: [
+          { item_id: 'visited', action: 'visited' },
+          { item_id: 'loved', action: 'loved' },
+          { item_id: 'visited-again', action: 'visited' }
+        ]
+      },
+      items: [
+        { id: 'visited', kind: 'activity', status: 'planned', title: 'Louvre',
+          location: 'Louvre, Paris', starts_local: '2026-10-01T10:00' },
+        { id: 'loved', kind: 'dining', status: 'planned', title: 'Cafe',
+          location: 'Cafe, Paris', starts_local: '2026-10-01T12:00' },
+        { id: 'visited-again', kind: 'activity', status: 'planned', title: 'Notre-Dame',
+          location: 'Notre-Dame, Paris', starts_local: '2026-10-01T14:00',
+          travel_minutes: 16, travel_mode: 'walking' }
+      ]
+    };
+    mapFilter = 'visited';
+    renderMap();`,
+    b.context,
+  );
+
+  assert.equal(visitedButton.hidden, false);
+  assert.equal(b.nodes['map-title'].textContent, 'Visited stops');
+  const sheet = b.nodes['map-content'].children[1];
+  const route = sheet.children.find((child) => child.tag === 'ol');
+  assert.equal(route.children.length, 2);
+  assert.equal(route.children[0].children[2].children[0].textContent, 'Louvre');
+  assert.equal(route.children[1].children[2].children.length, 2);
+  assert.equal(
+    sheet.children[0].textContent,
+    '2 stops · saved travel estimates are hidden for filtered routes',
+  );
+  assert.equal(b.nodes['map-summary'].textContent, '2 stops you marked visited on this day.');
+});
+
+test('post-trip photo remains behind the owner-selected reveal button', () => {
+  const b = browser();
+  let photoRequests = 0;
+  const node = (tag = 'div') => ({
+    tag,
+    hidden: true,
+    disabled: false,
+    textContent: '',
+    dataset: {},
+    children: [],
+    append(...children) {
+      this.children.push(...children);
+    },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    removeAttribute(name) {
+      delete this[name];
+    },
+    setAttribute(name, value) {
+      this[name] = value;
+    },
+    addEventListener() {},
+    classList: { add() {} },
+  });
+  b.context.document.createElement = node;
+  for (const id of [
+    'post-trip-memory',
+    'memory-photo-image',
+    'show-memory-photo',
+    'memory-photo-status',
+    'post-trip-memory-photo',
+    'post-trip-memory-story-title',
+    'post-trip-memory-story-dates',
+    'post-trip-memory-intro',
+    'post-trip-memory-form',
+    'post-trip-memory-recap',
+    'post-trip-memory-route',
+    'post-trip-memory-route-title',
+    'post-trip-memory-map',
+  ])
+    b.nodes[id] = node();
+  b.context.fetch = async () => {
+    photoRequests++;
+    return { ok: false };
+  };
+  vm.runInContext(
+    `view = {
+      trip: {
+        id: 'completed-trip', access_mode: 'owner', status: 'completed',
+        memory_captured: true, memory_photo_available: true, memory_summary: [],
+        name: 'A slow weekend', destination: 'Paris',
+        starts_on: '2026-09-10', ends_on: '2026-09-12'
+      },
+      items: []
+    };
+    renderPostTripMemory();`,
+    b.context,
+  );
+
+  assert.equal(photoRequests, 0);
+  assert.equal(b.nodes['show-memory-photo'].hidden, false);
+  assert.equal(b.nodes['show-memory-photo'].disabled, false);
+  assert.equal(b.nodes['memory-photo-image'].hidden, true);
+});
+
 test('day approval uses one atomic endpoint and retries with the same idempotency ID', async () => {
   const b = browser();
   const calls = [];
@@ -1227,4 +1375,61 @@ test('reorder helper moves a stop before or after another stop without losing th
     ),
     ['b', 'c', 'a'],
   );
+});
+
+test('friend visit counts label the matching route stops', () => {
+  const b = browser();
+  assert.equal(vm.runInContext('friendVisitLabel(1)', b.context), '♥ Shared by a friend');
+  assert.equal(vm.runInContext('friendVisitLabel(3)', b.context), '♥ 3 friends went here');
+  assert.equal(vm.runInContext('friendVisitLabel(0)', b.context), '');
+});
+
+test('completed trip story keeps itinerary stops and overlays recorded memories', () => {
+  const b = browser();
+  b.context.storyItems = [
+    {
+      id: 'later',
+      title: 'Later stop',
+      location: 'Original location',
+      status: 'planned',
+      starts_local: '2026-09-10T13:00',
+      plan_order: 2,
+    },
+    {
+      id: 'first',
+      title: 'First stop',
+      status: 'planned',
+      starts_local: '2026-09-10T09:00',
+      plan_order: 1,
+    },
+    { id: 'idea', title: 'Saved idea', status: 'idea', starts_local: '2026-09-10T10:00' },
+    {
+      id: 'cancelled',
+      title: 'Cancelled stop',
+      status: 'cancelled',
+      starts_local: '2026-09-10T11:00',
+    },
+    { id: 'flight', title: 'Flight', kind: 'flight', starts_local: '2026-09-10T07:00' },
+  ];
+  b.context.savedStoryMemories = [
+    {
+      item_id: 'later',
+      title: 'Canonical later stop',
+      location: 'Canonical location',
+      action: 'loved',
+    },
+  ];
+  const story = vm.runInContext(
+    'postTripStoryStops(storyItems, savedStoryMemories, true)',
+    b.context,
+  );
+  assert.deepEqual(
+    Array.from(story, (stop) => [stop.item_id, stop.title, stop.action]),
+    [
+      ['flight', 'Flight', 'flight'],
+      ['first', 'First stop', 'unmarked'],
+      ['later', 'Later stop', 'loved'],
+    ],
+  );
+  assert.equal(story[2].location, 'Original location');
 });

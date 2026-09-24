@@ -478,6 +478,7 @@ function updateNowStatus() {
   if (status.textContent !== label) status.textContent = label;
   status.hidden = !label;
   if (actions) actions.hidden = !label || view.trip.access_mode === 'view';
+  renderLiveFlightChanges(activeTrip, selectedDay);
   $('timeline')
     ?.querySelectorAll('details[data-item-id]')
     .forEach((row) => {
@@ -494,6 +495,41 @@ function updateNowStatus() {
       }
     });
   renderLiveWeather();
+}
+function renderLiveFlightChanges(activeTrip, selectedDay) {
+  const container = $('live-flight-changes');
+  if (!container?.replaceChildren || !view?.trip) return;
+  const items = new Map(view.items.map((item) => [item.id, item]));
+  const changes = activeTrip
+    ? (view.trip.flight_changes || []).filter((change) => {
+        const item = items.get(change.item_id);
+        return (
+          item?.kind === 'flight' &&
+          (selectedDay === 'all' || item.starts_local?.slice(0, 10) === selectedDay)
+        );
+      })
+    : [];
+  container.replaceChildren();
+  container.hidden = !changes.length;
+  changes.forEach((change) => {
+    const delay = Number(change.delay_minutes);
+    const description =
+      change.status === 'cancelled'
+        ? `Flight ${change.flight_number} was reported cancelled.`
+        : change.status === 'diverted'
+          ? `Flight ${change.flight_number} was reported diverted.`
+          : `Flight ${change.flight_number} was reported delayed${Number.isFinite(delay) && delay >= 15 ? ' by about ' + delay + ' minutes' : ''}.`;
+    const row = element('p', null, 'live-flight-change');
+    row.append(element('strong', description));
+    const observed = Date.parse(change.last_observed_at || '');
+    if (Number.isFinite(observed)) {
+      const stale = Date.now() - observed > 6 * 60 * 60 * 1000 ? ' · may be out of date' : '';
+      row.append(
+        element('small', `Provider update: ${new Date(observed).toLocaleString()}${stale}`),
+      );
+    }
+    container.append(row);
+  });
 }
 function mapsLinks(item, previous) {
   const place = (plan) =>
@@ -1026,6 +1062,8 @@ let activeSection = 'plan';
 let mapFilter = 'plan';
 let tripActionBusy = false;
 let memoryDismissed = false;
+let memoryPhotoObjectURL = null;
+let memoryPhotoTripId = null;
 async function updateMutation(row) {
   const db = await offlineDb();
   if (!db) return;
@@ -1142,6 +1180,7 @@ function setSection(section = 'plan') {
     details: 'details-view',
   };
   $('workspace').dataset.activeSection = activeSection;
+  if (document.body?.dataset) document.body.dataset.activeSection = activeSection;
   Object.entries(sections).forEach(([key, id]) => {
     const node = $(id);
     if (node) node.hidden = key !== activeSection;
@@ -1186,12 +1225,21 @@ function syncMapDays() {
   select.disabled = mapFilter === 'saved' || !dates.length;
 }
 
+function friendVisitLabel(count) {
+  const visits = Number(count);
+  if (!Number.isFinite(visits) || visits <= 0) return '';
+  return visits === 1 ? '♥ Shared by a friend' : `♥ ${visits} friends went here`;
+}
+
 function renderMap() {
   const content = $('map-content');
   if (!content || !view?.trip) return;
   const friendsButton = $('map-filters')?.querySelector('[data-map-filter="friends"]');
+  const visitedButton = $('map-filters')?.querySelector('[data-map-filter="visited"]');
   if (friendsButton) friendsButton.hidden = !view.trip.actor_user_id;
+  if (visitedButton) visitedButton.hidden = !view.trip.memory_captured;
   if (!view.trip.actor_user_id && mapFilter === 'friends') mapFilter = 'plan';
+  if (!view.trip.memory_captured && mapFilter === 'visited') mapFilter = 'plan';
   $('map-filters')
     ?.querySelectorAll('[data-map-filter]')
     .forEach((button) => {
@@ -1199,9 +1247,24 @@ function renderMap() {
     });
   syncMapDays();
   const date = $('map-day').value;
+  const visitedItemIds = new Set(
+    mapFilter === 'visited'
+      ? (view.trip.memory_summary || [])
+          .filter((memory) => memory.action === 'visited')
+          .map((memory) => memory.item_id)
+      : [],
+  );
   const items = view.items
     .filter((item) => {
       if (mapFilter === 'saved') return item.status === 'idea';
+      if (mapFilter === 'visited')
+        return (
+          item.status !== 'idea' &&
+          item.status !== 'cancelled' &&
+          item.kind !== 'flight' &&
+          visitedItemIds.has(item.id) &&
+          item.starts_local?.slice(0, 10) === date
+        );
       if (mapFilter === 'friends')
         return (
           item.status === 'planned' &&
@@ -1227,57 +1290,99 @@ function renderMap() {
   $('map-title').textContent =
     mapFilter === 'saved'
       ? 'Saved places'
-      : mapFilter === 'friends'
-        ? 'Friends’ places'
-        : date === tripToday()
-          ? 'Today’s route'
-          : `Route for ${heading}`;
+      : mapFilter === 'visited'
+        ? 'Visited stops'
+        : mapFilter === 'friends'
+          ? 'Friends’ places'
+          : date === tripToday()
+            ? 'Today’s route'
+            : `Route for ${heading}`;
   $('map-summary').textContent =
     mapFilter === 'saved'
       ? `${locations.length} saved ${locations.length === 1 ? 'place' : 'places'} across this trip.`
       : mapFilter === 'friends'
         ? `${stops.length} planned ${stops.length === 1 ? 'stop' : 'stops'} visited by friends on this day.`
-        : `${heading} · ${locations.length} mapped ${locations.length === 1 ? 'stop' : 'stops'}.`;
+        : mapFilter === 'visited'
+          ? `${stops.length} ${stops.length === 1 ? 'stop' : 'stops'} you marked visited on this day.`
+          : `${heading} · ${locations.length} mapped ${locations.length === 1 ? 'stop' : 'stops'}.`;
   $('map-message').textContent = stops.length
     ? ''
     : mapFilter === 'saved'
       ? 'Save an idea with a location to see it here.'
       : mapFilter === 'friends'
         ? 'No planned stops on this day have friend visits yet.'
-        : 'No mapped stops are planned for this day.';
+        : mapFilter === 'visited'
+          ? 'No stops were marked visited on this day.'
+          : 'No mapped stops are planned for this day.';
   content.replaceChildren();
   const map = dayMap(stops, view.recommendations?.itinerary?.transport_mode || 'walking');
   if (map) {
     map.classList.add('map-overview');
     const frame = map.querySelector('iframe');
     if (frame)
-      frame.title = mapFilter === 'saved' ? 'Map of saved trip ideas' : 'Map of itinerary stops';
+      frame.title =
+        mapFilter === 'saved'
+          ? 'Map of saved trip ideas'
+          : mapFilter === 'visited'
+            ? 'Map of stops marked visited'
+            : 'Map of itinerary stops';
     content.append(map);
   }
   if (!stops.length) return;
+  const showSavedEstimates = mapFilter === 'plan' && stops.length === items.length;
+  const transferEstimates = showSavedEstimates
+    ? stops
+        .slice(1)
+        .map((item) => ({ minutes: Number(item.travel_minutes), mode: item.travel_mode }))
+        .filter((item) => Number.isFinite(item.minutes) && item.minutes > 0)
+    : [];
+  const transferMinutes = transferEstimates.reduce((total, item) => total + item.minutes, 0);
+  const transferModes = [...new Set(transferEstimates.map((item) => item.mode).filter(Boolean))];
+  const sheet = element('section', null, 'map-route-sheet');
+  sheet.setAttribute('aria-label', 'Route stop summary');
+  sheet.append(
+    element(
+      'p',
+      transferEstimates.length
+        ? `${stops.length} stops · about ${transferMinutes} min between-stop travel${transferModes.length ? ' · ' + transferModes.join(' + ') : ''} (estimate)`
+        : mapFilter === 'visited' || mapFilter === 'friends'
+          ? `${stops.length} stops · saved travel estimates are hidden for filtered routes`
+          : mapFilter === 'plan' && stops.length !== items.length
+            ? `${stops.length} stops · estimates are hidden because some planned stops are unmapped`
+            : `${stops.length} stops · travel-time estimates are not saved for this route`,
+      'map-route-summary',
+    ),
+  );
   const route = element('ol', null, 'map-route');
-  stops.forEach((item) => {
+  stops.forEach((item, index) => {
     const row = element('li');
+    row.append(element('span', String(index + 1), 'map-stop-number'));
     row.append(
       item.starts_local ? element('time', clockText(item.starts_local)) : element('span', 'Saved'),
     );
     const detail = element('div');
     detail.append(element('strong', item.title));
     if (item.location) detail.append(element('span', item.location));
-    if (mapFilter === 'friends') {
-      const count = Number(item.friend_visit_count);
-      const shared = element(
-        'span',
-        count === 1 ? 'Shared by a friend' : `${count} friends went here`,
-        'friend-visit-label',
+    const minutes = Number(item.travel_minutes);
+    if (showSavedEstimates && index > 0 && Number.isFinite(minutes) && minutes > 0)
+      detail.append(
+        element(
+          'span',
+          `${minutes} min ${item.travel_mode || 'travel'} estimate`,
+          'map-travel-estimate',
+        ),
       );
+    const friendLabel = friendVisitLabel(item.friend_visit_count);
+    if (friendLabel) {
+      const shared = element('span', friendLabel, 'friend-visit-label');
       shared.setAttribute('aria-label', shared.textContent);
       detail.append(shared);
     }
     row.append(detail);
     route.append(row);
   });
-  content.append(route);
+  sheet.append(route);
+  content.append(sheet);
 }
 
 function renderSavedIdeas() {
@@ -1371,6 +1476,28 @@ function renderTripDetails() {
   container.replaceChildren(card);
 }
 
+function postTripStoryStops(items, summary, captured) {
+  const memories = new Map((summary || []).map((memory) => [String(memory.item_id), memory]));
+  return (items || [])
+    .filter((item) => item.starts_local && item.status !== 'idea' && item.status !== 'cancelled')
+    .slice()
+    .sort(
+      (a, b) =>
+        a.starts_local.localeCompare(b.starts_local) || (a.plan_order ?? 0) - (b.plan_order ?? 0),
+    )
+    .map((item) => {
+      const memory = memories.get(String(item.id));
+      return {
+        item_id: item.id,
+        title: item.title,
+        location: item.location,
+        action:
+          memory?.action || (item.kind === 'flight' ? 'flight' : captured ? 'unmarked' : 'planned'),
+        shared: Boolean(memory?.shared),
+      };
+    });
+}
+
 function renderPostTripMemory() {
   const panel = $('post-trip-memory');
   const candidates = view?.trip?.memory_candidates || [];
@@ -1383,11 +1510,72 @@ function renderPostTripMemory() {
   );
   panel.hidden = !visible;
   if (!visible) return;
+  const trip = view.trip;
+  const image = $('memory-photo-image');
+  if (memoryPhotoTripId !== trip.id) {
+    if (memoryPhotoObjectURL) URL.revokeObjectURL(memoryPhotoObjectURL);
+    memoryPhotoObjectURL = null;
+    memoryPhotoTripId = trip.id;
+    image.removeAttribute('src');
+    image.hidden = true;
+    $('show-memory-photo').hidden = false;
+    $('show-memory-photo').disabled = false;
+    $('memory-photo-status').textContent = '';
+  }
+  $('post-trip-memory-photo').hidden = !view.trip.memory_photo_available;
+  const title = [trip.name, trip.destination]
+    .filter((value, index, values) => value && values.indexOf(value) === index)
+    .join(' · ');
+  $('post-trip-memory-story-title').textContent = title || 'Your trip';
+  $('post-trip-memory-story-dates').textContent = [trip.starts_on, trip.ends_on]
+    .filter(Boolean)
+    .join(' – ');
   $('post-trip-memory-intro').hidden = captured;
   $('post-trip-memory-form').hidden = captured;
   const recap = $('post-trip-memory-recap');
   recap.hidden = !captured;
   recap.replaceChildren();
+  const storyRoute = $('post-trip-memory-route');
+  storyRoute.replaceChildren();
+  const itemsById = new Map(view.items.map((item) => [item.id, item]));
+  const storyStops = postTripStoryStops(view.items, summary, captured);
+  $('post-trip-memory-route-title').textContent = 'Trip timeline';
+  storyStops.forEach((memory, index) => {
+    const row = element('li', null, 'memory-story-stop');
+    row.append(element('span', String(index + 1), 'memory-story-number'));
+    const item = itemsById.get(memory.item_id);
+    row.append(element('time', item?.starts_local ? clockText(item.starts_local) : ''));
+    const detail = element('div');
+    detail.append(element('strong', memory.title || item?.title || 'Trip stop'));
+    if (memory.location || item?.location)
+      detail.append(element('span', memory.location || item.location));
+    const friendCount = Number(item?.friend_visit_count || 0);
+    const context = captured
+      ? {
+          visited: 'Visited',
+          loved: friendCount ? `Loved · ${friendCount} friends went here` : 'Loved',
+          skipped: 'Skipped',
+          unmarked: 'Not marked',
+          planned: 'Planned stop',
+          flight: 'Flight',
+        }[memory.action]
+      : 'Planned stop';
+    if (context) detail.append(element('span', context, 'memory-story-context'));
+    row.append(detail);
+    storyRoute.append(row);
+  });
+  if (!storyStops.length)
+    storyRoute.append(
+      element(
+        'li',
+        captured
+          ? 'A trip review is saved; no places were marked.'
+          : 'No dated place stops to show yet.',
+        'hint',
+      ),
+    );
+  const visited = captured && summary.some((memory) => memory.action === 'visited');
+  $('post-trip-memory-map').hidden = !visited;
   if (captured) {
     const counts = summary.reduce(
       (total, item) => ({ ...total, [item.action]: total[item.action] + 1 }),
@@ -1475,6 +1663,42 @@ async function completeTrip(button) {
     button.disabled = false;
   }
 }
+
+async function revealTripMemoryPhoto() {
+  const button = $('show-memory-photo');
+  const status = $('memory-photo-status');
+  const image = $('memory-photo-image');
+  const requestedTripId = view?.trip?.id;
+  button.disabled = true;
+  status.textContent = 'Loading your selected photo…';
+  try {
+    const response = await fetch('/itinerary/api/trip/memory-photo', {
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + authorizationToken() },
+    });
+    if (!response.ok) throw new Error('Photo is no longer available.');
+    const blob = await response.blob();
+    if (!blob.type.startsWith('image/')) throw new Error('Photo is no longer available.');
+    if (view?.trip?.id !== requestedTripId) return;
+    if (memoryPhotoObjectURL) URL.revokeObjectURL(memoryPhotoObjectURL);
+    memoryPhotoObjectURL = URL.createObjectURL(blob);
+    image.src = memoryPhotoObjectURL;
+    image.hidden = false;
+    button.hidden = true;
+    status.textContent = '';
+  } catch (error) {
+    if (view?.trip?.id === requestedTripId)
+      status.textContent = error.message || 'Photo is no longer available.';
+  } finally {
+    if (view?.trip?.id === requestedTripId) button.disabled = false;
+  }
+}
+
+$('post-trip-memory-map').addEventListener('click', () => {
+  mapFilter = 'visited';
+  setSection('map');
+  renderMap();
+});
 
 function duplicateItemSummary(item) {
   return [
@@ -2156,6 +2380,7 @@ $('post-trip-memory-later').addEventListener('click', () => {
   memoryDismissed = true;
   renderPostTripMemory();
 });
+$('show-memory-photo').addEventListener('click', revealTripMemoryPhoto);
 $('post-trip-memory-form').addEventListener('submit', async (event) => {
   event.preventDefault();
   const button = $('save-trip-memories');
@@ -2706,7 +2931,7 @@ $('map-day').addEventListener('change', renderMap);
 $('map-filters').addEventListener('click', (event) => {
   const button = event.target?.closest?.('[data-map-filter]');
   if (!button) return;
-  mapFilter = ['saved', 'friends'].includes(button.dataset.mapFilter)
+  mapFilter = ['saved', 'friends', 'visited'].includes(button.dataset.mapFilter)
     ? button.dataset.mapFilter
     : 'plan';
   $('map-filters')

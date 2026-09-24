@@ -1,7 +1,9 @@
 """Trip-scoped editor API. Never accepts user/tenant ownership headers."""
 
+import json
 from collections.abc import Mapping
 from datetime import UTC, date, datetime, timedelta
+from hashlib import sha256
 from pathlib import Path
 from typing import Any, Literal
 from uuid import UUID, uuid4
@@ -9,7 +11,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.encoders import jsonable_encoder
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
@@ -19,6 +21,7 @@ from vayca_agent.db.models import (
     ChannelIdentity,
     Conversation,
     DomainEvent,
+    MonitoringSubscription,
     PlaceRecord,
     ShareGrant,
     TripAccess,
@@ -26,8 +29,10 @@ from vayca_agent.db.models import (
     TripItem,
     User,
 )
-from vayca_agent.db.repositories import TenantScopeError
+from vayca_agent.db.repositories import NotFoundError, TenantScopeError
 from vayca_agent.domain.enums import Channel, TripStatus
+from vayca_agent.domain.messages import MessageAttachment
+from vayca_agent.domain.providers import FlightObservation
 from vayca_agent.recommendation import FailureAttributionError, RecommendationMode
 from vayca_agent.recommendation.geography import in_destination_or_day_trip, split_destination_names
 from vayca_agent.recommendation.models import SightseeingPreferences
@@ -125,7 +130,7 @@ HEADERS = {
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy": (
-        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; "
+        "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; "
         "connect-src 'self'; frame-src https://www.google.com; base-uri 'none'; "
         "form-action 'none'; frame-ancestors 'none'"
     ),
@@ -238,6 +243,141 @@ def _question_result(conversation, trip_id, user_id):
     return dict(question)
 
 
+def _flight_identifier(value: object) -> str:
+    return "".join(character for character in str(value or "").upper() if character.isalnum())
+
+
+def _public_share_projection(result: dict[str, Any]) -> None:
+    public_fields = {
+        "title",
+        "kind",
+        "status",
+        "starts_local",
+        "starts_at",
+        "ends_local",
+        "ends_at",
+        "arrival_timezone_label",
+        "timezone",
+        "timezone_label",
+        "duration_minutes",
+        "travel_minutes",
+        "travel_mode",
+        "location",
+        "plan_order",
+        "editable",
+    }
+    result["items"] = [
+        {
+            **{key: item[key] for key in public_fields if key in item},
+            "id": f"shared-stop-{index + 1}",
+            "editable": False,
+        }
+        for index, item in enumerate(result["items"])
+    ]
+    trip = result["trip"]
+    trip["id"] = "shared"
+    public_revision = {
+        "trip": {key: value for key, value in trip.items() if key != "revision"},
+        "items": result["items"],
+        "warnings": result.get("warnings", []),
+    }
+    trip["revision"] = (
+        "public:"
+        + sha256(
+            json.dumps(public_revision, sort_keys=True, separators=(",", ":")).encode()
+        ).hexdigest()
+    )
+
+
+async def _trip_flight_changes(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID):
+    items = {
+        item.id: item
+        for item in await repo.list_trip_items(tenant_id, trip_id)
+        if item.kind.value == "flight"
+    }
+    if not items:
+        return []
+    subscriptions = (
+        await repo.session.scalars(
+            select(MonitoringSubscription)
+            .where(
+                MonitoringSubscription.tenant_id == tenant_id,
+                MonitoringSubscription.trip_id == trip_id,
+                MonitoringSubscription.user_id == user_id,
+                MonitoringSubscription.status == "active",
+            )
+            .order_by(MonitoringSubscription.created_at)
+        )
+    ).all()
+    changes = []
+    for subscription in subscriptions:
+        metadata = subscription.metadata_json or {}
+        try:
+            item_id = UUID(str(metadata.get("trip_item_id")))
+            item = items[item_id]
+            observation = FlightObservation.model_validate(subscription.last_state_payload or {})
+        except (KeyError, TypeError, ValueError):
+            continue
+        requested_flight, _, subject_date = subscription.subject.partition("#")
+        if (
+            _flight_identifier(requested_flight) != _flight_identifier(item.external_id)
+            or _flight_identifier(observation.flight_number) != _flight_identifier(requested_flight)
+            or item.starts_at is None
+        ):
+            continue
+        try:
+            from vayca_agent.services.reservation_extractor import local_airport_date
+
+            origin = (item.metadata_json or {}).get("departure_airport")
+            departure_date = date.fromisoformat(str(metadata.get("departure_date") or subject_date))
+            item_date = local_airport_date(item.starts_at, origin)
+            observed_departure = observation.scheduled_departure_at or observation.departure_at
+            observed_date = (
+                local_airport_date(observed_departure, origin)
+                if observed_departure is not None
+                else None
+            )
+        except (TypeError, ValueError):
+            continue
+        if departure_date != item_date or observed_date != departure_date:
+            continue
+        status = observation.status.strip().casefold()
+        if observation.cancelled or status in {"cancelled", "canceled"}:
+            change_type = "cancelled"
+        elif observation.diverted or status == "diverted":
+            change_type = "diverted"
+        elif (observation.delay_minutes or 0) >= 15 or status == "delayed":
+            change_type = "delayed"
+        else:
+            continue
+        observed_at = subscription.last_state_observed_at or observation.observed_at
+        changes.append(
+            {
+                "item_id": str(item_id),
+                "flight_number": observation.flight_number,
+                "status": change_type,
+                "delay_minutes": observation.delay_minutes,
+                "last_observed_at": observed_at.isoformat(),
+            }
+        )
+    return changes
+
+
+async def _trip_card_photo_event(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID):
+    return await repo.session.scalar(
+        select(DomainEvent)
+        .where(
+            DomainEvent.tenant_id == tenant_id,
+            DomainEvent.aggregate_type == "trip",
+            DomainEvent.aggregate_id == trip_id,
+            DomainEvent.actor_user_id == user_id,
+            DomainEvent.event_type == "trip.card_photo_selected",
+        )
+        .order_by(DomainEvent.created_at.desc())
+        .limit(1)
+    )
+
+
 def _recent_question(conversation, trip_id, user_id):
     question = _question_result(conversation, trip_id, user_id)
     if question is None:
@@ -317,6 +457,8 @@ async def get_agenda(auth=Depends(access)):
                     "can_copy": False,
                     "memory_captured": False,
                     "memory_candidates": [],
+                    "memory_photo_available": False,
+                    "flight_changes": [],
                     "actor_user_id": None,
                     "access_id": None,
                 }
@@ -329,6 +471,7 @@ async def get_agenda(auth=Depends(access)):
             result["duplicate_review"] = None
             result["last_synced_at"] = datetime.now(UTC).isoformat()
             result["sync_age_seconds"] = 0
+            _public_share_projection(result)
             return JSONResponse(result, headers=HEADERS)
         decision = await itinerary_scope(uow.repository, token)
         scope = decision["scope"]
@@ -389,6 +532,20 @@ async def get_agenda(auth=Depends(access)):
         result["trip"]["can_copy"] = bool(permissions.get("copy"))
         result["trip"]["can_complete"] = decision["mode"] == "owner"
         result["trip"]["memory_captured"] = False
+        result["trip"]["memory_photo_available"] = False
+        result["trip"]["flight_changes"] = (
+            await _trip_flight_changes(uow.repository, *scope)
+            if decision["mode"] == "owner"
+            else []
+        )
+        if decision["mode"] == "owner":
+            photo_event = await _trip_card_photo_event(uow.repository, *scope)
+            if photo_event is not None:
+                try:
+                    UUID(str((photo_event.payload or {}).get("source_attachment_id")))
+                    result["trip"]["memory_photo_available"] = True
+                except (ValueError, TypeError):
+                    pass
         result["trip"]["memory_candidates"] = []
         result["trip"]["memory_summary"] = []
         result["trip"]["memory_unmatched_count"] = 0
@@ -675,6 +832,50 @@ async def get_live_weather(auth=Depends(access)):
         },
         headers=HEADERS,
     )
+
+
+@router.get("/api/trip/memory-photo")
+async def trip_memory_photo(auth=Depends(access)):
+    coordinator, scope, token = auth
+    if token.startswith("share:"):
+        raise HTTPException(404, "Trip photo not available.", headers=HEADERS)
+    try:
+        async with coordinator._unit_of_work() as uow:
+            decision = await itinerary_scope(uow.repository, token, required="view")
+            scope = decision["scope"]
+            if decision["mode"] != "owner":
+                raise TenantScopeError("Trip photo is owner-only.")
+            trip = await owned_trip(uow.repository, *scope)
+            if trip.status != TripStatus.COMPLETED:
+                raise ValueError("Complete the trip before viewing its memory photo.")
+            event = await _trip_card_photo_event(uow.repository, *scope)
+            raw_attachment_id = (event.payload or {}).get("source_attachment_id") if event else None
+            attachment_id = UUID(str(raw_attachment_id)) if raw_attachment_id else None
+    except (NotFoundError, TenantScopeError) as exc:
+        raise HTTPException(404, "Trip photo not available.", headers=HEADERS) from exc
+    except ValueError as exc:
+        raise HTTPException(404, "Trip photo not available.", headers=HEADERS) from exc
+    if attachment_id is None:
+        raise HTTPException(404, "Trip photo not available.", headers=HEADERS)
+    try:
+        attachment: MessageAttachment = await coordinator.owned_attachment(
+            scope[0], scope[1], attachment_id
+        )
+        media_type = attachment.content_type.partition(";")[0].strip().casefold()
+        if media_type not in {"image/jpeg", "image/png", "image/webp", "image/gif"}:
+            raise HTTPException(404, "Trip photo not available.", headers=HEADERS)
+        providers = getattr(coordinator, "provider_registry", None)
+        storage = getattr(providers, "storage", None)
+        content = (
+            await storage.get(attachment.storage_key)
+            if storage and attachment.storage_key
+            else None
+        )
+    except (NotFoundError, TenantScopeError) as exc:
+        raise HTTPException(404, "Trip photo not available.", headers=HEADERS) from exc
+    if not content:
+        raise HTTPException(404, "Trip photo not available.", headers=HEADERS)
+    return Response(content, media_type=media_type, headers=HEADERS)
 
 
 @router.post("/api/trip/complete")
@@ -1003,9 +1204,9 @@ async def create_browser_share(
     share_token = result.pop("token", None)
     if share_token:
         prefix = "share" if body.audience == "link" else "invite"
-        result["share_url"] = (
-            str(request.base_url).rstrip("/") + f"/itinerary?trip={scope[2]}#{prefix}:{share_token}"
-        )
+        trip_reference = "shared" if prefix == "share" else scope[2]
+        base_url = str(request.base_url).rstrip("/")
+        result["share_url"] = f"{base_url}/itinerary?trip={trip_reference}#{prefix}:{share_token}"
     return JSONResponse(jsonable_encoder(result), headers=HEADERS)
 
 
