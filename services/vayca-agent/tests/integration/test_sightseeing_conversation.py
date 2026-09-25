@@ -123,8 +123,8 @@ async def test_questions_precede_search_and_full_draft_survives_new_link(engine,
         first = await send("October 1-7, 2026")
         assert "Created your Paris trip" in first["text"]
         assert "whole day-by-day itinerary" in first["text"]
-        assert "Want a trip photo card here?" in first["text"]
-        assert "I’ll use only the photo you choose." in first["text"]
+        assert "Want a trip photo card? Send one photo here within 24 hours." in first["text"]
+        assert "I’ll use only the photo you choose;" in first["text"]
         assert "Europe/Paris" not in first["text"]
         async with UnitOfWork(factory) as uow:
             row = await uow.session.get(Conversation, message.conversation_id)
@@ -737,6 +737,17 @@ async def test_new_trip_date_reply_uses_pending_destination(engine):  # noqa: F8
     second = await send("oct 10 - 15")
     assert "Created your Amsterdam trip" in second["text"]
     assert "Oct 10–15, 2026" in second["text"]
+    assert "one photo here within 24 hours" in second["text"]
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.session.scalar(
+            select(Conversation).where(
+                Conversation.tenant_id == tenant,
+                Conversation.owner_user_id == owner,
+            )
+        )
+        pending_card = conversation.metadata_json["pending_trip_card"]
+        assert pending_card["trip_id"] == conversation.metadata_json["active_trip_id"]
+        assert datetime.fromisoformat(pending_card["expires_at"]) > datetime.now(UTC)
 
 
 @pytest.mark.asyncio

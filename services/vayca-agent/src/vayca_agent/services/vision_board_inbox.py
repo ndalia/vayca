@@ -23,7 +23,9 @@ from . import vision_boards
 MAX_IMAGE_ATTACHMENTS = 3
 VISION_TASK = "vision_board_inspiration"
 _TRIP_CARD_RE = re.compile(
+    r"\b(?:make|create|generate|send|share|prepare)\b[^.!?]{0,50}"
     r"\b(?:trip|itinerary)\s+(?:photo\s+)?card\b|"
+    r"\b(?:make|create|generate|send|share|prepare)\b[^.!?]{0,50}"
     r"\bcard\s+(?:for|of)\s+(?:my\s+|the\s+)?trip\b",
     re.IGNORECASE,
 )
@@ -34,11 +36,82 @@ _TRIP_CARD_NEGATION_RE = re.compile(
     r"\b(?:not|never\s+mind|cancel|skip)\b",
     re.IGNORECASE,
 )
+_TRIP_CARD_DECLINE_CONTEXT_RE = re.compile(
+    r"^\s*no\s+(?:trip|itinerary)\s+(?:photo\s+)?card"
+    r"(?:[\s,]+(?:please|thanks|thank\s+you))?[.!]*\s*$|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+think\b[^.!?]{0,50}"
+    r"\b(?:should|want|need|make|create|use|send|share|show|choose|select)\b"
+    r"[^.!?]{0,40}\b(?:"
+    r"(?:trip|itinerary)\s+(?:photo\s+)?card|"
+    r"card\s+(?:for|of)\s+(?:my\s+|the\s+)?trip)\b|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+"
+    r"(?:want|need|like|make|create|use|send|share|show|choose|select)\b"
+    r"[^.!?]{0,40}\b(?:"
+    r"(?:trip|itinerary)\s+(?:photo\s+)?card|"
+    r"card\s+(?:for|of)\s+(?:my\s+|the\s+)?trip)\b|"
+    r"\b(?:cancel|skip)\b[^.!?]{0,40}\b(?:trip|itinerary)\s+(?:photo\s+)?card\b|"
+    r"\b(?:trip|itinerary)\s+(?:photo\s+)?card\b[^.!?]{0,30}"
+    r"\b(?:no(?:[\s,]+(?:thanks|thank\s+you))?|not\s+(?:right\s+now|now|today|yet|needed|wanted)|"
+    r"(?:isn't|isn’t|isnt|is\s+not)\s+(?:needed|wanted)|never\s+mind|cancel|skip)\b",
+    re.IGNORECASE,
+)
+_TRIP_CARD_DECLINE_RE = re.compile(
+    r"^\s*(?:no(?:[\s,]+(?:thanks|thank\s+you))?"
+    r"(?:[\s,]+(?:maybe\s+later|not\s+(?:right\s+)?now|not\s+today|not\s+yet))?|"
+    r"nope|not\s+(?:right\s+)?now|not\s+today|not\s+yet|maybe\s+later|"
+    r"skip(?:\s+it)?|cancel|never\s+mind)"
+    r"(?:[\s,]+(?:thanks|thank\s+you))?[.!?]*\s*$",
+    re.IGNORECASE,
+)
+_TRIP_PHOTO_DECLINE_RE = re.compile(
+    r"\bnot\s+(?:this|that|my|the)\s+(?:photo|picture|image)\b|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+"
+    r"(?:(?:want(?:\s+you)?(?:\s+to)?\s+)?(?:like|use|select|choose|send|share)\s+"
+    r"(?:this|that|my|the)\s+(?:photo|picture|image)|"
+    r"want\s+(?:this|that|my|the)\s+(?:photo|picture|image))\b",
+    re.IGNORECASE,
+)
 
 
 def trip_card_intent(text: str) -> bool:
     """Require an explicit trip-card request before using an attached photo."""
-    return bool(_TRIP_CARD_RE.search(text) and not _TRIP_CARD_NEGATION_RE.search(text))
+    return bool(
+        _TRIP_CARD_RE.search(text)
+        and not _TRIP_CARD_NEGATION_RE.search(text)
+        and not trip_card_declined(text)
+    )
+
+
+def trip_card_declined(text: str) -> bool:
+    return bool(
+        _TRIP_CARD_DECLINE_RE.fullmatch(text)
+        or _TRIP_CARD_DECLINE_CONTEXT_RE.search(text)
+        or _TRIP_PHOTO_DECLINE_RE.search(text)
+    )
+
+
+def single_trip_card_photo(envelope: IncomingEnvelope) -> bool:
+    return len(envelope.attachments) == 1 and envelope.attachments[
+        0
+    ].content_type.casefold().startswith("image/")
+
+
+def pending_trip_card_id(metadata: Mapping[str, Any]) -> UUID | None:
+    pending = metadata.get("pending_trip_card")
+    if not isinstance(pending, Mapping):
+        return None
+    try:
+        trip_id = UUID(str(pending["trip_id"]))
+        expires_at = datetime.fromisoformat(str(pending["expires_at"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (
+        expires_at.tzinfo is None
+        or expires_at <= datetime.now(UTC)
+        or metadata.get("active_trip_id") != str(trip_id)
+    ):
+        return None
+    return trip_id
 
 
 def _trip_card_caption(view: dict[str, Any], travelers: list[str]) -> str:
@@ -281,8 +354,14 @@ async def _capture(
     return stored, content
 
 
-async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -> None:
-    """Send one explicitly selected private photo with the active trip's editor link."""
+async def create_trip_card(
+    runtime: Any,
+    envelope: IncomingEnvelope,
+    row: Any,
+    *,
+    pending_trip_id: UUID | str | None = None,
+) -> bool:
+    """Send one traveler-selected photo with the active trip's editor link."""
 
     from .outbox import queue_reply
 
@@ -295,9 +374,9 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
                 envelope,
                 "Link your WhatsApp to Vayca before creating a trip photo card.",
             )
-            return
+            return True
         if envelope.channel is not Channel.WHATSAPP:
-            return
+            return False
         if len(envelope.attachments) != 1:
             await queue_reply(
                 runtime.coordinator,
@@ -305,7 +384,7 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
                 envelope,
                 "For a trip photo card, send one photo with the request.",
             )
-            return
+            return True
         conversation = await repo.session.scalar(
             select(Conversation)
             .where(
@@ -316,10 +395,22 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
             .with_for_update()
         )
         metadata = dict(getattr(conversation, "metadata_json", {}) or {})
-        try:
-            trip_id = UUID(str(metadata.get("active_trip_id")))
-        except (TypeError, ValueError):
-            trip_id = None
+        pending_id = pending_trip_card_id(metadata)
+        if pending_trip_id is not None:
+            try:
+                expected_trip_id = UUID(str(pending_trip_id))
+            except (TypeError, ValueError):
+                return False
+            if pending_id != expected_trip_id:
+                if metadata.get("pending_trip_card") is not None and pending_id is None:
+                    conversation.metadata_json = {**metadata, "pending_trip_card": None}
+                return False
+            trip_id = expected_trip_id
+        else:
+            try:
+                trip_id = UUID(str(metadata.get("active_trip_id")))
+            except (TypeError, ValueError):
+                trip_id = None
         trip = await repo.get_trip(envelope.tenant_id, trip_id) if trip_id else None
         if trip is None or trip.owner_user_id != envelope.user_id:
             await queue_reply(
@@ -328,7 +419,7 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
                 envelope,
                 "Open your trip in Vayca first, then resend one photo with ‘make a trip card’.",
             )
-            return
+            return True
 
         stored, content = await _capture(
             runtime,
@@ -420,6 +511,7 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
                 f"{runtime.coordinator.itinerary_base_url.rstrip('/')}/itinerary?"
                 f"trip={trip.id}#{access_token}"
             )
+        conversation.metadata_json = {**metadata, "pending_trip_card": None}
         await queue_reply(
             runtime.coordinator,
             repo,
@@ -428,6 +520,36 @@ async def create_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -
             attachments=attachments,
             follow_up=follow_up,
         )
+        return True
+
+
+async def decline_pending_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -> bool:
+    if envelope.channel is not Channel.WHATSAPP or envelope.user_id is None:
+        return False
+    from .outbox import queue_reply
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        repo = uow.repo
+        conversation = await repo.session.scalar(
+            select(Conversation)
+            .where(
+                Conversation.id == row.conversation_id,
+                Conversation.tenant_id == envelope.tenant_id,
+                Conversation.owner_user_id == envelope.user_id,
+            )
+            .with_for_update()
+        )
+        metadata = dict(getattr(conversation, "metadata_json", {}) or {})
+        if pending_trip_card_id(metadata) is None:
+            return False
+        conversation.metadata_json = {**metadata, "pending_trip_card": None}
+        await queue_reply(
+            runtime.coordinator,
+            repo,
+            envelope,
+            "No problem. I won't make a trip photo card. You can ask for one anytime.",
+        )
+    return True
 
 
 def _note(inference: InspirationInference) -> str:

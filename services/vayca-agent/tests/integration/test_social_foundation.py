@@ -568,3 +568,71 @@ async def test_completed_trip_feedback_orders_memories_and_shares_only_visits(en
     assert any(
         fact.kind == "pace" and fact.value["text"] == "relaxed" for fact in context.soft_preferences
     )
+
+
+@pytest.mark.asyncio
+async def test_completed_trip_can_be_preserved_privately_without_place_feedback(engine):  # noqa: F811
+    import json
+
+    from tests.integration.test_channel_linking import envelope, setup
+
+    from vayca_agent.api.itinerary import (
+        TripMemoryCaptureRequest,
+        capture_browser_trip_memories,
+        get_agenda,
+    )
+    from vayca_agent.db.models import DomainEvent
+    from vayca_agent.db.session import UnitOfWork
+    from vayca_agent.domain.enums import TripStatus
+    from vayca_agent.services.plans import issue_grant
+
+    factory, tenant, _, owner, _ = await setup(engine)
+    coordinator = ApplicationCoordinator(factory)
+    source = envelope(tenant, "").model_copy(update={"user_id": owner})
+    await coordinator.persist_message(source, thread_id=source.external_thread_id)
+    day = date(2020, 9, 12)
+    async with UnitOfWork(factory) as uow:
+        trip = await uow.repo.create_trip(
+            tenant,
+            owner_user_id=owner,
+            name="Paris",
+            destination="Paris",
+            starts_on=day,
+            ends_on=day,
+            timezone="UTC",
+            status=TripStatus.COMPLETED,
+        )
+        token = await issue_grant(uow.repo, source, trip.id)
+
+    auth = (coordinator, (tenant, owner, trip.id), token)
+    current = json.loads((await get_agenda(auth)).body)
+    response = await capture_browser_trip_memories(
+        TripMemoryCaptureRequest(
+            expected_revision=datetime.fromisoformat(current["trip"]["revision"]),
+            items=[],
+            share_with_friends=False,
+            pace_decision="skip",
+        ),
+        auth,
+    )
+    result = json.loads(response.body)
+
+    assert result["captured"] is True
+    assert result["already_captured"] is False
+    assert result["interaction_events"] == 0
+    assert result["shared_items"] == 0
+    preserved = json.loads((await get_agenda(auth)).body)["trip"]
+    assert preserved["memory_captured"] is True
+    assert preserved["memory_summary"] == []
+    assert preserved["memory_pace_decision"] == "skip"
+    async with UnitOfWork(factory) as uow:
+        event = await uow.session.scalar(
+            select(DomainEvent).where(
+                DomainEvent.tenant_id == tenant,
+                DomainEvent.idempotency_key == f"trip-memory-captured:{owner}:{trip.id}",
+            )
+        )
+        assert event is not None
+        assert event.payload["visibility"] == "private"
+        assert event.payload["selected_items"] == 0
+        assert event.payload["interaction_events"] == 0

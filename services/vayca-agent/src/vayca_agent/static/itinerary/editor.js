@@ -1061,6 +1061,7 @@ let flushing = false;
 let activeSection = 'plan';
 let mapFilter = 'plan';
 let tripActionBusy = false;
+let tripMemorySaveBusy = false;
 let memoryDismissed = false;
 let memoryPhotoObjectURL = null;
 let memoryPhotoTripId = null;
@@ -1356,7 +1357,11 @@ function renderMap() {
   const route = element('ol', null, 'map-route');
   stops.forEach((item, index) => {
     const row = element('li');
-    row.append(element('span', String(index + 1), 'map-stop-number'));
+    const stopButton = element('button', String(index + 1), 'map-stop-number');
+    stopButton.type = 'button';
+    stopButton.setAttribute('aria-label', `Open ${item.title} in itinerary`);
+    stopButton.addEventListener('click', () => openMapStop(item));
+    row.append(stopButton);
     row.append(
       item.starts_local ? element('time', clockText(item.starts_local)) : element('span', 'Saved'),
     );
@@ -1375,7 +1380,7 @@ function renderMap() {
     const friendLabel = friendVisitLabel(item.friend_visit_count);
     if (friendLabel) {
       const shared = element('span', friendLabel, 'friend-visit-label');
-      shared.setAttribute('aria-label', shared.textContent);
+      shared.setAttribute('aria-label', friendLabel);
       detail.append(shared);
     }
     row.append(detail);
@@ -1383,6 +1388,29 @@ function renderMap() {
   });
   sheet.append(route);
   content.append(sheet);
+}
+
+function openMapStop(item) {
+  if (item.status === 'idea') {
+    setSection('saved');
+    const card = [...$('saved-ideas').children].find((entry) => entry.dataset.itemId === item.id);
+    card?.focus?.();
+    card?.scrollIntoView?.({ block: 'center' });
+    return;
+  }
+  const date = item.starts_local?.slice(0, 10);
+  if (date) $('day').value = date;
+  renderDayTabs();
+  render();
+  setSection('plan');
+  const row = [...$('timeline').querySelectorAll('details[data-item-id]')].find(
+    (entry) => entry.dataset.itemId === item.id,
+  );
+  if (row) {
+    row.open = true;
+    row.querySelector('summary')?.focus?.();
+    row.scrollIntoView?.({ block: 'center' });
+  }
 }
 
 function renderSavedIdeas() {
@@ -1398,6 +1426,8 @@ function renderSavedIdeas() {
   }
   ideas.forEach((item) => {
     const card = element('article', null, 'idea-card');
+    card.dataset.itemId = item.id;
+    card.tabIndex = -1;
     card.append(element('h3', item.title));
     card.append(element('p', [item.location, item.note].filter(Boolean).join(' · ')));
     if (item.editable) {
@@ -2381,22 +2411,16 @@ $('post-trip-memory-later').addEventListener('click', () => {
   renderPostTripMemory();
 });
 $('show-memory-photo').addEventListener('click', revealTripMemoryPhoto);
-$('post-trip-memory-form').addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const button = $('save-trip-memories');
+async function saveTripMemories(button, items, paceDecision, shared) {
+  if (tripMemorySaveBusy) return;
+  tripMemorySaveBusy = true;
   const message = $('post-trip-memory-message');
-  const items = [...$('post-trip-memory-items').querySelectorAll('[data-memory-item-id]')]
-    .map((choice) => ({ item_id: choice.dataset.memoryItemId, action: choice.value || null }))
-    .filter((item) => item.action);
-  const paceDecision = $('post-trip-memory-pace').value;
-  if (!items.length && !paceDecision) {
-    message.textContent = 'Choose a place memory or a pace option to save.';
-    return;
-  }
-  button.disabled = true;
+  const saveButtons = [$('save-trip-memories'), $('preserve-trip-memory')].filter(Boolean);
+  saveButtons.forEach((saveButton) => {
+    saveButton.disabled = true;
+  });
   message.textContent = 'Saving your trip memories…';
   try {
-    const shared = $('share-post-trip-memory').checked;
     const result = await api('/trip/memories', {
       method: 'POST',
       body: JSON.stringify({
@@ -2408,8 +2432,16 @@ $('post-trip-memory-form').addEventListener('submit', async (event) => {
     });
     await load();
     const sharedPositive = result.shared_items > 0;
+    const privatePreserve = button.id === 'preserve-trip-memory';
     if (result.already_captured) {
-      $('message').textContent = 'Trip memories were already saved.';
+      const summary = privatePreserve
+        ? 'This completed trip was already preserved privately.'
+        : 'Trip memories were already saved.';
+      message.textContent = summary;
+      $('message').textContent = summary;
+    } else if (privatePreserve) {
+      message.textContent = 'Completed trip preserved privately. No place feedback was added.';
+      $('message').textContent = message.textContent;
     } else {
       const saved = [];
       if (items.length)
@@ -2422,8 +2454,29 @@ $('post-trip-memory-form').addEventListener('submit', async (event) => {
     }
   } catch (error) {
     message.textContent = error.message;
-    button.disabled = false;
+    saveButtons.forEach((saveButton) => {
+      saveButton.disabled = false;
+    });
+  } finally {
+    tripMemorySaveBusy = false;
   }
+}
+$('preserve-trip-memory').addEventListener('click', (event) =>
+  saveTripMemories(event.currentTarget, [], 'skip', false),
+);
+$('post-trip-memory-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('save-trip-memories');
+  const message = $('post-trip-memory-message');
+  const items = [...$('post-trip-memory-items').querySelectorAll('[data-memory-item-id]')]
+    .map((choice) => ({ item_id: choice.dataset.memoryItemId, action: choice.value || null }))
+    .filter((item) => item.action);
+  const paceDecision = $('post-trip-memory-pace').value;
+  if (!items.length && !paceDecision) {
+    message.textContent = 'Choose a place memory or a pace option to save.';
+    return;
+  }
+  await saveTripMemories(button, items, paceDecision, $('share-post-trip-memory').checked);
 });
 $('trip-tabs').addEventListener('keydown', (event) => {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;

@@ -21,6 +21,7 @@ from vayca_agent.db.models import (
     AuditLog,
     Conversation,
     DomainEvent,
+    InboundWork,
     Message,
     MonitoringSubscription,
     OutboundDelivery,
@@ -30,6 +31,7 @@ from vayca_agent.db.session import UnitOfWork
 from vayca_agent.domain.enums import TripItemKind, TripStatus
 from vayca_agent.domain.messages import MessageAttachment, SendResult
 from vayca_agent.providers.storage import LocalFilesystemStorage
+from vayca_agent.services import photo_inbox
 from vayca_agent.services.attachment_service import AttachmentService
 from vayca_agent.services.coordinator import ApplicationCoordinator
 from vayca_agent.services.inbox import process, receive
@@ -48,6 +50,7 @@ from vayca_agent.services.plans import (
     undo_plans,
 )
 from vayca_agent.services.runtime import Runtime
+from vayca_agent.services.vision_board_inbox import trip_card_declined
 from vayca_agent.services.weather import WeatherService
 
 
@@ -337,8 +340,24 @@ async def test_owner_live_view_uses_only_current_trip_flight_monitoring(engine):
 
 
 @pytest.mark.asyncio
-async def test_trip_card_photo_is_delivered_then_reused_privately(engine, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("automatic", [False, True])
+async def test_trip_card_photo_is_delivered_then_reused_privately(engine, tmp_path, automatic):  # noqa: F811
     factory, coordinator, source, tenant, owner, _, trip, token = await owner_context(engine)
+    if automatic:
+        async with UnitOfWork(factory) as uow:
+            conversation = await uow.session.scalar(
+                select(Conversation).where(
+                    Conversation.tenant_id == tenant,
+                    Conversation.owner_user_id == owner,
+                )
+            )
+            conversation.metadata_json = {
+                **conversation.metadata_json,
+                "pending_trip_card": {
+                    "trip_id": str(trip.id),
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+                },
+            }
     storage = LocalFilesystemStorage(tmp_path)
     photo_output = BytesIO()
     Image.new("RGB", (32, 24), (220, 30, 40)).save(photo_output, format="JPEG")
@@ -381,7 +400,7 @@ async def test_trip_card_photo_is_delivered_then_reused_privately(engine, tmp_pa
         update={
             "envelope_id": uuid4(),
             "external_message_id": str(uuid4()),
-            "text": "Make a trip card",
+            "text": "" if automatic else "Make a trip card",
             "attachments": [
                 MessageAttachment(
                     filename="selected-trip-photo.jpg",
@@ -399,10 +418,26 @@ async def test_trip_card_photo_is_delivered_then_reused_privately(engine, tmp_pa
         {},
         photo_message.external_thread_id,
     )
+    if automatic:
+        async with UnitOfWork(factory) as uow:
+            work = await uow.session.get(InboundWork, UUID(queued["work_id"]))
+            assert work.result == {
+                "trip_card": True,
+                "pending_trip_card_trip_id": str(trip.id),
+            }
     assert await process(runtime, tenant, UUID(queued["work_id"])) == "completed"
     assert downloaded == ["traveler-selected-photo"]
     assert len(uploaded) == 1
     assert uploaded[0][1:] == ("vayca-trip-card.png", "image/png")
+    if automatic:
+        async with UnitOfWork(factory) as uow:
+            conversation = await uow.session.scalar(
+                select(Conversation).where(
+                    Conversation.tenant_id == tenant,
+                    Conversation.owner_user_id == owner,
+                )
+            )
+            assert conversation.metadata_json["pending_trip_card"] is None
     with Image.open(BytesIO(uploaded[0][0])) as card:
         assert card.format == "PNG"
         assert card.size == (1080, 1350)
@@ -461,6 +496,173 @@ async def test_trip_card_photo_is_delivered_then_reused_privately(engine, tmp_pa
             (coordinator, (tenant, owner, trip.id), "share:public-view-only")
         )
     assert denied.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_declining_trip_photo_card_clears_pending_request(engine):  # noqa: F811
+    factory, coordinator, source, tenant, owner, _, trip, _ = await owner_context(engine)
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.session.scalar(
+            select(Conversation).where(
+                Conversation.tenant_id == tenant,
+                Conversation.owner_user_id == owner,
+            )
+        )
+        conversation.metadata_json = {
+            **conversation.metadata_json,
+            "pending_trip_card": {
+                "trip_id": str(trip.id),
+                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            },
+        }
+    runtime = Runtime(coordinator, graph=None)
+    decline = source.model_copy(
+        update={
+            "envelope_id": uuid4(),
+            "external_message_id": str(uuid4()),
+            "text": "No, thanks.",
+        }
+    )
+    queued = await receive(
+        coordinator,
+        decline,
+        "whatsapp",
+        decline.external_message_id,
+        {"text": decline.text},
+        decline.external_thread_id,
+    )
+
+    assert await process(runtime, tenant, UUID(queued["work_id"])) == "completed"
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.session.scalar(
+            select(Conversation).where(
+                Conversation.tenant_id == tenant,
+                Conversation.owner_user_id == owner,
+            )
+        )
+        assert conversation.metadata_json["pending_trip_card"] is None
+        deliveries = list(
+            await uow.session.scalars(
+                select(OutboundDelivery).where(
+                    OutboundDelivery.tenant_id == tenant,
+                    OutboundDelivery.user_id == owner,
+                )
+            )
+        )
+        assert any(
+            "I won't make a trip photo card" in delivery.message["text"] for delivery in deliveries
+        )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        "The trip card isn't needed",
+        "I don't think we should create a trip card",
+        "Don't create a card for my trip",
+        "I don't think we should create a card for my trip",
+    ],
+)
+async def test_decline_photo_and_pdf_routing(engine, monkeypatch, refusal):  # noqa: F811
+    factory, coordinator, source, tenant, owner, _, trip, _ = await owner_context(engine)
+    assert trip_card_declined(refusal)
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.session.scalar(
+            select(Conversation).where(
+                Conversation.tenant_id == tenant,
+                Conversation.owner_user_id == owner,
+            )
+        )
+        conversation_id = conversation.id
+        conversation.metadata_json = {
+            **conversation.metadata_json,
+            "pending_trip_card": {
+                "trip_id": str(trip.id),
+                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            },
+        }
+
+    document = source.model_copy(
+        update={
+            "envelope_id": uuid4(),
+            "external_message_id": str(uuid4()),
+            "attachments": [
+                MessageAttachment(
+                    filename="booking.pdf",
+                    content_type="application/pdf",
+                    external_id="traveler-booking-document",
+                )
+            ],
+        }
+    )
+    document_work = await receive(
+        coordinator,
+        document,
+        "whatsapp",
+        document.external_message_id,
+        {},
+        document.external_thread_id,
+    )
+    async with UnitOfWork(factory) as uow:
+        queued_document = await uow.session.get(InboundWork, UUID(document_work["work_id"]))
+        assert "trip_card" not in queued_document.result
+        assert "pending_trip_card_trip_id" not in queued_document.result
+        assert "batch_id" in queued_document.result
+
+    photo_extractions = []
+
+    async def skip_photo_extraction(runtime, envelope, row):
+        photo_extractions.append(envelope)
+        return None
+
+    monkeypatch.setattr(photo_inbox, "extract", skip_photo_extraction)
+    decline = source.model_copy(
+        update={
+            "envelope_id": uuid4(),
+            "external_message_id": str(uuid4()),
+            "text": refusal,
+            "attachments": [
+                MessageAttachment(
+                    filename="selected-trip-photo.jpg",
+                    content_type="image/jpeg",
+                    external_id="traveler-selected-photo",
+                )
+            ],
+        }
+    )
+    queued_decline = await receive(
+        coordinator,
+        decline,
+        "whatsapp",
+        decline.external_message_id,
+        {"text": decline.text},
+        decline.external_thread_id,
+    )
+    async with UnitOfWork(factory) as uow:
+        queued_photo = await uow.session.get(InboundWork, UUID(queued_decline["work_id"]))
+        assert "trip_card" not in queued_photo.result
+
+    await Runtime(coordinator, graph=None)._process_inbox_message(
+        decline, SimpleNamespace(conversation_id=conversation_id)
+    )
+    assert photo_extractions == [decline]
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.session.scalar(
+            select(Conversation).where(
+                Conversation.tenant_id == tenant,
+                Conversation.owner_user_id == owner,
+            )
+        )
+        assert conversation.metadata_json["pending_trip_card"] is None
+        card_event = await uow.session.scalar(
+            select(DomainEvent).where(
+                DomainEvent.tenant_id == tenant,
+                DomainEvent.aggregate_id == trip.id,
+                DomainEvent.event_type == "trip.card_photo_selected",
+            )
+        )
+        assert card_event is None
 
 
 @pytest.mark.asyncio

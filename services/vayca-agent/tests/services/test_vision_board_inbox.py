@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
 
@@ -10,6 +11,8 @@ from vayca_agent.services.vision_board_inbox import (
     _infer,
     _trip_card_caption,
     image_intent,
+    pending_trip_card_id,
+    trip_card_declined,
     trip_card_intent,
 )
 
@@ -24,7 +27,61 @@ def test_trip_card_requires_a_non_negated_explicit_request() -> None:
     assert trip_card_intent("Make a trip card for my Paris photo")
     assert trip_card_intent("Create a card for my trip")
     assert not trip_card_intent("Don't make a trip card with this photo")
+    assert not trip_card_intent("Don't create a card for my trip")
+    assert not trip_card_intent("I don't think we should create a card for my trip")
     assert not trip_card_intent("Make a trip card, never mind")
+    assert not trip_card_intent("The trip card isn't needed")
+    assert not trip_card_intent("Does the trip card include my dates?")
+
+
+def test_pending_trip_card_is_active_trip_scoped_and_expires() -> None:
+    trip_id = uuid4()
+    metadata = {
+        "active_trip_id": str(trip_id),
+        "pending_trip_card": {
+            "trip_id": str(trip_id),
+            "expires_at": (datetime.now(UTC) + timedelta(hours=1)).isoformat(),
+        },
+    }
+    assert pending_trip_card_id(metadata) == trip_id
+    assert (
+        pending_trip_card_id(
+            {
+                **metadata,
+                "pending_trip_card": {
+                    **metadata["pending_trip_card"],
+                    "expires_at": (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+                },
+            }
+        )
+        is None
+    )
+    assert pending_trip_card_id({**metadata, "active_trip_id": str(uuid4())}) is None
+    assert trip_card_declined("No thanks")
+    assert trip_card_declined("No, thanks.")
+    assert trip_card_declined("No, thank you")
+    assert trip_card_declined("No thanks, maybe later")
+    assert trip_card_declined("Not now, thanks")
+    assert trip_card_declined("Don't make a trip card")
+    assert trip_card_declined("Don't create a card for my trip")
+    assert trip_card_declined("Don't use this photo")
+    assert trip_card_declined("I don't like this photo")
+    assert trip_card_declined("I don't want you to use this photo")
+    assert trip_card_declined("I don't want this photo")
+    assert trip_card_declined("I don't think we should create a trip card")
+    assert trip_card_declined("I don't think we should create a card for my trip")
+    assert trip_card_declined("I don’t think we should create a card for my trip")
+    assert trip_card_declined("The trip card is not needed")
+    assert trip_card_declined("The trip card isn't needed")
+    assert trip_card_declined("The trip card isn’t needed")
+    assert trip_card_declined("No trip card, please")
+    assert not trip_card_declined("I don't like taking photos")
+    assert not trip_card_declined("Does the trip card not include my dates?")
+    assert not trip_card_declined("Why is there no trip card?")
+    assert not trip_card_declined("No trip card, right?")
+    assert not trip_card_declined("I don't know what the trip card contains")
+    assert not trip_card_declined("What should I not miss in Kyoto?")
+    assert not trip_card_declined("Here is my photo")
 
 
 def test_trip_card_caption_keeps_dates_travelers_and_three_highlights() -> None:

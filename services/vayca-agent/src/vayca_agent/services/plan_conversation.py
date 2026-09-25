@@ -886,6 +886,14 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
         conversation.metadata_json = {
             **metadata,
             "active_trip_id": str(trip.id),
+            "pending_trip_card": (
+                {
+                    "trip_id": str(trip.id),
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+                }
+                if envelope.channel is Channel.WHATSAPP
+                else None
+            ),
             "pending_trip_creation": None,
             "pending_reorder": None,
             "plan_clarification": None,
@@ -900,8 +908,9 @@ async def _create_trip_reply(coordinator, envelope, request: TripCreation, sourc
             reply += "\n\n" + await editor_reply(coordinator, repo, envelope, itinerary)
         if envelope.channel is Channel.WHATSAPP:
             reply += (
-                "\n\nWant a trip photo card here? Send one photo with ‘make a trip card’. "
-                "I’ll use only the photo you choose."
+                "\n\nWant a trip photo card? Send one photo here within 24 hours. "
+                "I’ll use only the photo you choose; you can ask for another later with "
+                "‘make a trip card’."
             )
         if planning:
             prompt, choices = sightseeing_prompt(planning)

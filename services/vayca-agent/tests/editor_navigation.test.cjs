@@ -883,6 +883,7 @@ test('day chapter numbers count calendar days from trip start across years and D
       this.children.push(...children);
     },
     setAttribute() {},
+    addEventListener() {},
   });
   for (const [start, day, label] of [
     ['2026-10-01', '2026-10-02', 'DAY 02'],
@@ -1170,6 +1171,7 @@ test('visited map layer uses only owner-recorded visited stops', () => {
     setAttribute(name, value) {
       this[name] = value;
     },
+    addEventListener() {},
     querySelector: () => null,
     querySelectorAll: () => [],
   });
@@ -1382,6 +1384,215 @@ test('friend visit counts label the matching route stops', () => {
   assert.equal(vm.runInContext('friendVisitLabel(1)', b.context), '♥ Shared by a friend');
   assert.equal(vm.runInContext('friendVisitLabel(3)', b.context), '♥ 3 friends went here');
   assert.equal(vm.runInContext('friendVisitLabel(0)', b.context), '');
+});
+
+test('numbered map stop opens its itinerary day and friend count stays a badge', () => {
+  const b = browser();
+  const makeNode = (tag, textContent = '', className = '') => ({
+    tag,
+    textContent: textContent || '',
+    className,
+    dataset: {},
+    children: [],
+    listeners: {},
+    append(...children) {
+      this.children.push(...children);
+    },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    setAttribute(name, value) {
+      this[name] = value;
+    },
+    addEventListener(name, listener) {
+      this.listeners[name] = listener;
+    },
+    classList: { add() {} },
+  });
+  b.context.document.createElement = makeNode;
+  b.context.syncMapDays = () => {};
+  b.context.stopLocation = () => true;
+  b.context.mapLocations = () => ['Louvre, Paris'];
+  b.context.dayMap = () => null;
+  const stop = {
+    dataset: { itemId: 'stop-1' },
+    querySelector: () => ({
+      focus() {
+        stop.focused = true;
+      },
+    }),
+    scrollIntoView() {
+      this.scrolled = true;
+    },
+  };
+  b.nodes.day = { value: '' };
+  b.nodes['day-tabs'] = { replaceChildren() {}, setAttribute() {} };
+  b.nodes.timeline = { querySelectorAll: () => [stop] };
+  b.context.renderDayTabs = () => {};
+  b.context.render = () => {};
+  b.context.setSection = (section) => {
+    b.context.openedSection = section;
+  };
+  const friendsFilter = makeNode('button');
+  friendsFilter.dataset.mapFilter = 'friends';
+  b.nodes['map-filters'] = {
+    querySelector: () => friendsFilter,
+    querySelectorAll: () => [friendsFilter],
+  };
+  b.nodes['map-day'] = { value: '2026-10-03', replaceChildren() {} };
+  b.nodes['map-content'] = makeNode('div');
+  b.nodes['map-title'] = makeNode('h2');
+  b.nodes['map-summary'] = makeNode('p');
+  b.nodes['map-message'] = makeNode('p');
+  b.context.view = {
+    maps_embed_key: null,
+    trip: {
+      destination: 'Paris',
+      actor_user_id: 'owner-1',
+      memory_captured: false,
+      starts_on: '2026-10-03',
+      ends_on: '2026-10-03',
+      timezone: 'Europe/Paris',
+    },
+    items: [
+      {
+        id: 'stop-1',
+        status: 'planned',
+        title: 'Louvre',
+        location: 'Louvre, Paris',
+        starts_local: '2026-10-03T10:00',
+        friend_visit_count: 2,
+      },
+    ],
+  };
+  vm.runInContext(`view = ${JSON.stringify(b.context.view)}`, b.context);
+  vm.runInContext("mapFilter = 'friends'; renderMap()", b.context);
+  const sheet = b.nodes['map-content'].children.find(
+    (child) => child.className === 'map-route-sheet',
+  );
+  const route = sheet.children.find((child) => child.className === 'map-route');
+  const [numberButton, , detail] = route.children[0].children;
+  const friendBadge = detail.children.find((child) => child.className === 'friend-visit-label');
+  assert.equal(numberButton.tag, 'button');
+  assert.equal(friendBadge.tag, 'span');
+  numberButton.listeners.click();
+  assert.equal(b.nodes.day.value, '2026-10-03');
+  assert.equal(b.context.openedSection, 'plan');
+  assert.equal(stop.open, true);
+  assert.equal(stop.focused, true);
+  assert.equal(stop.scrolled, true);
+});
+
+test('saved map idea opens and focuses its matching saved card', () => {
+  const b = browser();
+  const makeNode = (tag, textContent = '', className = '') => ({
+    tag,
+    textContent: textContent || '',
+    className,
+    dataset: {},
+    children: [],
+    append(...children) {
+      this.children.push(...children);
+    },
+    replaceChildren(...children) {
+      this.children = children;
+    },
+    focus() {
+      this.focused = true;
+    },
+    scrollIntoView() {
+      this.scrolled = true;
+    },
+  });
+  b.context.document.createElement = makeNode;
+  b.nodes['saved-ideas'] = makeNode('div');
+  b.context.view = {
+    items: [
+      { id: 'idea-1', status: 'idea', title: 'Canal Saint-Martin stroll', location: 'Paris' },
+    ],
+  };
+  vm.runInContext(`view = ${JSON.stringify(b.context.view)}; renderSavedIdeas()`, b.context);
+  b.context.setSection = (section) => {
+    b.context.openedSection = section;
+  };
+  vm.runInContext('openMapStop(view.items[0])', b.context);
+  const [card] = b.nodes['saved-ideas'].children;
+  assert.equal(card.dataset.itemId, 'idea-1');
+  assert.equal(b.context.openedSection, 'saved');
+  assert.equal(card.focused, true);
+  assert.equal(card.scrolled, true);
+});
+
+test('one-tap trip preservation posts an empty private memory with the current revision', async () => {
+  const b = browser('?trip=trip-1');
+  vm.runInContext(
+    "view = { trip: { id: 'trip-1', actor_user_id: 'owner-1', access_id: null, access_mode: 'owner', revision: 'rev-7' } }; load = async () => {}",
+    b.context,
+  );
+  let request;
+  b.context.fetch = async (url, options) => {
+    request = { url, body: JSON.parse(options.body) };
+    return { ok: true, json: async () => ({ shared_items: 0 }) };
+  };
+  const button = { id: 'preserve-trip-memory', disabled: false };
+  const formButton = { id: 'save-trip-memories', disabled: false };
+  b.nodes['preserve-trip-memory'] = button;
+  b.nodes['save-trip-memories'] = formButton;
+  b.context.preserveButton = button;
+  await vm.runInContext("saveTripMemories(preserveButton, [], 'skip', false)", b.context);
+  assert.equal(request.url, '/itinerary/api/trip/memories');
+  assert.deepEqual(request.body, {
+    expected_revision: 'rev-7',
+    items: [],
+    pace_decision: 'skip',
+    share_with_friends: false,
+  });
+  assert.equal(button.disabled, true);
+  assert.equal(formButton.disabled, true);
+  assert.equal(
+    b.nodes['post-trip-memory-message'].textContent,
+    'Completed trip preserved privately. No place feedback was added.',
+  );
+  assert.equal(
+    b.nodes.message.textContent,
+    'Completed trip preserved privately. No place feedback was added.',
+  );
+});
+
+test('trip memory save choices cannot race and discard selected feedback', async () => {
+  const b = browser('?trip=trip-1');
+  vm.runInContext(
+    "view = { trip: { id: 'trip-1', actor_user_id: 'owner-1', access_id: null, access_mode: 'owner', revision: 'rev-7' } }; load = async () => {}",
+    b.context,
+  );
+  let finishFetch;
+  let requests = 0;
+  b.context.fetch = () => {
+    requests++;
+    return new Promise((resolve) => {
+      finishFetch = resolve;
+    });
+  };
+  const preserveButton = { id: 'preserve-trip-memory', disabled: false };
+  const formButton = { id: 'save-trip-memories', disabled: false };
+  b.nodes['preserve-trip-memory'] = preserveButton;
+  b.nodes['save-trip-memories'] = formButton;
+  b.context.preserveButton = preserveButton;
+  b.context.formButton = formButton;
+  const preserve = vm.runInContext(
+    "saveTripMemories(preserveButton, [], 'skip', false)",
+    b.context,
+  );
+  assert.equal(preserveButton.disabled, true);
+  assert.equal(formButton.disabled, true);
+  await vm.runInContext(
+    "saveTripMemories(formButton, [{ item_id: 'stop-1', action: 'visited' }], 'balanced', true)",
+    b.context,
+  );
+  assert.equal(requests, 1);
+  finishFetch({ ok: true, json: async () => ({ shared_items: 0 }) });
+  await preserve;
+  assert.equal(requests, 1);
 });
 
 test('completed trip story keeps itinerary stops and overlays recorded memories', () => {
