@@ -1,4 +1,4 @@
-const CACHE = 'vayca-itinerary-shell-v6';
+const CACHE = 'vayca-itinerary-shell-v9';
 const SHELL = ['/itinerary', '/itinerary/assets/editor.js', '/itinerary/assets/style.css'];
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(SHELL)));

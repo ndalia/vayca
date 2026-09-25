@@ -11,7 +11,7 @@ from sqlalchemy.orm import aliased
 
 from vayca_agent.db.models import ExternalEvent, InboundWork, WebhookEvent
 from vayca_agent.db.session import InboxLeaseLost, UnitOfWork, active_inbox, check_inbox_claim
-from vayca_agent.domain.enums import EventProcessingStatus
+from vayca_agent.domain.enums import Channel, EventProcessingStatus
 from vayca_agent.domain.events import ExternalEvent as EventEnvelope
 from vayca_agent.domain.messages import IncomingEnvelope, OutboundMessage
 
@@ -122,10 +122,52 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
         uow.session.add(work)
         await uow.session.flush()
         receipt.work_id = work.id
-        from .vision_board_inbox import image_intent
+        from .vision_board_inbox import (
+            image_intent,
+            pending_trip_card_id,
+            single_trip_card_photo,
+            trip_card_declined,
+            trip_card_intent,
+            trip_photo_declined,
+        )
 
-        if envelope.attachments and image_intent(envelope.text):
+        if (
+            envelope.attachments
+            and envelope.channel is Channel.WHATSAPP
+            and trip_photo_declined(envelope.text, has_attachment=True)
+        ):
+            work.result = {"photo_use_declined": True}
+        elif (
+            envelope.attachments
+            and envelope.channel is Channel.WHATSAPP
+            and trip_card_intent(envelope.text)
+            and single_trip_card_photo(envelope)
+        ):
+            work.result = {"trip_card": True}
+        elif envelope.attachments and image_intent(envelope.text):
             work.result = {"vision_board": True}
+        elif (
+            envelope.attachments
+            and envelope.channel is Channel.WHATSAPP
+            and not trip_card_declined(envelope.text)
+        ):
+            conversation = await uow.repo.find_conversation_by_thread(
+                envelope.tenant_id,
+                owner_user_id=envelope.user_id,
+                provider=envelope.provider,
+                channel=envelope.channel,
+                external_thread_id=envelope.external_thread_id,
+            )
+            trip_id = (
+                pending_trip_card_id(conversation.metadata_json or {}) if conversation else None
+            )
+            if trip_id is not None and single_trip_card_photo(envelope):
+                work.result = {
+                    "trip_card": True,
+                    "pending_trip_card_trip_id": str(trip_id),
+                }
+            else:
+                await photo_inbox.join_batch(uow, work, envelope)
         elif envelope.attachments:
             await photo_inbox.join_batch(uow, work, envelope)
         receipt.processing_status = EventProcessingStatus.RECEIVED
@@ -188,6 +230,26 @@ async def _finish_receipt(uow, work):
 
 async def _interrupted(uow, work):
     envelope = IncomingEnvelope.model_validate(work.envelope)
+    if envelope.attachments and work.result.get("trip_card"):
+        work.status, work.error_code = "failed", "TRIP_CARD_FAILED"
+        delivery, _ = await enqueue(
+            uow.repo,
+            envelope.provider,
+            OutboundMessage(
+                tenant_id=work.tenant_id,
+                channel=envelope.channel,
+                recipient=envelope.sender,
+                text=(
+                    "I couldn't create that trip photo card. Please resend one photo with "
+                    "‘make a trip card’."
+                ),
+            ),
+            key=f"response:{envelope.metadata.get('request_id') or envelope.external_message_id}",
+            user_id=work.user_id,
+        )
+        work.result = {**work.result, "delivery_id": str(delivery.id)}
+        await _finish_receipt(uow, work)
+        return
     if envelope.attachments and work.result.get("vision_board"):
         work.status, work.error_code = "failed", "VISION_BOARD_IMAGE_FAILED"
         delivery, _ = await enqueue(
@@ -333,6 +395,16 @@ async def process(runtime, tenant_id: UUID, work_id: UUID, *, evaluation_inline:
         summary = work.provider == photo_inbox.SUMMARY_PROVIDER
         event_work = work.provider == EVENT_PROVIDER
         approval_work = work.provider == APPROVAL_PROVIDER
+        pending_trip_card_trip_id = work.result.get("pending_trip_card_trip_id")
+        if pending_trip_card_trip_id:
+            envelope = envelope.model_copy(
+                update={
+                    "metadata": {
+                        **envelope.metadata,
+                        "pending_trip_card_trip_id": pending_trip_card_trip_id,
+                    }
+                }
+            )
     context_token = active_inbox.set(scope)
     try:
         async with asyncio.timeout(90):

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from base64 import b64encode
 from collections.abc import Mapping
 from datetime import UTC, datetime
@@ -12,7 +13,8 @@ from uuid import NAMESPACE_URL, UUID, uuid5
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 
-from vayca_agent.db.models import Message
+from vayca_agent.db.models import Conversation, Message, TripTraveler
+from vayca_agent.domain.enums import Channel
 from vayca_agent.domain.messages import IncomingEnvelope, MessageAttachment
 from vayca_agent.services.modeling import ModelRequest
 
@@ -20,6 +22,136 @@ from . import vision_boards
 
 MAX_IMAGE_ATTACHMENTS = 3
 VISION_TASK = "vision_board_inspiration"
+_TRIP_CARD_RE = re.compile(
+    r"\b(?:make|create|generate|send|share|prepare)\b[^.!?]{0,50}"
+    r"\b(?:trip|itinerary)\s+(?:photo\s+)?card\b|"
+    r"\b(?:make|create|generate|send|share|prepare)\b[^.!?]{0,50}"
+    r"\bcard\s+(?:for|of)\s+(?:my\s+|the\s+)?trip\b",
+    re.IGNORECASE,
+)
+_TRIP_CARD_NEGATION_RE = re.compile(
+    r"\b(?:no|don't|don’t|dont|do\s+not|not|never|cancel|skip)\b"
+    r"[^.!?]{0,80}\b(?:trip|itinerary)\s+(?:photo\s+)?card\b|"
+    r"\b(?:trip|itinerary)\s+(?:photo\s+)?card\b[^.!?]{0,40}"
+    r"\b(?:not|never\s+mind|cancel|skip)\b",
+    re.IGNORECASE,
+)
+_TRIP_CARD_DECLINE_CONTEXT_RE = re.compile(
+    r"^\s*no\s+(?:trip|itinerary)\s+(?:photo\s+)?card"
+    r"(?:[\s,]+(?:please|thanks|thank\s+you))?[.!]*\s*$|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+think\b[^.!?]{0,50}"
+    r"\b(?:should|want|need|make|create|use|send|share|show|choose|select)\b"
+    r"[^.!?]{0,40}\b(?:"
+    r"(?:trip|itinerary)\s+(?:photo\s+)?card|"
+    r"card\s+(?:for|of)\s+(?:my\s+|the\s+)?trip)\b|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+"
+    r"(?:want|need|like|make|create|use|send|share|show|choose|select)\b"
+    r"[^.!?]{0,40}\b(?:"
+    r"(?:trip|itinerary)\s+(?:photo\s+)?card|"
+    r"card\s+(?:for|of)\s+(?:my\s+|the\s+)?trip)\b|"
+    r"\b(?:cancel|skip)\b[^.!?]{0,40}\b(?:trip|itinerary)\s+(?:photo\s+)?card\b|"
+    r"\b(?:trip|itinerary)\s+(?:photo\s+)?card\b[^.!?]{0,30}"
+    r"\b(?:no(?:[\s,]+(?:thanks|thank\s+you))?|not\s+(?:right\s+now|now|today|yet|needed|wanted)|"
+    r"(?:isn't|isn’t|isnt|is\s+not)\s+(?:needed|wanted)|never\s+mind|cancel|skip)\b",
+    re.IGNORECASE,
+)
+_TRIP_CARD_DECLINE_RE = re.compile(
+    r"^\s*(?:no(?:[\s,]+(?:thanks|thank\s+you))?"
+    r"(?:[\s,]+(?:maybe\s+later|not\s+(?:right\s+)?now|not\s+today|not\s+yet))?|"
+    r"nope|not\s+(?:right\s+)?now|not\s+today|not\s+yet|maybe\s+later|"
+    r"skip(?:\s+it)?|cancel|never\s+mind)"
+    r"(?:[\s,]+(?:thanks|thank\s+you))?[.!?]*\s*$",
+    re.IGNORECASE,
+)
+_PHOTO_REFERENCE = r"(?:(?:this|that|my|the|a|an)\s+)?(?:attached\s+)?(?:photo|picture|image)"
+_TRIP_PHOTO_DECLINE_RE = re.compile(
+    r"\bnot\s+" + _PHOTO_REFERENCE + r"\b|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+"
+    r"(?:(?:want(?:\s+you)?(?:\s+to)?\s+)?(?:like|use|select|choose|send|share)\s+"
+    + _PHOTO_REFERENCE
+    + r"|want\s+"
+    + _PHOTO_REFERENCE
+    + r")\b",
+    re.IGNORECASE,
+)
+_TRIP_PHOTO_PRONOUN_DECLINE_RE = re.compile(
+    r"\bnot\s+(?:it|this|that|these|them|those)\b|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+"
+    r"(?:(?:want(?:\s+you)?(?:\s+to)?\s+)?(?:like|use|select|choose|send|share)|want)\s+"
+    r"(?:it|this|that|these|them|those)\b",
+    re.IGNORECASE,
+)
+
+
+def trip_card_intent(text: str) -> bool:
+    """Require an explicit trip-card request before using an attached photo."""
+    return bool(
+        _TRIP_CARD_RE.search(text)
+        and not _TRIP_CARD_NEGATION_RE.search(text)
+        and not trip_card_declined(text)
+    )
+
+
+def trip_card_declined(text: str) -> bool:
+    return bool(
+        _TRIP_CARD_DECLINE_RE.fullmatch(text)
+        or _TRIP_CARD_DECLINE_CONTEXT_RE.search(text)
+        or trip_photo_declined(text)
+    )
+
+
+def trip_photo_declined(text: str, *, has_attachment: bool = False) -> bool:
+    return bool(
+        _TRIP_PHOTO_DECLINE_RE.search(text)
+        or has_attachment
+        and _TRIP_PHOTO_PRONOUN_DECLINE_RE.search(text)
+    )
+
+
+def single_trip_card_photo(envelope: IncomingEnvelope) -> bool:
+    return len(envelope.attachments) == 1 and envelope.attachments[
+        0
+    ].content_type.casefold().startswith("image/")
+
+
+def pending_trip_card_id(metadata: Mapping[str, Any]) -> UUID | None:
+    pending = metadata.get("pending_trip_card")
+    if not isinstance(pending, Mapping):
+        return None
+    try:
+        trip_id = UUID(str(pending["trip_id"]))
+        expires_at = datetime.fromisoformat(str(pending["expires_at"]).replace("Z", "+00:00"))
+    except (KeyError, TypeError, ValueError):
+        return None
+    if (
+        expires_at.tzinfo is None
+        or expires_at <= datetime.now(UTC)
+        or metadata.get("active_trip_id") != str(trip_id)
+    ):
+        return None
+    return trip_id
+
+
+def _trip_card_caption(view: dict[str, Any], travelers: list[str]) -> str:
+    trip = view["trip"]
+    title = trip["name"]
+    destination = trip.get("destination")
+    if destination and destination.casefold() not in title.casefold():
+        title += f" · {destination}"
+    lines = [f"{title} · {trip['starts_on']} – {trip['ends_on']}"]
+    if travelers:
+        shown_travelers = [name[:40] for name in travelers[:4]]
+        if len(travelers) > 4:
+            shown_travelers.append(f"+{len(travelers) - 4} more")
+        lines.append("Travelers: " + ", ".join(shown_travelers))
+    highlights = [
+        item["title"]
+        for item in view["items"]
+        if item.get("kind") != "flight" and item.get("status") != "cancelled" and item.get("title")
+    ][:3]
+    if highlights:
+        lines.append("Highlights: " + " · ".join(title[:60] for title in highlights))
+    return "\n".join(lines)
 
 
 class InspirationInference(BaseModel):
@@ -166,7 +298,14 @@ async def _resolve_board(repo: Any, envelope: IncomingEnvelope, row: Any):
 
 
 async def _capture(
-    runtime: Any, envelope: IncomingEnvelope, row: Any, index: int, incoming: MessageAttachment
+    runtime: Any,
+    envelope: IncomingEnvelope,
+    row: Any,
+    index: int,
+    incoming: MessageAttachment,
+    *,
+    storage_key_prefix: str = "vision",
+    repo: Any | None = None,
 ):
     service = runtime.attachment_service
     if service is None:
@@ -197,7 +336,9 @@ async def _capture(
     else:
         stored = await service.capture(
             incoming,
-            storage_key=f"{envelope.tenant_id}/messages/{row.id}/vision-{index}-{safe_name}",
+            storage_key=(
+                f"{envelope.tenant_id}/messages/{row.id}/{storage_key_prefix}-{index}-{safe_name}"
+            ),
             content=content,
         )
     if content is None:
@@ -205,8 +346,9 @@ async def _capture(
         content = await storage.get(stored.storage_key) if storage and stored.storage_key else None
     if not content:
         raise ValueError("image content is unavailable")
-    async with runtime.coordinator._unit_of_work() as uow:
-        message = await uow.session.scalar(
+
+    async def persist_message_attachment(session):
+        message = await session.scalar(
             select(Message)
             .where(
                 Message.tenant_id == envelope.tenant_id,
@@ -221,7 +363,216 @@ async def _capture(
                 attachments.append({})
             attachments[index] = stored.model_dump(mode="json")
             message.attachments = attachments
+
+    if repo is not None:
+        await persist_message_attachment(repo.session)
+    else:
+        async with runtime.coordinator._unit_of_work() as uow:
+            await persist_message_attachment(uow.session)
     return stored, content
+
+
+async def create_trip_card(
+    runtime: Any,
+    envelope: IncomingEnvelope,
+    row: Any,
+    *,
+    pending_trip_id: UUID | str | None = None,
+) -> bool:
+    """Send one traveler-selected photo with the active trip's editor link."""
+
+    from .outbox import queue_reply
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        repo = uow.repo
+        if envelope.user_id is None:
+            await queue_reply(
+                runtime.coordinator,
+                repo,
+                envelope,
+                "Link your WhatsApp to Vayca before creating a trip photo card.",
+            )
+            return True
+        if envelope.channel is not Channel.WHATSAPP:
+            return False
+        if len(envelope.attachments) != 1:
+            await queue_reply(
+                runtime.coordinator,
+                repo,
+                envelope,
+                "For a trip photo card, send one photo with the request.",
+            )
+            return True
+        conversation = await repo.session.scalar(
+            select(Conversation)
+            .where(
+                Conversation.id == row.conversation_id,
+                Conversation.tenant_id == envelope.tenant_id,
+                Conversation.owner_user_id == envelope.user_id,
+            )
+            .with_for_update()
+        )
+        metadata = dict(getattr(conversation, "metadata_json", {}) or {})
+        pending_id = pending_trip_card_id(metadata)
+        if pending_trip_id is not None:
+            try:
+                expected_trip_id = UUID(str(pending_trip_id))
+            except (TypeError, ValueError):
+                return False
+            if pending_id != expected_trip_id:
+                if metadata.get("pending_trip_card") is not None and pending_id is None:
+                    conversation.metadata_json = {**metadata, "pending_trip_card": None}
+                return False
+            trip_id = expected_trip_id
+        else:
+            try:
+                trip_id = UUID(str(metadata.get("active_trip_id")))
+            except (TypeError, ValueError):
+                trip_id = None
+        trip = await repo.get_trip(envelope.tenant_id, trip_id) if trip_id else None
+        if trip is None or trip.owner_user_id != envelope.user_id:
+            await queue_reply(
+                runtime.coordinator,
+                repo,
+                envelope,
+                "Open your trip in Vayca first, then resend one photo with ‘make a trip card’.",
+            )
+            return True
+
+        stored, content = await _capture(
+            runtime,
+            envelope,
+            row,
+            0,
+            envelope.attachments[0],
+            storage_key_prefix="trip-card",
+            repo=repo,
+        )
+        from .plans import agenda
+
+        view = await agenda(repo, envelope.tenant_id, envelope.user_id, trip.id)
+        owner = await repo.get_user(envelope.tenant_id, envelope.user_id)
+        traveler_names = [owner.display_name] if owner else []
+        for traveler in await repo.session.scalars(
+            select(TripTraveler)
+            .where(
+                TripTraveler.tenant_id == envelope.tenant_id,
+                TripTraveler.trip_id == trip.id,
+            )
+            .order_by(TripTraveler.display_name)
+        ):
+            if traveler.display_name not in traveler_names:
+                traveler_names.append(traveler.display_name)
+        caption = _trip_card_caption(view, traveler_names)
+        from .vision_board_cards import (
+            CARD_CONTENT_TYPE,
+            TRIP_CARD_FILENAME,
+            render_trip_photo_card,
+        )
+        from .vision_boards import _whatsapp_image_attachment
+
+        highlights = [
+            item["title"]
+            for item in view["items"]
+            if item.get("kind") != "flight"
+            and item.get("status") != "cancelled"
+            and item.get("title")
+        ][:3]
+        card_content, card_filename, card_content_type = (
+            content,
+            stored.filename,
+            stored.content_type,
+        )
+        try:
+            card_content = render_trip_photo_card(view["trip"], traveler_names, highlights, content)
+        except (OSError, ValueError):
+            pass
+        else:
+            card_filename = TRIP_CARD_FILENAME
+            card_content_type = CARD_CONTENT_TYPE
+        attachments = await _whatsapp_image_attachment(
+            runtime.coordinator,
+            envelope,
+            card_content,
+            filename=card_filename,
+            content_type=card_content_type,
+        )
+        if attachments:
+            from .social import _event
+
+            await _event(
+                repo,
+                envelope.tenant_id,
+                "trip.card_photo_selected",
+                "trip",
+                trip.id,
+                actor_user_id=envelope.user_id,
+                payload={
+                    "source_message_id": str(row.id),
+                    "source_attachment_id": str(stored.attachment_id)
+                    if stored.attachment_id
+                    else None,
+                    "attachment_index": 0,
+                },
+                idempotency_key=f"trip-card-photo:{trip.id}:{row.id}",
+            )
+            reply = f"Trip photo card\n\n{caption}"
+        else:
+            reply = f"I saved the photo privately, but couldn't attach it in WhatsApp.\n\n{caption}"
+        follow_up = None
+        if runtime.coordinator.itinerary_base_url:
+            from .plans import issue_grant
+
+            access_token = await issue_grant(repo, envelope, trip.id)
+            follow_up = (
+                "Your trip is ready.\n"
+                f"{runtime.coordinator.itinerary_base_url.rstrip('/')}/itinerary?"
+                f"trip={trip.id}#{access_token}"
+            )
+        conversation.metadata_json = {**metadata, "pending_trip_card": None}
+        await queue_reply(
+            runtime.coordinator,
+            repo,
+            envelope,
+            reply,
+            attachments=attachments,
+            follow_up=follow_up,
+        )
+        return True
+
+
+async def decline_pending_trip_card(
+    runtime: Any, envelope: IncomingEnvelope, row: Any, *, photo_refusal: bool = False
+) -> bool:
+    if envelope.channel is not Channel.WHATSAPP or envelope.user_id is None:
+        return False
+    from .outbox import queue_reply
+
+    async with runtime.coordinator._unit_of_work() as uow:
+        repo = uow.repo
+        conversation = await repo.session.scalar(
+            select(Conversation)
+            .where(
+                Conversation.id == row.conversation_id,
+                Conversation.tenant_id == envelope.tenant_id,
+                Conversation.owner_user_id == envelope.user_id,
+            )
+            .with_for_update()
+        )
+        metadata = dict(getattr(conversation, "metadata_json", {}) or {})
+        if pending_trip_card_id(metadata) is None and not photo_refusal:
+            return False
+        if metadata.get("pending_trip_card") is not None:
+            conversation.metadata_json = {**metadata, "pending_trip_card": None}
+        await queue_reply(
+            runtime.coordinator,
+            repo,
+            envelope,
+            "Understood. I won't use it for your trip card."
+            if photo_refusal
+            else "No problem. I won't make a trip photo card. You can ask for one anytime.",
+        )
+    return True
 
 
 def _note(inference: InspirationInference) -> str:
@@ -330,4 +681,12 @@ async def extract(runtime: Any, envelope: IncomingEnvelope, row: Any) -> None:
         )
 
 
-__all__ = ["InspirationInference", "VISION_TASK", "extract", "image_intent"]
+__all__ = [
+    "InspirationInference",
+    "VISION_TASK",
+    "create_trip_card",
+    "extract",
+    "image_intent",
+    "trip_photo_declined",
+    "trip_card_intent",
+]

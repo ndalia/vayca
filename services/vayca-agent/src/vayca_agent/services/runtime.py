@@ -305,18 +305,75 @@ class Runtime:
         )
 
     async def _process_inbox_message(self, envelope, row):
+        from .vision_board_inbox import (
+            decline_pending_trip_card,
+            single_trip_card_photo,
+            trip_card_declined,
+            trip_card_intent,
+            trip_photo_declined,
+        )
+
+        if envelope.channel is Channel.WHATSAPP and trip_photo_declined(
+            envelope.text, has_attachment=bool(envelope.attachments)
+        ):
+            await decline_pending_trip_card(self, envelope, row, photo_refusal=True)
+            return {
+                "status": "completed",
+                "message_id": str(getattr(row, "id", envelope.envelope_id)),
+                "response_text": "Understood. I won't use it for your trip card.",
+            }
         if envelope.attachments:
-            if _is_vision_board_image(envelope):
+            if envelope.channel is Channel.WHATSAPP and trip_card_declined(envelope.text):
+                await decline_pending_trip_card(self, envelope, row)
+            if (
+                envelope.channel is Channel.WHATSAPP
+                and trip_card_intent(envelope.text)
+                and single_trip_card_photo(envelope)
+            ):
+                from .vision_board_inbox import create_trip_card
+
+                await create_trip_card(self, envelope, row)
+            elif (
+                envelope.channel is Channel.WHATSAPP
+                and envelope.metadata.get("pending_trip_card_trip_id")
+                and single_trip_card_photo(envelope)
+            ):
+                from .vision_board_inbox import create_trip_card
+
+                created = await create_trip_card(
+                    self,
+                    envelope,
+                    row,
+                    pending_trip_id=envelope.metadata["pending_trip_card_trip_id"],
+                )
+                if not created:
+                    from .photo_inbox import extract
+
+                    await extract(self, envelope, row)
+            elif _is_vision_board_image(envelope):
                 from .vision_board_inbox import extract
+
+                await extract(self, envelope, row)
             else:
                 from .photo_inbox import extract
 
-            await extract(self, envelope, row)
+                await extract(self, envelope, row)
             return
         if envelope.metadata.get("message_type") == "unsupported":
             # Meta sends a separate unsupported event for provider-level noise. It is
             # not a user photo and must not be presented as an OCR failure.
             return {"status": "ignored", "reason": "unsupported_message_type"}
+        if (
+            envelope.channel is Channel.WHATSAPP
+            and trip_card_declined(envelope.text)
+            and await decline_pending_trip_card(self, envelope, row)
+        ):
+            return {
+                "status": "completed",
+                "message_id": str(getattr(row, "id", envelope.envelope_id)),
+                "response_text": "No problem. I won't make a trip photo card. "
+                "You can ask for one anytime.",
+            }
         query_reply = await self._trip_query_reply(envelope)
         if query_reply is not None:
             await self.coordinator.send_message_text(envelope, query_reply)

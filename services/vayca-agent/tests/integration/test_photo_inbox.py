@@ -100,6 +100,42 @@ async def ready(factory):
 
 
 @pytest.mark.asyncio
+async def test_trip_card_photo_bypasses_the_photo_summary_batch(engine):  # noqa: F811
+    factory, tenant, _, owner, _ = await setup(engine)
+    runtime = runtime_for(factory, [])
+    source = envelope(tenant, "Make a trip card for my Paris photo").model_copy(
+        update={
+            "user_id": owner,
+            "attachments": [
+                MessageAttachment(
+                    filename="paris.jpg", content_type="image/jpeg", external_id="photo"
+                )
+            ],
+        }
+    )
+
+    queued = await receive(
+        runtime.coordinator,
+        source,
+        "whatsapp",
+        source.external_message_id,
+        {},
+        source.external_thread_id,
+    )
+
+    async with UnitOfWork(factory) as uow:
+        work = await uow.session.get(InboundWork, UUID(queued["work_id"]))
+        batches = await uow.session.scalars(
+            select(PhotoBatch).where(
+                PhotoBatch.tenant_id == tenant,
+                PhotoBatch.user_id == owner,
+            )
+        )
+        assert work.result["trip_card"] is True
+        assert batches.all() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("crash", ["storage", "capture", "document", "canonical"])
 async def test_photo_restart_checkpoints_and_fenced_idempotent_apply(
     engine,  # noqa: F811

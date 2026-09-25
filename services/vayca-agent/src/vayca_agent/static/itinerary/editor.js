@@ -42,7 +42,9 @@ if (location.hash) {
 }
 const offlineDbName = 'vayca.itinerary.v1';
 const offlineSchemaVersion = 2;
-let offlineDbPromise;
+let offlineDbPromise,
+  localMutationVersion = 0,
+  refreshAfterLoad = false;
 function offlineDb() {
   if (typeof indexedDB === 'undefined') return Promise.resolve(null);
   if (!offlineDbPromise)
@@ -237,7 +239,10 @@ let view,
   pendingReorder = false,
   recalculationDay = null,
   pointerDrag = null,
-  replanBusy = false;
+  replanBusy = false,
+  askBusy = false,
+  replacementTargetId = null;
+let assistantMode = 'ask';
 const form = $('plan-form');
 const replanForm = $('replan-form');
 const element = (tag, text, cls) => {
@@ -260,6 +265,17 @@ function clockText(value) {
       }).format(new Date(value + 'Z'))
     : 'Anytime';
 }
+function clockAt(timestamp, zone) {
+  try {
+    return new Intl.DateTimeFormat('en-US', {
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZone: zone || 'UTC',
+    }).format(new Date(timestamp));
+  } catch {
+    return '';
+  }
+}
 function durationText(minutes) {
   return [
     Math.floor(minutes / 60) ? Math.floor(minutes / 60) + 'h' : '',
@@ -277,6 +293,243 @@ function tripDates(start, end) {
     cursor.setUTCDate(cursor.getUTCDate() + 1);
   }
   return dates;
+}
+function dateAt(timestamp, zone) {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone || 'UTC',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date(timestamp));
+  } catch {
+    return null;
+  }
+}
+function tripToday() {
+  const now = Date.now();
+  const scheduled = view.items
+    .filter(
+      (item) =>
+        item.status !== 'cancelled' &&
+        item.status !== 'completed' &&
+        item.status !== 'idea' &&
+        Number.isFinite(Date.parse(item.starts_at || '')),
+    )
+    .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+  const distinctStarts = [...new Set(scheduled.map((item) => Date.parse(item.starts_at)))];
+  const current = scheduled.find((item) => {
+    const startsAt = Date.parse(item.starts_at);
+    if (startsAt > now) return false;
+    const endsAt = Date.parse(item.ends_at || '');
+    const inferredEnd = distinctStarts.find((start) => start > startsAt);
+    const currentUntil = Number.isFinite(endsAt) ? endsAt : inferredEnd;
+    return currentUntil === undefined || now < currentUntil;
+  });
+  const next = scheduled.find((item) => Date.parse(item.starts_at) > now);
+  return dateAt(now, (current || next)?.timezone || view.trip.timezone) || dateAt(now, 'UTC');
+}
+let nowStopForActions = null;
+let nowStopIsCurrent = false;
+let liveWeather = null;
+let checkingWeather = false;
+let weatherOptInRevision = null;
+let lastLiveInteractionAt = 0;
+function renderLiveWeather() {
+  const status = $('now-weather-status');
+  if (!status) return;
+  if (!liveWeather) {
+    status.hidden = true;
+    return;
+  }
+  status.hidden = false;
+  if (!['available', 'stale'].includes(liveWeather.status) || !liveWeather.forecast) {
+    status.textContent =
+      (liveWeather.message || 'Weather is unavailable right now.') +
+      ' Your itinerary has not changed.';
+    return;
+  }
+  const forecast = liveWeather.forecast;
+  const details = [forecast.summary];
+  if (Number.isFinite(forecast.temperature_c))
+    details.push(Math.round(forecast.temperature_c) + '°C');
+  if (Number.isFinite(forecast.precipitation_probability))
+    details.push(Math.round(forecast.precipitation_probability * 100) + '% rain chance');
+  const fetched = forecast.fetched_at ? new Date(forecast.fetched_at) : null;
+  const updated =
+    fetched && Number.isFinite(fetched.getTime())
+      ? new Intl.DateTimeFormat('en-US', { hour: 'numeric', minute: '2-digit' }).format(fetched)
+      : 'just now';
+  const freshness = liveWeather.status === 'stale' ? ' · may be out of date' : '';
+  const source = forecast.source ? ' · ' + forecast.source : '';
+  const autoRefresh =
+    weatherOptInRevision === view?.trip?.revision ? ' · refreshes while this trip is open' : '';
+  const forecastFor =
+    liveWeather.forecast_for === 'now'
+      ? 'now'
+      : liveWeather.forecast_for === 'today'
+        ? "today's outlook"
+        : liveWeather.forecast_for
+          ? 'at ' + clockText(liveWeather.forecast_for) + ' ' + (liveWeather.timezone_label || '')
+          : '';
+  status.textContent = [
+    [liveWeather.stop_title ? 'Near ' + liveWeather.stop_title : 'Local weather', forecastFor]
+      .filter(Boolean)
+      .join(' '),
+    details.join(' · '),
+    'updated ' + updated + freshness + source + autoRefresh,
+  ].join(' · ');
+}
+async function checkLiveWeather({ background = false } = {}) {
+  if (checkingWeather || !view || view.trip.access_mode === 'view') return;
+  checkingWeather = true;
+  const checkedRevision = view.trip.revision;
+  const checkedTripId = view.trip.id;
+  const button = $('now-weather-check');
+  if (!background) {
+    button.disabled = true;
+    button.textContent = 'Checking…';
+    liveWeather = null;
+    $('now-weather-status').hidden = false;
+    $('now-weather-status').textContent = 'Checking local weather…';
+  }
+  try {
+    const result = await api('/live/weather');
+    if (view?.trip?.revision !== checkedRevision || view?.trip?.id !== checkedTripId) {
+      liveWeather = null;
+      return;
+    }
+    liveWeather = result;
+    if (['available', 'stale'].includes(liveWeather.status) && view.trip.revision)
+      weatherOptInRevision = checkedRevision;
+  } catch (_error) {
+    liveWeather = { status: 'unavailable' };
+  } finally {
+    checkingWeather = false;
+    if (!background) {
+      button.disabled = false;
+      button.textContent = 'Check local weather';
+    }
+    renderLiveWeather();
+  }
+}
+function updateNowStatus() {
+  const status = $('now-status');
+  const actions = $('now-actions');
+  if (!status || !view?.trip) return;
+  const now = Date.now();
+  const scheduled = view.items
+    .filter((item) => {
+      if (
+        !item.starts_local ||
+        item.status === 'cancelled' ||
+        item.status === 'completed' ||
+        item.status === 'idea'
+      )
+        return false;
+      const startsAt = Date.parse(item.starts_at || '');
+      if (!Number.isFinite(startsAt)) return false;
+      const sameDay =
+        dateAt(now, item.timezone || view.trip.timezone) === item.starts_local.slice(0, 10);
+      const endsAt = Date.parse(item.ends_at || '');
+      return sameDay || (startsAt <= now && Number.isFinite(endsAt) && now < endsAt);
+    })
+    .sort((a, b) => Date.parse(a.starts_at) - Date.parse(b.starts_at));
+  const distinctStarts = [...new Set(scheduled.map((item) => Date.parse(item.starts_at)))];
+  const current = scheduled.find((item) => {
+    const startsAt = Date.parse(item.starts_at);
+    if (startsAt > now) return false;
+    const endsAt = Date.parse(item.ends_at || '');
+    const inferredEnd = distinctStarts.find((start) => start > startsAt);
+    const currentUntil = Number.isFinite(endsAt) ? endsAt : inferredEnd;
+    return currentUntil === undefined || now < currentUntil;
+  });
+  const next = scheduled.find((item) => Date.parse(item.starts_at) > now);
+  nowStopForActions = current || next || null;
+  nowStopIsCurrent = Boolean(current);
+  const selectedDay = $('day')?.value;
+  const activeOnSelectedDay =
+    nowStopIsCurrent &&
+    Date.parse(nowStopForActions.ends_at || '') > now &&
+    dateAt(now, nowStopForActions.timezone || view.trip.timezone) === selectedDay;
+  const showToday =
+    selectedDay === 'all' ||
+    nowStopForActions?.starts_local?.slice(0, 10) === selectedDay ||
+    activeOnSelectedDay;
+  const activeTrip = !['completed', 'archived'].includes(view.trip.status);
+  const travelMinutes = Number(next?.travel_minutes);
+  const leaveAt =
+    Number.isFinite(travelMinutes) && travelMinutes > 0
+      ? Date.parse(next.starts_at) - travelMinutes * 60_000
+      : null;
+  const leaveText =
+    leaveAt == null
+      ? ''
+      : ` · leave ${leaveAt <= now ? 'now' : 'around ' + clockAt(leaveAt, next.timezone)} using the saved ${next.travel_mode || 'route'} estimate`;
+  const currentText = current ? `Now · ${current.title}` : '';
+  const nextText = next
+    ? `Up next · ${next.title} at ${clockText(next.starts_local)} ${next.timezone_label || ''}${leaveText}`.trim()
+    : '';
+  const scheduleText = [currentText, nextText].filter(Boolean).join(' · ');
+  const label =
+    activeTrip && showToday && scheduleText
+      ? `${scheduleText} · based on saved itinerary times, not live tracking.`
+      : '';
+  if (status.textContent !== label) status.textContent = label;
+  status.hidden = !label;
+  if (actions) actions.hidden = !label || view.trip.access_mode === 'view';
+  renderLiveFlightChanges(activeTrip, selectedDay);
+  $('timeline')
+    ?.querySelectorAll('details[data-item-id]')
+    .forEach((row) => {
+      row.querySelector('.now-indicator')?.remove();
+      const item =
+        selectedDay && selectedDay !== 'unscheduled' && nowStopForActions?.id === row.dataset.itemId
+          ? nowStopForActions
+          : null;
+      if (item) {
+        const copy = row.querySelector('.summary-copy');
+        const badge = element('span', current ? 'Now' : 'Up next', 'now-indicator');
+        badge.setAttribute('aria-label', current ? 'Scheduled now' : 'Next scheduled stop');
+        copy?.append(badge);
+      }
+    });
+  renderLiveWeather();
+}
+function renderLiveFlightChanges(activeTrip, selectedDay) {
+  const container = $('live-flight-changes');
+  if (!container?.replaceChildren || !view?.trip) return;
+  const items = new Map(view.items.map((item) => [item.id, item]));
+  const changes = activeTrip
+    ? (view.trip.flight_changes || []).filter((change) => {
+        const item = items.get(change.item_id);
+        return (
+          item?.kind === 'flight' &&
+          (selectedDay === 'all' || item.starts_local?.slice(0, 10) === selectedDay)
+        );
+      })
+    : [];
+  container.replaceChildren();
+  container.hidden = !changes.length;
+  changes.forEach((change) => {
+    const delay = Number(change.delay_minutes);
+    const description =
+      change.status === 'cancelled'
+        ? `Flight ${change.flight_number} was reported cancelled.`
+        : change.status === 'diverted'
+          ? `Flight ${change.flight_number} was reported diverted.`
+          : `Flight ${change.flight_number} was reported delayed${Number.isFinite(delay) && delay >= 15 ? ' by about ' + delay + ' minutes' : ''}.`;
+    const row = element('p', null, 'live-flight-change');
+    row.append(element('strong', description));
+    const observed = Date.parse(change.last_observed_at || '');
+    if (Number.isFinite(observed)) {
+      const stale = Date.now() - observed > 6 * 60 * 60 * 1000 ? ' · may be out of date' : '';
+      row.append(
+        element('small', `Provider update: ${new Date(observed).toLocaleString()}${stale}`),
+      );
+    }
+    container.append(row);
+  });
 }
 function mapsLinks(item, previous) {
   const place = (plan) =>
@@ -323,6 +576,7 @@ function authorizationToken() {
 }
 async function api(path = '', options = {}) {
   const isMutation = Boolean(options.method && options.method !== 'GET' && mutationPath(path));
+  if (isMutation) localMutationVersion++;
   const requestOptions = { ...options };
   if (isMutation && typeof options.body === 'string') {
     try {
@@ -379,14 +633,64 @@ function syncShareOptions() {
   const audience = shareAudience();
   const edit = $('share-access-edit');
   const view = $('share-access-view');
+  const allowSave = $('share-allow-save');
+  const allowCopy = $('share-allow-copy');
+  const recipientField = $('share-recipient-field');
+  const recipient = $('share-recipient');
   if (edit) edit.disabled = audience === 'link';
+  if (allowSave) {
+    allowSave.disabled = audience === 'link';
+    if (allowSave.disabled) allowSave.checked = false;
+  }
+  if (allowCopy) {
+    allowCopy.disabled = audience === 'link';
+    if (allowCopy.disabled) allowCopy.checked = false;
+  }
   if (audience === 'link' && view) view.checked = true;
+  if (recipientField) recipientField.hidden = audience !== 'person';
+  if (recipient) recipient.required = audience === 'person';
   const help = $('share-access-help');
   if (help)
     help.textContent =
       audience === 'link'
-        ? 'Anyone with a link is view-only. Choose a person or group to allow editing.'
-        : 'This invitation is claimed by verified VAYCA recipients and can be revoked by you.';
+        ? 'Anyone with a link is view-only. Choose a person or group to grant more access.'
+        : audience === 'person'
+          ? 'Only the selected WhatsApp identity can claim this invitation. You can revoke access any time.'
+          : 'Recipients need a VAYCA account and the invitation. You can revoke access any time.';
+}
+async function loadShareRecipients() {
+  const selector = $('share-recipient');
+  if (!selector || selector.dataset.loaded === 'true') return;
+  selector.disabled = true;
+  selector.replaceChildren(
+    Object.assign(document.createElement('option'), { textContent: 'Loading recipients…' }),
+  );
+  try {
+    const result = await api('/share-recipients');
+    const recipients = Array.isArray(result.recipients) ? result.recipients : [];
+    selector.replaceChildren(
+      Object.assign(document.createElement('option'), {
+        value: '',
+        textContent: recipients.length ? 'Choose a recipient' : 'No linked WhatsApp recipients yet',
+      }),
+      ...recipients.map((recipient) => {
+        const option = document.createElement('option');
+        option.value = recipient.user_id;
+        option.textContent = recipient.display_name;
+        return option;
+      }),
+    );
+    selector.dataset.loaded = 'true';
+  } catch (error) {
+    selector.replaceChildren(
+      Object.assign(document.createElement('option'), {
+        value: '',
+        textContent: error.message || 'Could not load recipients',
+      }),
+    );
+  } finally {
+    selector.disabled = false;
+  }
 }
 function shareAudienceLabel(audience) {
   return (
@@ -452,6 +756,9 @@ function renderShareList(result) {
       shareAudienceLabel(share.audience) + ' · ' + shareAccessLabel(share.access_mode),
     );
     const details = [shareExpiryLabel(share)];
+    if (share.recipient_name) details.push('For ' + share.recipient_name);
+    if (share.can_save) details.push('Can save');
+    if (share.can_copy) details.push('Can make a private copy');
     if (share.created_at) {
       const created = new Date(share.created_at);
       if (!Number.isNaN(created.valueOf()))
@@ -505,22 +812,42 @@ async function createShare() {
   if (message) message.textContent = 'Creating your share…';
   const audience = shareAudience();
   const accessMode = audience === 'link' ? 'view' : shareAccessMode();
+  const recipientUserId = audience === 'person' ? $('share-recipient')?.value || '' : '';
   const lifetime = $('share-lifetime')?.value || '';
+  if (audience === 'person' && !recipientUserId) {
+    if (message) message.textContent = 'Choose a verified WhatsApp recipient first.';
+    shareBusy = false;
+    if (button) button.disabled = false;
+    return;
+  }
   try {
     const result = await api('/share', {
       method: 'POST',
       body: JSON.stringify({
         audience,
+        recipient_user_id: recipientUserId || null,
         access_mode: accessMode,
+        allow_save: audience !== 'link' && Boolean($('share-allow-save')?.checked),
+        allow_copy: audience !== 'link' && Boolean($('share-allow-copy')?.checked),
         expires_in_seconds: lifetime ? Number(lifetime) : null,
       }),
     });
     if (!result.share_url) throw new Error('The server did not return a share link.');
     $('share-url').value = result.share_url || '';
     $('share-result').hidden = false;
+    const granted = [
+      $('share-allow-save')?.checked ? 'save' : '',
+      $('share-allow-copy')?.checked ? 'make a private copy' : '',
+    ]
+      .filter(Boolean)
+      .join(' and ');
     if (message)
       message.textContent =
         shareAccessLabel(accessMode) +
+        (audience === 'person'
+          ? ' for ' + $('share-recipient')?.selectedOptions?.[0]?.textContent
+          : '') +
+        (granted ? ' · can ' + granted : '') +
         ' ready · ' +
         shareExpiryLabel(result) +
         '. Access can be revoked from this dialog.';
@@ -575,7 +902,10 @@ async function openShareDialog() {
 }
 $('share-trip')?.addEventListener('click', openShareDialog);
 ['share-audience-link', 'share-audience-person', 'share-audience-group'].forEach((id) =>
-  $(id)?.addEventListener('change', syncShareOptions),
+  $(id)?.addEventListener('change', () => {
+    syncShareOptions();
+    if (shareAudience() === 'person') void loadShareRecipients();
+  }),
 );
 $('create-share-link')?.addEventListener('click', createShare);
 $('copy-share-link')?.addEventListener('click', () =>
@@ -642,7 +972,14 @@ async function loadInvitation() {
         .filter(Boolean)
         .join(' · ') || 'A VAYCA itinerary is ready for your review.';
     const accessMode = data.access_mode || preview.access_mode || 'view';
-    $('invitation-access').textContent = accessMode === 'edit' ? 'Edit plans' : 'View plans';
+    const permissions = data.permission_set || preview.permission_set || {};
+    $('invitation-access').textContent = [
+      accessMode === 'edit' ? 'Edit plans' : 'View plans',
+      permissions.save ? 'can save' : '',
+      permissions.copy ? 'can make a private copy' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
     const maxClaims = data.max_claims ?? preview.max_claims;
     $('invitation-claims').textContent =
       maxClaims == null
@@ -722,6 +1059,12 @@ $('duplicate-form')?.addEventListener('submit', async (event) => {
 });
 let flushing = false;
 let activeSection = 'plan';
+let mapFilter = 'plan';
+let tripActionBusy = false;
+let tripMemorySaveBusy = false;
+let memoryDismissed = false;
+let memoryPhotoObjectURL = null;
+let memoryPhotoTripId = null;
 async function updateMutation(row) {
   const db = await offlineDb();
   if (!db) return;
@@ -808,29 +1151,37 @@ function renderCachedView(cached) {
   $('subtitle').textContent = 'Offline copy · changes sync when you reconnect.';
   $('add').hidden =
     sharedAccess || (!view.items.some((item) => item.editable) && view.trip.access_mode === 'view');
-  $('day').replaceChildren(new Option('All days', 'all'));
-  tripDates(view.trip.starts_on, view.trip.ends_on)
+  $('day').replaceChildren(new Option('Full trip', 'all'));
+  const days = tripDates(view.trip.starts_on, view.trip.ends_on)
     .concat(view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean))
     .filter((day, index, days) => days.indexOf(day) === index)
-    .sort()
-    .forEach((day) => $('day').add(new Option(dayText(day), day)));
+    .sort();
+  days.forEach((day) =>
+    $('day').add(new Option(day === tripToday() ? 'Today' : dayText(day), day)),
+  );
   $('day').add(new Option('Unscheduled', 'unscheduled'));
-  $('day').value = 'all';
+  $('day').value = days.includes(tripToday()) ? tripToday() : days[0] || 'all';
   renderDayTabs();
   $('warnings').replaceChildren(...(view.warnings || []).map((warning) => element('p', warning)));
   renderRecommendations(null);
   renderReplan();
+  renderQuestionOptions(null);
+  renderMap();
+  render();
   renderShareControl();
   syncText('Offline · last synced ' + new Date(cached.savedAt).toLocaleString());
 }
 
 function setSection(section = 'plan') {
-  activeSection = ['plan', 'saved', 'details'].includes(section) ? section : 'plan';
+  activeSection = ['plan', 'map', 'saved', 'details'].includes(section) ? section : 'plan';
   const sections = {
     plan: 'day-plan-view',
+    map: 'map-view',
     saved: 'saved-view',
     details: 'details-view',
   };
+  $('workspace').dataset.activeSection = activeSection;
+  if (document.body?.dataset) document.body.dataset.activeSection = activeSection;
   Object.entries(sections).forEach(([key, id]) => {
     const node = $(id);
     if (node) node.hidden = key !== activeSection;
@@ -842,6 +1193,223 @@ function setSection(section = 'plan') {
       tab.setAttribute('aria-selected', String(selected));
       tab.tabIndex = selected ? 0 : -1;
     });
+  }
+  $('mobile-dock')
+    ?.querySelectorAll('[data-section-link]')
+    .forEach((link) => {
+      if (link.dataset.sectionLink === activeSection) link.setAttribute('aria-current', 'page');
+      else link.removeAttribute('aria-current');
+    });
+  if (activeSection === 'map') renderMap();
+}
+
+function syncMapDays() {
+  const select = $('map-day');
+  if (!select || !view?.trip) return;
+  const dates = [
+    ...new Set([
+      ...tripDates(view.trip.starts_on, view.trip.ends_on),
+      ...view.items.map((item) => item.starts_local?.slice(0, 10)).filter(Boolean),
+      ...(view.recommendations?.itinerary?.days.map((day) => day.date) || []),
+    ]),
+  ].sort();
+  const previous = select.value;
+  const currentDay = tripToday();
+  select.replaceChildren(...dates.map((date) => new Option(dayText(date), date)));
+  select.value = dates.includes(previous)
+    ? previous
+    : dates.includes(currentDay)
+      ? currentDay
+      : dates.includes($('day').value)
+        ? $('day').value
+        : dates[0] || '';
+  select.disabled = mapFilter === 'saved' || !dates.length;
+}
+
+function friendVisitLabel(count) {
+  const visits = Number(count);
+  if (!Number.isFinite(visits) || visits <= 0) return '';
+  return visits === 1 ? '♥ Shared by a friend' : `♥ ${visits} friends went here`;
+}
+
+function renderMap() {
+  const content = $('map-content');
+  if (!content || !view?.trip) return;
+  const friendsButton = $('map-filters')?.querySelector('[data-map-filter="friends"]');
+  const visitedButton = $('map-filters')?.querySelector('[data-map-filter="visited"]');
+  if (friendsButton) friendsButton.hidden = !view.trip.actor_user_id;
+  if (visitedButton) visitedButton.hidden = !view.trip.memory_captured;
+  if (!view.trip.actor_user_id && mapFilter === 'friends') mapFilter = 'plan';
+  if (!view.trip.memory_captured && mapFilter === 'visited') mapFilter = 'plan';
+  $('map-filters')
+    ?.querySelectorAll('[data-map-filter]')
+    .forEach((button) => {
+      button.setAttribute('aria-pressed', String(button.dataset.mapFilter === mapFilter));
+    });
+  syncMapDays();
+  const date = $('map-day').value;
+  const visitedItemIds = new Set(
+    mapFilter === 'visited'
+      ? (view.trip.memory_summary || [])
+          .filter((memory) => memory.action === 'visited')
+          .map((memory) => memory.item_id)
+      : [],
+  );
+  const items = view.items
+    .filter((item) => {
+      if (mapFilter === 'saved') return item.status === 'idea';
+      if (mapFilter === 'visited')
+        return (
+          item.status !== 'idea' &&
+          item.status !== 'cancelled' &&
+          item.kind !== 'flight' &&
+          visitedItemIds.has(item.id) &&
+          item.starts_local?.slice(0, 10) === date
+        );
+      if (mapFilter === 'friends')
+        return (
+          item.status === 'planned' &&
+          Number.isFinite(Number(item.friend_visit_count)) &&
+          Number(item.friend_visit_count) > 0 &&
+          item.starts_local?.slice(0, 10) === date
+        );
+      return (
+        item.status !== 'idea' &&
+        item.status !== 'cancelled' &&
+        item.kind !== 'flight' &&
+        item.starts_local?.slice(0, 10) === date
+      );
+    })
+    .sort(
+      (a, b) =>
+        (a.starts_local || '').localeCompare(b.starts_local || '') ||
+        (a.plan_order ?? 0) - (b.plan_order ?? 0),
+    );
+  const stops = items.filter((item) => stopLocation(item, view.trip.destination));
+  const locations = mapLocations(stops, view.trip.destination);
+  const heading = mapFilter === 'saved' ? 'Saved ideas' : date ? dayText(date) : 'Trip days';
+  $('map-title').textContent =
+    mapFilter === 'saved'
+      ? 'Saved places'
+      : mapFilter === 'visited'
+        ? 'Visited stops'
+        : mapFilter === 'friends'
+          ? 'Friends’ places'
+          : date === tripToday()
+            ? 'Today’s route'
+            : `Route for ${heading}`;
+  $('map-summary').textContent =
+    mapFilter === 'saved'
+      ? `${locations.length} saved ${locations.length === 1 ? 'place' : 'places'} across this trip.`
+      : mapFilter === 'friends'
+        ? `${stops.length} planned ${stops.length === 1 ? 'stop' : 'stops'} visited by friends on this day.`
+        : mapFilter === 'visited'
+          ? `${stops.length} ${stops.length === 1 ? 'stop' : 'stops'} you marked visited on this day.`
+          : `${heading} · ${locations.length} mapped ${locations.length === 1 ? 'stop' : 'stops'}.`;
+  $('map-message').textContent = stops.length
+    ? ''
+    : mapFilter === 'saved'
+      ? 'Save an idea with a location to see it here.'
+      : mapFilter === 'friends'
+        ? 'No planned stops on this day have friend visits yet.'
+        : mapFilter === 'visited'
+          ? 'No stops were marked visited on this day.'
+          : 'No mapped stops are planned for this day.';
+  content.replaceChildren();
+  const map = dayMap(stops, view.recommendations?.itinerary?.transport_mode || 'walking');
+  if (map) {
+    map.classList.add('map-overview');
+    const frame = map.querySelector('iframe');
+    if (frame)
+      frame.title =
+        mapFilter === 'saved'
+          ? 'Map of saved trip ideas'
+          : mapFilter === 'visited'
+            ? 'Map of stops marked visited'
+            : 'Map of itinerary stops';
+    content.append(map);
+  }
+  if (!stops.length) return;
+  const showSavedEstimates = mapFilter === 'plan' && stops.length === items.length;
+  const transferEstimates = showSavedEstimates
+    ? stops
+        .slice(1)
+        .map((item) => ({ minutes: Number(item.travel_minutes), mode: item.travel_mode }))
+        .filter((item) => Number.isFinite(item.minutes) && item.minutes > 0)
+    : [];
+  const transferMinutes = transferEstimates.reduce((total, item) => total + item.minutes, 0);
+  const transferModes = [...new Set(transferEstimates.map((item) => item.mode).filter(Boolean))];
+  const sheet = element('section', null, 'map-route-sheet');
+  sheet.setAttribute('aria-label', 'Route stop summary');
+  sheet.append(
+    element(
+      'p',
+      transferEstimates.length
+        ? `${stops.length} stops · about ${transferMinutes} min between-stop travel${transferModes.length ? ' · ' + transferModes.join(' + ') : ''} (estimate)`
+        : mapFilter === 'visited' || mapFilter === 'friends'
+          ? `${stops.length} stops · saved travel estimates are hidden for filtered routes`
+          : mapFilter === 'plan' && stops.length !== items.length
+            ? `${stops.length} stops · estimates are hidden because some planned stops are unmapped`
+            : `${stops.length} stops · travel-time estimates are not saved for this route`,
+      'map-route-summary',
+    ),
+  );
+  const route = element('ol', null, 'map-route');
+  stops.forEach((item, index) => {
+    const row = element('li');
+    const stopButton = element('button', String(index + 1), 'map-stop-number');
+    stopButton.type = 'button';
+    stopButton.setAttribute('aria-label', `Open ${item.title} in itinerary`);
+    stopButton.addEventListener('click', () => openMapStop(item));
+    row.append(stopButton);
+    row.append(
+      item.starts_local ? element('time', clockText(item.starts_local)) : element('span', 'Saved'),
+    );
+    const detail = element('div');
+    detail.append(element('strong', item.title));
+    if (item.location) detail.append(element('span', item.location));
+    const minutes = Number(item.travel_minutes);
+    if (showSavedEstimates && index > 0 && Number.isFinite(minutes) && minutes > 0)
+      detail.append(
+        element(
+          'span',
+          `${minutes} min ${item.travel_mode || 'travel'} estimate`,
+          'map-travel-estimate',
+        ),
+      );
+    const friendLabel = friendVisitLabel(item.friend_visit_count);
+    if (friendLabel) {
+      const shared = element('span', friendLabel, 'friend-visit-label');
+      shared.setAttribute('aria-label', friendLabel);
+      detail.append(shared);
+    }
+    row.append(detail);
+    route.append(row);
+  });
+  sheet.append(route);
+  content.append(sheet);
+}
+
+function openMapStop(item) {
+  if (item.status === 'idea') {
+    setSection('saved');
+    const card = [...$('saved-ideas').children].find((entry) => entry.dataset.itemId === item.id);
+    card?.focus?.();
+    card?.scrollIntoView?.({ block: 'center' });
+    return;
+  }
+  const date = item.starts_local?.slice(0, 10);
+  if (date) $('day').value = date;
+  renderDayTabs();
+  render();
+  setSection('plan');
+  const row = [...$('timeline').querySelectorAll('details[data-item-id]')].find(
+    (entry) => entry.dataset.itemId === item.id,
+  );
+  if (row) {
+    row.open = true;
+    row.querySelector('summary')?.focus?.();
+    row.scrollIntoView?.({ block: 'center' });
   }
 }
 
@@ -858,6 +1426,8 @@ function renderSavedIdeas() {
   }
   ideas.forEach((item) => {
     const card = element('article', null, 'idea-card');
+    card.dataset.itemId = item.id;
+    card.tabIndex = -1;
     card.append(element('h3', item.title));
     card.append(element('p', [item.location, item.note].filter(Boolean).join(' · ')));
     if (item.editable) {
@@ -911,8 +1481,254 @@ function renderTripDetails() {
       ),
     );
   }
+  if (
+    trip.status === 'completed' &&
+    !trip.memory_captured &&
+    !(trip.memory_candidates || []).length
+  )
+    card.append(
+      element(
+        'p',
+        trip.memory_unmatched_count > 0
+          ? `${trip.memory_unmatched_count} past, dated ${trip.memory_unmatched_count === 1 ? 'stop has' : 'stops have'} no exact saved place match, so VAYCA will leave ${trip.memory_unmatched_count === 1 ? 'it' : 'them'} out of place memories.`
+          : 'No past, dated place stops are ready for a memory. Future plans and unscheduled ideas stay out of travel feedback.',
+        'hint',
+      ),
+    );
+  if (trip.status === 'completed') {
+    card.append(element('p', 'Trip marked complete.', 'detail-status'));
+  } else if (trip.can_complete) {
+    const complete = element('button', 'Mark trip complete', 'quiet');
+    complete.type = 'button';
+    complete.addEventListener('click', () => completeTrip(complete));
+    card.append(complete);
+  }
   container.replaceChildren(card);
 }
+
+function postTripStoryStops(items, summary, captured) {
+  const memories = new Map((summary || []).map((memory) => [String(memory.item_id), memory]));
+  return (items || [])
+    .filter((item) => item.starts_local && item.status !== 'idea' && item.status !== 'cancelled')
+    .slice()
+    .sort(
+      (a, b) =>
+        a.starts_local.localeCompare(b.starts_local) || (a.plan_order ?? 0) - (b.plan_order ?? 0),
+    )
+    .map((item) => {
+      const memory = memories.get(String(item.id));
+      return {
+        item_id: item.id,
+        title: item.title,
+        location: item.location,
+        action:
+          memory?.action || (item.kind === 'flight' ? 'flight' : captured ? 'unmarked' : 'planned'),
+        shared: Boolean(memory?.shared),
+      };
+    });
+}
+
+function renderPostTripMemory() {
+  const panel = $('post-trip-memory');
+  const candidates = view?.trip?.memory_candidates || [];
+  const summary = view?.trip?.memory_summary || [];
+  const captured = Boolean(view?.trip?.memory_captured);
+  const visible = Boolean(
+    view?.trip?.access_mode === 'owner' &&
+      view.trip.status === 'completed' &&
+      (captured || !memoryDismissed),
+  );
+  panel.hidden = !visible;
+  if (!visible) return;
+  const trip = view.trip;
+  const image = $('memory-photo-image');
+  if (memoryPhotoTripId !== trip.id) {
+    if (memoryPhotoObjectURL) URL.revokeObjectURL(memoryPhotoObjectURL);
+    memoryPhotoObjectURL = null;
+    memoryPhotoTripId = trip.id;
+    image.removeAttribute('src');
+    image.hidden = true;
+    $('show-memory-photo').hidden = false;
+    $('show-memory-photo').disabled = false;
+    $('memory-photo-status').textContent = '';
+  }
+  $('post-trip-memory-photo').hidden = !view.trip.memory_photo_available;
+  const title = [trip.name, trip.destination]
+    .filter((value, index, values) => value && values.indexOf(value) === index)
+    .join(' · ');
+  $('post-trip-memory-story-title').textContent = title || 'Your trip';
+  $('post-trip-memory-story-dates').textContent = [trip.starts_on, trip.ends_on]
+    .filter(Boolean)
+    .join(' – ');
+  $('post-trip-memory-intro').hidden = captured;
+  $('post-trip-memory-form').hidden = captured;
+  const recap = $('post-trip-memory-recap');
+  recap.hidden = !captured;
+  recap.replaceChildren();
+  const storyRoute = $('post-trip-memory-route');
+  storyRoute.replaceChildren();
+  const itemsById = new Map(view.items.map((item) => [item.id, item]));
+  const storyStops = postTripStoryStops(view.items, summary, captured);
+  $('post-trip-memory-route-title').textContent = 'Trip timeline';
+  storyStops.forEach((memory, index) => {
+    const row = element('li', null, 'memory-story-stop');
+    row.append(element('span', String(index + 1), 'memory-story-number'));
+    const item = itemsById.get(memory.item_id);
+    row.append(element('time', item?.starts_local ? clockText(item.starts_local) : ''));
+    const detail = element('div');
+    detail.append(element('strong', memory.title || item?.title || 'Trip stop'));
+    if (memory.location || item?.location)
+      detail.append(element('span', memory.location || item.location));
+    const friendCount = Number(item?.friend_visit_count || 0);
+    const context = captured
+      ? {
+          visited: 'Visited',
+          loved: friendCount ? `Loved · ${friendCount} friends went here` : 'Loved',
+          skipped: 'Skipped',
+          unmarked: 'Not marked',
+          planned: 'Planned stop',
+          flight: 'Flight',
+        }[memory.action]
+      : 'Planned stop';
+    if (context) detail.append(element('span', context, 'memory-story-context'));
+    row.append(detail);
+    storyRoute.append(row);
+  });
+  if (!storyStops.length)
+    storyRoute.append(
+      element(
+        'li',
+        captured
+          ? 'A trip review is saved; no places were marked.'
+          : 'No dated place stops to show yet.',
+        'hint',
+      ),
+    );
+  const visited = captured && summary.some((memory) => memory.action === 'visited');
+  $('post-trip-memory-map').hidden = !visited;
+  if (captured) {
+    const counts = summary.reduce(
+      (total, item) => ({ ...total, [item.action]: total[item.action] + 1 }),
+      { visited: 0, loved: 0, skipped: 0 },
+    );
+    if (summary.length) {
+      recap.append(
+        element(
+          'p',
+          `${counts.visited} visited · ${counts.loved} loved · ${counts.skipped} skipped`,
+          'hint',
+        ),
+      );
+    }
+    const list = document.createElement('ul');
+    list.className = 'memory-recap-list';
+    summary.forEach((item) => {
+      const row = document.createElement('li');
+      const label = { visited: 'Visited', loved: 'Loved', skipped: 'Skipped' }[item.action];
+      row.append(element('strong', item.title || item.location || 'Saved place'));
+      row.append(
+        element(
+          'span',
+          [label, item.location, item.shared ? 'Shared with friends' : 'Private']
+            .filter(Boolean)
+            .join(' · '),
+        ),
+      );
+      list.append(row);
+    });
+    recap.append(list);
+    if (!summary.length) {
+      recap.append(element('p', 'Your trip review has been saved.', 'hint'));
+    }
+    if (['relaxed', 'balanced', 'packed'].includes(view.trip.memory_pace_decision))
+      recap.append(
+        element(
+          'p',
+          `Saved a ${view.trip.memory_pace_decision} pace preference for future trips.`,
+          'hint',
+        ),
+      );
+    else if (view.trip.memory_pace_decision === 'skip')
+      recap.append(element('p', 'Your existing pace preference was left unchanged.', 'hint'));
+    return;
+  }
+  const list = $('post-trip-memory-items');
+  const coverage = $('post-trip-memory-coverage');
+  const unmatched = Number(view.trip.memory_unmatched_count || 0);
+  coverage.hidden = !unmatched && candidates.length > 0;
+  coverage.textContent = unmatched
+    ? `${unmatched} planned ${unmatched === 1 ? 'stop has' : 'stops have'} no exact saved place match and won't be used for place memories.`
+    : candidates.length
+      ? ''
+      : 'No past stop has an exact saved place match. You can still save the pace that worked.';
+  list.replaceChildren();
+  candidates.forEach((candidate) => {
+    const row = element('label', null, 'memory-row');
+    const name = [candidate.title, candidate.location].filter(Boolean).join(' · ');
+    row.append(element('span', name));
+    const choice = document.createElement('select');
+    choice.dataset.memoryItemId = candidate.item_id;
+    choice.setAttribute(
+      'aria-label',
+      'What happened at ' + (candidate.title || candidate.location),
+    );
+    choice.add(new Option('No answer', ''));
+    choice.add(new Option('Visited', 'visited'));
+    choice.add(new Option('Loved', 'loved'));
+    choice.add(new Option('Skipped', 'skipped'));
+    row.append(choice);
+    list.append(row);
+  });
+}
+
+async function completeTrip(button) {
+  button.disabled = true;
+  try {
+    await api('/trip/complete', { method: 'POST' });
+    await load();
+    $('message').textContent =
+      'Trip marked complete. Share only the place memories you want VAYCA to remember.';
+  } catch (error) {
+    $('message').textContent = error.message;
+    button.disabled = false;
+  }
+}
+
+async function revealTripMemoryPhoto() {
+  const button = $('show-memory-photo');
+  const status = $('memory-photo-status');
+  const image = $('memory-photo-image');
+  const requestedTripId = view?.trip?.id;
+  button.disabled = true;
+  status.textContent = 'Loading your selected photo…';
+  try {
+    const response = await fetch('/itinerary/api/trip/memory-photo', {
+      cache: 'no-store',
+      headers: { Authorization: 'Bearer ' + authorizationToken() },
+    });
+    if (!response.ok) throw new Error('Photo is no longer available.');
+    const blob = await response.blob();
+    if (!blob.type.startsWith('image/')) throw new Error('Photo is no longer available.');
+    if (view?.trip?.id !== requestedTripId) return;
+    if (memoryPhotoObjectURL) URL.revokeObjectURL(memoryPhotoObjectURL);
+    memoryPhotoObjectURL = URL.createObjectURL(blob);
+    image.src = memoryPhotoObjectURL;
+    image.hidden = false;
+    button.hidden = true;
+    status.textContent = '';
+  } catch (error) {
+    if (view?.trip?.id === requestedTripId)
+      status.textContent = error.message || 'Photo is no longer available.';
+  } finally {
+    if (view?.trip?.id === requestedTripId) button.disabled = false;
+  }
+}
+
+$('post-trip-memory-map').addEventListener('click', () => {
+  mapFilter = 'visited';
+  setSection('map');
+  renderMap();
+});
 
 function duplicateItemSummary(item) {
   return [
@@ -961,8 +1777,106 @@ function renderShareControl() {
   button.hidden = !canShare;
   if (canShare) button.textContent = 'Share & preserve';
   const label = $('masthead-private');
-  if (label)
-    label.textContent = sharedAccess ? 'Shared itinerary · view only' : 'Private itinerary';
+  if (label) {
+    label.textContent = sharedAccess
+      ? 'Shared itinerary · view only'
+      : view?.trip?.access_mode === 'owner'
+        ? 'Private itinerary'
+        : `Shared itinerary · ${view?.trip?.access_mode === 'edit' ? 'can edit' : 'view only'}`;
+  }
+}
+
+function renderSharedTripActions() {
+  const section = $('shared-trip-actions');
+  if (!section) return;
+  const canSave = Boolean(view?.trip?.can_save) && !sharedAccess;
+  const canCopy = Boolean(view?.trip?.can_copy) && !sharedAccess;
+  section.hidden = !(canSave || canCopy);
+  $('save-shared-trip').hidden = !canSave;
+  $('make-trip-mine').hidden = !canCopy;
+}
+
+async function saveSharedTrip() {
+  if (tripActionBusy) return;
+  tripActionBusy = true;
+  const button = $('save-shared-trip');
+  const message = $('shared-trip-action-message');
+  button.disabled = true;
+  message.textContent = 'Saving this trip…';
+  try {
+    const result = await api('/trip/save', { method: 'POST' });
+    button.textContent = 'Saved';
+    message.textContent = result.already_saved
+      ? 'This trip is already in your saved trips.'
+      : 'Saved to your trips.';
+  } catch (error) {
+    message.textContent = error.message;
+    button.disabled = false;
+  } finally {
+    tripActionBusy = false;
+  }
+}
+
+function openMakeMineDialog() {
+  if (!view?.trip?.can_copy || sharedAccess) return;
+  $('make-mine-start').value = view.trip.starts_on;
+  $('make-mine-end').value = view.trip.ends_on;
+  $('make-mine-message').textContent = '';
+  $('make-mine-dialog').showModal();
+}
+
+async function makeSharedTripMine(event) {
+  event.preventDefault();
+  if (tripActionBusy) return;
+  const starts_on = $('make-mine-start').value;
+  const ends_on = $('make-mine-end').value;
+  const base_area = $('make-mine-base').value.trim();
+  const pace = $('make-mine-pace').value;
+  if (!base_area) {
+    $('make-mine-message').textContent = 'Enter the area where you will stay.';
+    $('make-mine-base').focus();
+    return;
+  }
+  const selectedDuration =
+    Date.parse(ends_on + 'T00:00:00Z') - Date.parse(starts_on + 'T00:00:00Z');
+  const sourceDuration =
+    Date.parse(view.trip.ends_on + 'T00:00:00Z') - Date.parse(view.trip.starts_on + 'T00:00:00Z');
+  if (!Number.isFinite(selectedDuration) || selectedDuration !== sourceDuration) {
+    $('make-mine-message').textContent = 'Choose dates with the same trip length.';
+    return;
+  }
+  tripActionBusy = true;
+  const button = $('make-trip-mine');
+  const submit = $('make-mine-submit');
+  const message = $('make-mine-message');
+  const requestKey = 'vayca.make-mine:' + view.trip.id;
+  const fingerprint = JSON.stringify({ starts_on, ends_on, base_area, pace });
+  let savedRequest = null;
+  try {
+    savedRequest = JSON.parse(sessionStorage.getItem(requestKey) || 'null');
+  } catch {
+    savedRequest = null;
+  }
+  button.disabled = true;
+  submit.disabled = true;
+  message.textContent = 'Making your private, personalized copy…';
+  try {
+    const requestId =
+      savedRequest?.fingerprint === fingerprint ? savedRequest.request_id : crypto.randomUUID();
+    sessionStorage.setItem(requestKey, JSON.stringify({ fingerprint, request_id: requestId }));
+    const result = await api('/trip/copy', {
+      method: 'POST',
+      body: JSON.stringify({ request_id: requestId, starts_on, ends_on, base_area, pace }),
+    });
+    if (!result.access_url) throw new Error('The copied trip link is unavailable.');
+    location.assign(result.access_url);
+  } catch (error) {
+    message.textContent = error.message;
+    button.disabled = false;
+    submit.disabled = false;
+  } finally {
+    tripActionBusy = false;
+  }
 }
 
 function renderSecondaryViews() {
@@ -970,24 +1884,72 @@ function renderSecondaryViews() {
   renderTripDetails();
   renderDuplicateReview();
   renderShareControl();
+  renderSharedTripActions();
+  renderPostTripMemory();
   setSection(activeSection);
 }
 
-async function load() {
-  if (loading || savingDay) return;
+async function quietLoadIsStale(mutationVersion, interactionAtLoad) {
+  const queued = await queuedMutations();
+  const active = document.activeElement;
+  return (
+    mutationVersion !== localMutationVersion ||
+    interactionAtLoad !== lastLiveInteractionAt ||
+    savingDay ||
+    savingReorder ||
+    pendingReorder ||
+    flushing ||
+    tripActionBusy ||
+    replanBusy ||
+    checkingWeather ||
+    shareBusy ||
+    document.visibilityState !== 'visible' ||
+    document.querySelector?.('dialog[open]') ||
+    (active && active !== document.body && active !== document.documentElement) ||
+    queued.length > 0
+  );
+}
+
+async function load({ quiet = false } = {}) {
+  if (loading) {
+    if (!quiet) refreshAfterLoad = true;
+    return;
+  }
+  if (savingDay) return;
   loading = true;
-  $('workspace').hidden = true;
-  $('trip-name').textContent = 'Loading your itinerary…';
-  $('dates').textContent = '';
+  const mutationVersion = localMutationVersion;
+  const interactionAtLoad = lastLiveInteractionAt;
   const previousView = view;
   try {
-    view = await api();
+    if (!quiet) {
+      $('workspace').hidden = true;
+      $('trip-name').textContent = 'Loading your itinerary…';
+      $('dates').textContent = '';
+    }
+    if (quiet && (await quietLoadIsStale(mutationVersion, interactionAtLoad))) return null;
+    const loadedView = await api();
+    if (quiet && (await quietLoadIsStale(mutationVersion, interactionAtLoad))) return null;
+    view = loadedView;
     if (expectedTrip && view.trip.id !== expectedTrip) {
       throw new Error(
         'This link does not match the loaded trip. Request a fresh link in WhatsApp.',
       );
     }
     await writeSnapshot(view);
+    if (quiet && (await quietLoadIsStale(mutationVersion, interactionAtLoad))) {
+      if (mutationVersion === localMutationVersion) view = previousView;
+      else if (previousView?.trip?.revision !== view.trip.revision) {
+        liveWeather = null;
+        weatherOptInRevision = null;
+        renderLiveWeather();
+      }
+      return null;
+    }
+    if (previousView?.trip?.revision !== view.trip.revision) {
+      liveWeather = null;
+      weatherOptInRevision = null;
+      renderLiveWeather();
+    }
     $('message').textContent = '';
     $('workspace').hidden = false;
     $('trip-name').textContent = view.trip.destination || view.trip.name;
@@ -1016,7 +1978,7 @@ async function load() {
     $('add').hidden = sharedAccess || view.trip.access_mode === 'view';
     syncText('Synced just now · live itinerary');
     const current = previousView ? $('day').value : '';
-    $('day').replaceChildren(new Option('All days', 'all'));
+    $('day').replaceChildren(new Option('Full trip', 'all'));
     const days = [
       ...new Set([
         ...tripDates(view.trip.starts_on, view.trip.ends_on),
@@ -1024,26 +1986,44 @@ async function load() {
         ...(view.recommendations?.itinerary?.days.map((day) => day.date) || []),
       ]),
     ].sort();
-    days.forEach((day) => $('day').add(new Option(dayText(day), day)));
+    days.forEach((day) =>
+      $('day').add(new Option(day === tripToday() ? 'Today' : dayText(day), day)),
+    );
     $('day').add(new Option('Unscheduled', 'unscheduled'));
     $('day').value =
       current && [...$('day').options].some((o) => o.value === current)
         ? current
-        : days[0] || 'all';
+        : days.includes(tripToday())
+          ? tripToday()
+          : days[0] || 'all';
     renderDayTabs();
     $('warnings').replaceChildren(...view.warnings.map((warning) => element('p', warning)));
     renderRecommendations(view.recommendations);
     renderReplan();
-    await flushMutations();
+    renderQuestionOptions(view.question_options);
+    renderMap();
+    render();
+    if (!quiet) await flushMutations();
+    return view;
   } catch (error) {
+    if (quiet) {
+      view = previousView;
+      syncText('Offline · showing the last loaded itinerary');
+      return previousView;
+    }
     const cached = await readSnapshot();
     if (cached && (!expectedTrip || cached.view?.trip?.id === expectedTrip)) {
       renderCachedView(cached);
+      return cached.view;
     } else {
       $('message').textContent = error.message;
     }
   } finally {
     loading = false;
+    if (refreshAfterLoad) {
+      refreshAfterLoad = false;
+      Promise.resolve().then(refreshLiveWhenIdle);
+    }
   }
 }
 function renderReplan() {
@@ -1053,9 +2033,9 @@ function renderReplan() {
   const editable = Boolean(view && !sharedAccess && view.trip.access_mode !== 'view');
   const proposal = view?.replan_proposal;
   toggle.hidden = !editable;
-  if (mobileDock) mobileDock.hidden = !editable;
+  if (mobileDock) mobileDock.hidden = !view;
   if (panel) panel.hidden = !editable;
-  const toggleLabel = proposal ? 'Review change' : 'Adjust my day';
+  const toggleLabel = proposal ? 'Review change' : 'Ask VAYCA';
   if (
     toggle.replaceChildren &&
     typeof document !== 'undefined' &&
@@ -1065,6 +2045,13 @@ function renderReplan() {
     icon.setAttribute('aria-hidden', 'true');
     toggle.replaceChildren(icon, element('span', toggleLabel));
   } else toggle.textContent = toggleLabel;
+  if (proposal?.options?.length && assistantMode === 'ask') setAssistantMode('change');
+  $('change-plan-title').textContent =
+    assistantMode === 'ask'
+      ? 'Ask VAYCA'
+      : proposal?.options?.length
+        ? 'Review your options'
+        : 'A little change of plans?';
   if (!editable && $('change-plan-dialog').open) $('change-plan-dialog').close();
   $('replan-options').replaceChildren();
   $('replan-message').textContent = proposal?.reason || '';
@@ -1076,6 +2063,16 @@ function renderReplan() {
       card.append(element('span', 'OPTION ' + (index + 1), 'draft-time'));
       card.append(element('h3', option.title || 'Alternative'));
       card.append(element('p', option.summary || '', 'place-description'));
+      (option.plans || []).forEach((plan) => {
+        if (plan.starts_local)
+          card.append(
+            element(
+              'p',
+              `Proposed timing · ${dayText(plan.starts_local)} at ${clockText(plan.starts_local)} ${plan.timezone || ''}`.trim(),
+              'hint',
+            ),
+          );
+      });
       const changes = option.changes || {};
       if (changes.removed?.length)
         card.append(element('p', 'Replaces: ' + changes.removed.join(', ')));
@@ -1094,7 +2091,15 @@ function renderReplan() {
         sources.append(link);
       });
       if (option.source_urls?.length) card.append(sources);
-      const choose = element('button', 'Use this option', 'primary');
+      const choose = element(
+        'button',
+        proposal.kind === 'recommendation_addition'
+          ? 'Add to itinerary'
+          : proposal.kind === 'recommendation_replacement'
+            ? 'Accept replacement'
+            : 'Use this option',
+        'primary',
+      );
       choose.type = 'button';
       choose.addEventListener('click', async () => {
         if (replanBusy) return;
@@ -1104,13 +2109,24 @@ function renderReplan() {
           .forEach((button) => (button.disabled = true));
         $('replan-message').textContent = 'Saving the selected change…';
         try {
+          const acceptKey = `vayca.replan-accept:${proposal.proposal_id}:${option.id}`;
+          let acceptRequestId = null;
+          try {
+            acceptRequestId = sessionStorage.getItem(acceptKey);
+            if (!acceptRequestId) {
+              acceptRequestId = crypto.randomUUID();
+              sessionStorage.setItem(acceptKey, acceptRequestId);
+            }
+          } catch (_error) {
+            acceptRequestId = crypto.randomUUID();
+          }
           const result = await api('/replan/accept', {
             method: 'POST',
             body: JSON.stringify({
               proposal_id: proposal.proposal_id,
               option_id: option.id,
               expected_revision: proposal.input_revision,
-              request_id: crypto.randomUUID(),
+              request_id: acceptRequestId,
             }),
           });
           await load();
@@ -1127,6 +2143,14 @@ function renderReplan() {
         }
       });
       card.append(choose);
+      const keepOriginal = element('button', 'Keep original', 'quiet');
+      keepOriginal.type = 'button';
+      keepOriginal.addEventListener('click', () => {
+        $('change-plan-dialog').close();
+        $('message').textContent =
+          'Kept the original itinerary. You can review this proposal later.';
+      });
+      card.append(keepOriginal);
       $('replan-options').append(card);
     });
   }
@@ -1157,6 +2181,173 @@ function renderReplan() {
     });
     undo.append(button);
   }
+}
+
+function setAssistantMode(mode) {
+  assistantMode = mode === 'change' ? 'change' : 'ask';
+  $('assistant-ask-mode').setAttribute('aria-pressed', String(assistantMode === 'ask'));
+  $('assistant-change-mode').setAttribute('aria-pressed', String(assistantMode === 'change'));
+  $('assistant-ask-panel').hidden = assistantMode !== 'ask';
+  $('assistant-change-panel').hidden = assistantMode !== 'change';
+  $('change-plan-title').textContent =
+    assistantMode === 'ask'
+      ? 'Ask VAYCA'
+      : view?.replan_proposal?.options?.length
+        ? 'Review your options'
+        : 'A little change of plans?';
+}
+
+function renderQuestionOptions(question) {
+  const results = $('ask-results');
+  if (!results) return;
+  results.replaceChildren();
+  replacementTargetId = question?.target_item_id || null;
+  if (!question) {
+    $('ask-message').textContent = '';
+    return;
+  }
+  const options = question.options || [];
+  const replacementTarget = replacementTargetId
+    ? view?.items?.find((item) => item.id === replacementTargetId)
+    : null;
+  const summary = options.length
+    ? `${options.length} source-linked ideas. Your itinerary is unchanged.`
+    : 'No source-linked options matched that question.';
+  $('ask-message').textContent = [
+    question.notice,
+    replacementTarget
+      ? `Choose Replace for a proposal against ${replacementTarget.title}; your plan stays unchanged until you accept.`
+      : null,
+    summary,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  for (const option of options) {
+    const card = element('article', null, 'question-option');
+    card.append(element('p', option.kind === 'dining' ? 'FOOD & DRINK' : 'PLACE', 'eyebrow'));
+    card.append(element('h3', option.title || 'Suggested place'));
+    if (option.location) card.append(element('p', option.location, 'hint'));
+    if (option.reason) card.append(element('p', option.reason, 'place-description'));
+    if (option.description) card.append(element('p', option.description));
+    const placePlan = recommendationPlan(option, null, null, view.trip.timezone);
+    mapsLinks(placePlan, null).forEach(({ label, url }) => {
+      const link = element('a', label, 'quiet');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      card.append(link);
+    });
+    if (option.source_url) {
+      const source = element('a', option.source_title || 'Check source', 'hint');
+      source.href = option.source_url;
+      source.target = '_blank';
+      source.rel = 'noopener noreferrer';
+      card.append(source);
+    }
+    const fit = element('button', 'Fit this in', 'quiet');
+    fit.type = 'button';
+    fit.addEventListener('click', async () => {
+      if (askBusy) return;
+      askBusy = true;
+      $('ask-message').textContent = 'Checking a time around your saved plans…';
+      results.querySelectorAll('button').forEach((button) => (button.disabled = true));
+      const selectedDay = $('day').value;
+      try {
+        const proposal = await api('/replan', {
+          method: 'POST',
+          body: JSON.stringify({
+            text: 'Fit this in',
+            day: selectedDay !== 'all' && selectedDay !== 'unscheduled' ? selectedDay : null,
+            selected_option_id: option.option_id,
+            request_id: crypto.randomUUID(),
+          }),
+        });
+        view.replan_proposal = proposal;
+        setAssistantMode('change');
+        renderReplan();
+      } catch (error) {
+        $('ask-message').textContent = error.message;
+      } finally {
+        askBusy = false;
+        results.querySelectorAll('button').forEach((button) => (button.disabled = false));
+      }
+    });
+    const save = element('button', 'Save as idea', 'quiet');
+    save.type = 'button';
+    const saveId = crypto.randomUUID();
+    save.addEventListener('click', async () => {
+      if (askBusy) return;
+      askBusy = true;
+      save.disabled = true;
+      $('ask-message').textContent = 'Saving this as an idea…';
+      try {
+        await api('/items', {
+          method: 'POST',
+          body: JSON.stringify({ ...placePlan, request_id: saveId }),
+        });
+        await load();
+        $('message').textContent = option.title + ' saved as an idea.';
+      } catch (error) {
+        $('ask-message').textContent = error.message;
+        save.disabled = false;
+      } finally {
+        askBusy = false;
+      }
+    });
+    card.append(fit, save);
+    if (replacementTarget) {
+      const replace = element('button', 'Replace ' + replacementTarget.title, 'quiet');
+      replace.type = 'button';
+      replace.addEventListener('click', async () => {
+        if (replanBusy) return;
+        replanBusy = true;
+        replace.disabled = true;
+        $('ask-message').textContent = 'Preparing a replacement proposal…';
+        try {
+          const proposal = await api('/replan', {
+            method: 'POST',
+            body: JSON.stringify({
+              text: 'Replace this planned stop with the selected sourced place.',
+              day: replacementTarget.starts_local.slice(0, 10),
+              selected_option_id: option.option_id,
+              target_item_id: replacementTarget.id,
+              request_id: crypto.randomUUID(),
+            }),
+          });
+          replacementTargetId = null;
+          view.replan_proposal = proposal;
+          setAssistantMode('change');
+          renderReplan();
+        } catch (error) {
+          $('ask-message').textContent = error.message;
+          replace.disabled = false;
+        } finally {
+          replanBusy = false;
+        }
+      });
+      card.append(replace);
+    }
+    results.append(card);
+  }
+}
+
+function startReplacement(item) {
+  if (!item?.id || !item.starts_local) return;
+  replacementTargetId = item.id;
+  const day = item.starts_local.slice(0, 10);
+  if ($('day').value !== day) {
+    $('day').value = day;
+    renderDayTabs();
+    render();
+    renderRecommendations(view.recommendations);
+  }
+  setAssistantMode('ask');
+  placeReplanComposer();
+  const dialog = $('change-plan-dialog');
+  if (!dialog.open) dialog.showModal();
+  $('ask-question').value =
+    `Find a sourced alternative to replace ${item.title} on ${dayText(day)}.`;
+  $('ask-question').focus();
 }
 
 const compactLayout =
@@ -1204,10 +2395,89 @@ function selectSectionFromEvent(event) {
   event.preventDefault();
   setSection(section);
   if (section === 'plan') $('day-plan-view')?.scrollIntoView?.({ block: 'start' });
+  if (section === 'map') $('map-view')?.scrollIntoView?.({ block: 'start' });
 }
 
 $('trip-tabs').addEventListener('click', selectSectionFromEvent);
 $('mobile-dock').addEventListener('click', selectSectionFromEvent);
+$('trip-tools').addEventListener('click', selectSectionFromEvent);
+$('save-shared-trip').addEventListener('click', saveSharedTrip);
+$('make-trip-mine').addEventListener('click', openMakeMineDialog);
+$('make-mine-form').addEventListener('submit', makeSharedTripMine);
+$('make-mine-close').addEventListener('click', () => $('make-mine-dialog').close());
+$('make-mine-cancel').addEventListener('click', () => $('make-mine-dialog').close());
+$('post-trip-memory-later').addEventListener('click', () => {
+  memoryDismissed = true;
+  renderPostTripMemory();
+});
+$('show-memory-photo').addEventListener('click', revealTripMemoryPhoto);
+async function saveTripMemories(button, items, paceDecision, shared) {
+  if (tripMemorySaveBusy) return;
+  tripMemorySaveBusy = true;
+  const message = $('post-trip-memory-message');
+  const saveButtons = [$('save-trip-memories'), $('preserve-trip-memory')].filter(Boolean);
+  saveButtons.forEach((saveButton) => {
+    saveButton.disabled = true;
+  });
+  message.textContent = 'Saving your trip memories…';
+  try {
+    const result = await api('/trip/memories', {
+      method: 'POST',
+      body: JSON.stringify({
+        expected_revision: view.trip.revision,
+        items,
+        pace_decision: paceDecision,
+        share_with_friends: shared,
+      }),
+    });
+    await load();
+    const sharedPositive = result.shared_items > 0;
+    const privatePreserve = button.id === 'preserve-trip-memory';
+    if (result.already_captured) {
+      const summary = privatePreserve
+        ? 'This completed trip was already preserved privately.'
+        : 'Trip memories were already saved.';
+      message.textContent = summary;
+      $('message').textContent = summary;
+    } else if (privatePreserve) {
+      message.textContent = 'Completed trip preserved privately. No place feedback was added.';
+      $('message').textContent = message.textContent;
+    } else {
+      const saved = [];
+      if (items.length)
+        saved.push(`Saved feedback for ${items.length} ${items.length === 1 ? 'place' : 'places'}`);
+      if (paceDecision === 'skip') saved.push('left your pace preference unchanged');
+      else if (paceDecision) saved.push(`saved a ${paceDecision} pace preference for future trips`);
+      $('message').textContent =
+        saved.join(' and ') +
+        (sharedPositive ? ' · visits shared with friends.' : ' · place feedback stays private.');
+    }
+  } catch (error) {
+    message.textContent = error.message;
+    saveButtons.forEach((saveButton) => {
+      saveButton.disabled = false;
+    });
+  } finally {
+    tripMemorySaveBusy = false;
+  }
+}
+$('preserve-trip-memory').addEventListener('click', (event) =>
+  saveTripMemories(event.currentTarget, [], 'skip', false),
+);
+$('post-trip-memory-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const button = $('save-trip-memories');
+  const message = $('post-trip-memory-message');
+  const items = [...$('post-trip-memory-items').querySelectorAll('[data-memory-item-id]')]
+    .map((choice) => ({ item_id: choice.dataset.memoryItemId, action: choice.value || null }))
+    .filter((item) => item.action);
+  const paceDecision = $('post-trip-memory-pace').value;
+  if (!items.length && !paceDecision) {
+    message.textContent = 'Choose a place memory or a pace option to save.';
+    return;
+  }
+  await saveTripMemories(button, items, paceDecision, $('share-post-trip-memory').checked);
+});
 $('trip-tabs').addEventListener('keydown', (event) => {
   if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
   const tabs = $('trip-tabs').querySelectorAll?.('[data-section]');
@@ -1566,6 +2836,20 @@ function render() {
         button.addEventListener('click', () => openEditor(item));
         detail.append(button);
       }
+      if (
+        view.trip.access_mode === 'owner' &&
+        !sharedAccess &&
+        item.editable &&
+        item.status === 'planned' &&
+        item.kind !== 'flight' &&
+        item.starts_local
+      ) {
+        const replace = element('button', 'Replace', 'quiet');
+        replace.type = 'button';
+        replace.setAttribute('aria-label', 'Find a replacement for ' + item.title);
+        replace.addEventListener('click', () => startReplacement(item));
+        detail.append(replace);
+      }
       row.append(summary, detail);
       section.append(row);
     });
@@ -1577,6 +2861,7 @@ function render() {
       element('p', 'Nothing planned here yet. Add a plan, or leave room to explore.', 'empty'),
     );
   renderSecondaryViews();
+  updateNowStatus();
 }
 function openEditor(item = null) {
   editing = item;
@@ -1648,10 +2933,12 @@ function renderDayTabs() {
     const button = element(
       'button',
       option.value === 'all'
-        ? 'All days'
+        ? 'Full trip'
         : option.value === 'unscheduled'
           ? 'Ideas'
-          : dayText(option.value, { weekday: 'short' }) + ' ' + Number(option.value.slice(8, 10)),
+          : option.value === tripToday()
+            ? 'Today'
+            : dayText(option.value, { weekday: 'short' }) + ' ' + Number(option.value.slice(8, 10)),
     );
     button.setAttribute('role', 'tab');
     button.setAttribute('aria-selected', String(option.value === $('day').value));
@@ -1660,6 +2947,7 @@ function renderDayTabs() {
     button.addEventListener('click', () => {
       $('day').value = option.value;
       renderDayTabs();
+      render();
       renderRecommendations(view.recommendations);
     });
     button.addEventListener('keydown', (event) => {
@@ -1688,21 +2976,92 @@ function renderDayTabs() {
 $('day').addEventListener('change', () => {
   reorderMode = false;
   renderDayTabs();
+  render();
   renderRecommendations(view.recommendations);
   renderReplan();
 });
+$('map-day').addEventListener('change', renderMap);
+$('map-filters').addEventListener('click', (event) => {
+  const button = event.target?.closest?.('[data-map-filter]');
+  if (!button) return;
+  mapFilter = ['saved', 'friends', 'visited'].includes(button.dataset.mapFilter)
+    ? button.dataset.mapFilter
+    : 'plan';
+  $('map-filters')
+    .querySelectorAll('[data-map-filter]')
+    .forEach((filter) => {
+      filter.setAttribute('aria-pressed', String(filter === button));
+    });
+  renderMap();
+});
 $('add').addEventListener('click', () => openEditor());
 $('refresh').addEventListener('click', load);
+$('now-weather-check').addEventListener('click', () => checkLiveWeather());
+$('assistant-ask-mode').addEventListener('click', () => {
+  setAssistantMode('ask');
+  $('ask-question').focus();
+});
+$('assistant-change-mode').addEventListener('click', () => {
+  setAssistantMode('change');
+  $('replan-text').focus();
+});
 $('change-plan-toggle').addEventListener('click', () => {
   const dialog = $('change-plan-dialog');
   if (dialog.open) {
     dialog.close();
   } else {
+    setAssistantMode(view?.replan_proposal?.options?.length ? 'change' : 'ask');
     placeReplanComposer();
     renderReplan();
     dialog.showModal();
-    $('replan-text').focus();
+    (assistantMode === 'ask' ? $('ask-question') : $('replan-text')).focus();
   }
+});
+$('now-actions').addEventListener('click', (event) => {
+  const action = event.target?.closest?.('[data-now-action]')?.dataset.nowAction;
+  if (!action || !nowStopForActions) return;
+  const place = nowStopForActions.title || 'the next saved stop';
+  const stopDay = nowStopForActions.starts_local?.slice(0, 10);
+  if (stopDay && $('day').value !== stopDay) {
+    $('day').value = stopDay;
+    renderDayTabs();
+    render();
+    renderRecommendations(view.recommendations);
+  }
+  const foodLocation = nowStopIsCurrent
+    ? `our current scheduled stop, ${place}`
+    : `the next place on my saved itinerary, ${place}`;
+  const requests = {
+    late: {
+      mode: 'change',
+      text: "We're running late. Rework the rest of today around the time we have, preserving booked plans.",
+    },
+    tired: {
+      mode: 'change',
+      text: "We're tired. Make the rest of today easier with less walking, keeping booked plans.",
+    },
+    rain: {
+      mode: 'change',
+      text: "It's raining. Rework the rest of today for indoor plans and preserve booked plans.",
+    },
+    food: { mode: 'ask', text: `Find well-sourced food near ${foodLocation}.` },
+    walking: {
+      mode: 'change',
+      text: 'Plan less walking for the rest of today while keeping booked plans.',
+    },
+    nearby: { mode: 'ask', text: `Find something fun near ${foodLocation}, with little detour.` },
+  };
+  const request = requests[action];
+  if (!request) return;
+  const { mode, text } = request;
+  setAssistantMode(mode);
+  placeReplanComposer();
+  const dialog = $('change-plan-dialog');
+  if (!dialog.open) dialog.showModal();
+  const input = mode === 'ask' ? $('ask-question') : $('replan-text');
+  input.value = text;
+  if (mode === 'change') syncReplanWhatsAppLink();
+  input.focus();
 });
 $('replan-cancel').addEventListener('click', () => {
   $('change-plan-dialog').close();
@@ -1716,6 +3075,30 @@ replanForm?.elements?.text?.addEventListener('input', syncReplanWhatsAppLink);
 syncReplanWhatsAppLink();
 $('change-plan-dialog').addEventListener('click', (event) => {
   if (event.target === $('change-plan-dialog')) $('change-plan-dialog').close();
+});
+$('ask-form').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (askBusy) return;
+  askBusy = true;
+  $('ask-submit').disabled = true;
+  $('ask-message').textContent = 'Checking current sources…';
+  try {
+    const question = await api('/ask', {
+      method: 'POST',
+      body: JSON.stringify({
+        question: $('ask-question').value,
+        request_id: crypto.randomUUID(),
+        target_item_id: replacementTargetId,
+      }),
+    });
+    view.question_options = question;
+    renderQuestionOptions(question);
+  } catch (error) {
+    $('ask-message').textContent = error.message;
+  } finally {
+    askBusy = false;
+    $('ask-submit').disabled = false;
+  }
 });
 replanForm.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -1734,6 +3117,7 @@ replanForm.addEventListener('submit', async (event) => {
       }),
     });
     view.replan_proposal = proposal;
+    setAssistantMode('change');
     renderReplan();
     if (proposal.options?.length) $('replan-options').querySelector('button')?.focus();
   } catch (error) {
@@ -1810,6 +3194,35 @@ $('timeline').addEventListener('pointercancel', finishPointerDrag);
 function refreshOnReturn() {
   if (token && document.visibilityState === 'visible' && !$('editor').open) load();
 }
+async function refreshLiveWhenIdle() {
+  const active = document.activeElement;
+  if (
+    !token ||
+    !view ||
+    document.visibilityState !== 'visible' ||
+    loading ||
+    savingDay ||
+    savingReorder ||
+    pendingReorder ||
+    flushing ||
+    tripActionBusy ||
+    replanBusy ||
+    checkingWeather ||
+    shareBusy ||
+    document.querySelector?.('dialog[open]') ||
+    (active && active !== document.body && active !== document.documentElement) ||
+    Date.now() - lastLiveInteractionAt < 60_000
+  )
+    return;
+  const refreshed = await load({ quiet: true });
+  if (weatherOptInRevision && refreshed?.trip?.revision === weatherOptInRevision)
+    await checkLiveWeather({ background: true });
+}
+for (const eventName of ['pointerdown', 'keydown', 'scroll'])
+  document.addEventListener(eventName, () => (lastLiveInteractionAt = Date.now()), {
+    capture: true,
+    passive: eventName === 'scroll',
+  });
 addEventListener('focus', refreshOnReturn);
 document.addEventListener('visibilitychange', refreshOnReturn);
 addEventListener('online', flushMutations);
@@ -1820,6 +3233,23 @@ function recommendationLocation(option) {
     : coordinateLocation(option) || location;
 }
 function recommendationPlan(option, suggestedDate, scheduled, timezone) {
+  const sourceProvenance =
+    option.provenance && typeof option.provenance === 'object' ? option.provenance : {};
+  const placeProvenance =
+    option.canonical_place_id &&
+    sourceProvenance.recommendation_request_id &&
+    sourceProvenance.provider &&
+    sourceProvenance.provider_id
+      ? {
+          schema: 'itinerary-draft-provenance.v1',
+          source: 'itinerary_draft',
+          recommendation_request_id: sourceProvenance.recommendation_request_id,
+          canonical_place_id: option.canonical_place_id,
+          provider: sourceProvenance.provider,
+          provider_id: sourceProvenance.provider_id,
+          source_url: option.source_url,
+        }
+      : {};
   return {
     title: option.title,
     status: scheduled ? 'planned' : 'idea',
@@ -1834,6 +3264,7 @@ function recommendationPlan(option, suggestedDate, scheduled, timezone) {
     travel_mode: scheduled?.travel_mode || null,
     travel_source: scheduled?.travel_source || null,
     timezone: scheduled?.timezone || timezone,
+    provenance: placeProvenance,
     note: (
       (option.description ? option.description + '\n' : '') +
       (suggestedDate ? 'Suggested day: ' + suggestedDate + '\n' : '') +
@@ -2519,6 +3950,8 @@ if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator)
 placeReplanComposer();
 syncViewportHeight();
 setSection('plan');
+setInterval(updateNowStatus, 60_000);
+setInterval(refreshLiveWhenIdle, 300_000);
 if (initialInviteToken) loadInvitation();
 else if (token) load();
 else $('message').textContent = 'Send “open itinerary” in WhatsApp for a private link.';

@@ -100,7 +100,9 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
     )
     if work is not None:
         work.stage = "reply_queued"
-        work.result = {**work.result, "delivery_id": str(delivery.id)}
+        result = dict(work.result)
+        result.setdefault("delivery_id", str(delivery.id))
+        work.result = result
         error = delivery.message.get("metadata", {}).get("error_code")
         if isinstance(error, str) and re.fullmatch(r"[a-z_]{1,100}", error):
             work.result = {**work.result, "graph_error_code": error}
@@ -109,7 +111,15 @@ async def enqueue(repo, provider: str, message: OutboundMessage, *, key: str, us
 
 
 async def queue_reply(
-    coordinator, repo, envelope, reply, *, choices=None, flow=None, attachments=None
+    coordinator,
+    repo,
+    envelope,
+    reply,
+    *,
+    choices=None,
+    flow=None,
+    attachments=None,
+    follow_up=None,
 ):
     """Commit a command's acknowledgement in the same transaction as its state."""
     if active_inbox.get() is not None:
@@ -119,47 +129,77 @@ async def queue_reply(
             provider = "console" if coordinator.channel_registry.get("console") else provider
         key = f"response:{payload.get('request_id') or envelope.external_message_id}"
         attachments = list(attachments or ())
-        interactive = (
-            (choices or flow)
-            and len(reply) <= 1024
-            and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
-            and not attachments
-        )
-        body, cta = reply, None
-        if (
-            not attachments
-            and not interactive
-            and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
-        ):
-            from .plan_conversation import itinerary_button
 
-            body, cta = itinerary_button(reply, coordinator.itinerary_base_url)
-        await enqueue(
-            repo,
-            provider,
-            OutboundMessage(
-                tenant_id=envelope.tenant_id,
-                channel=envelope.channel,
-                recipient=str(payload.get("recipient") or payload.get("sender") or envelope.sender),
-                thread_id=payload.get("thread_id") or envelope.external_thread_id,
-                reply_to_id=payload.get("reply_to_id"),
-                text=body,
-                attachments=attachments,
-                metadata={
-                    "idempotency_key": key,
-                    **(
-                        {"agent_run_id": payload["agent_run_id"]}
-                        if payload.get("agent_run_id")
-                        else {}
+        async def queue_message(
+            text,
+            message_choices,
+            suffix="",
+            message_attachments=None,
+            requires_delivery_id=None,
+        ):
+            message_attachments = list(message_attachments or ())
+            interactive = (
+                (message_choices or flow)
+                and len(text) <= 1024
+                and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
+                and not message_attachments
+            )
+            body, cta = text, None
+            if (
+                not message_attachments
+                and not interactive
+                and (envelope.channel is Channel.WHATSAPP or envelope.provider == PRIVATE_PROVIDER)
+            ):
+                from .plan_conversation import itinerary_button
+
+                body, cta = itinerary_button(text, coordinator.itinerary_base_url)
+            message_key = key + suffix
+            delivery, _ = await enqueue(
+                repo,
+                provider,
+                OutboundMessage(
+                    tenant_id=envelope.tenant_id,
+                    channel=envelope.channel,
+                    recipient=str(
+                        payload.get("recipient") or payload.get("sender") or envelope.sender
                     ),
-                    **({"whatsapp_choices": choices} if interactive else {}),
-                    **({"whatsapp_cta": cta} if cta else {}),
-                    **({"whatsapp_flow": flow} if flow and not attachments else {}),
-                },
-            ),
-            key=key,
-            user_id=envelope.user_id,
-        )
+                    thread_id=payload.get("thread_id") or envelope.external_thread_id,
+                    reply_to_id=payload.get("reply_to_id"),
+                    text=body,
+                    attachments=message_attachments,
+                    metadata={
+                        "idempotency_key": message_key,
+                        **(
+                            {"agent_run_id": payload["agent_run_id"]}
+                            if payload.get("agent_run_id")
+                            else {}
+                        ),
+                        **({"whatsapp_choices": message_choices} if interactive else {}),
+                        **({"whatsapp_cta": cta} if cta else {}),
+                        **({"whatsapp_flow": flow} if flow and not message_attachments else {}),
+                        **(
+                            {"requires_delivery_id": str(requires_delivery_id)}
+                            if requires_delivery_id
+                            else {}
+                        ),
+                    },
+                ),
+                key=message_key,
+                user_id=envelope.user_id,
+            )
+            return delivery
+
+        primary = await queue_message(reply, choices, message_attachments=attachments)
+        if follow_up is not None:
+            follow_text, follow_choices = (
+                follow_up if isinstance(follow_up, tuple) else (follow_up, None)
+            )
+            await queue_message(
+                follow_text,
+                follow_choices,
+                suffix=":follow-up",
+                requires_delivery_id=primary.id if primary is not None else None,
+            )
     return reply
 
 
@@ -189,6 +229,39 @@ async def dispatch(factory, registry, tenant_id: UUID, delivery_id: UUID) -> str
             return row.status
         if row.available_at > now:
             return row.status
+        dependency_id = row.message.get("metadata", {}).get("requires_delivery_id")
+        if dependency_id:
+            try:
+                parent_id = UUID(str(dependency_id))
+            except ValueError:
+                row.status, row.last_error_code = "failed", "DELIVERY_DEPENDENCY_NOT_FOUND"
+                return row.status
+            parent = await uow.session.scalar(
+                select(OutboundDelivery)
+                .where(
+                    OutboundDelivery.tenant_id == tenant_id,
+                    OutboundDelivery.id == parent_id,
+                )
+                .with_for_update()
+            )
+            if parent is None:
+                row.status, row.last_error_code = "failed", "DELIVERY_DEPENDENCY_NOT_FOUND"
+                return row.status
+            if (
+                parent.id == row.id
+                or parent.user_id != row.user_id
+                or parent.provider != row.provider
+                or parent.message.get("channel") != row.message.get("channel")
+                or parent.message.get("recipient") != row.message.get("recipient")
+            ):
+                row.status, row.last_error_code = "failed", "DELIVERY_DEPENDENCY_NOT_ACCEPTED"
+                return row.status
+            if parent.status not in {"accepted", "delivered", "read"}:
+                if parent.status in {"pending", "retry", "sending"}:
+                    row.available_at = max(now + timedelta(seconds=2), parent.available_at)
+                    return "waiting"
+                row.status, row.last_error_code = "failed", "DELIVERY_DEPENDENCY_NOT_ACCEPTED"
+                return row.status
         rejection = await flight_delivery_error(uow.repo, row, subscription)
         if rejection:
             row.status, row.last_error_code = "failed", rejection

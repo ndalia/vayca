@@ -59,7 +59,7 @@ def test_conversational_plan_routes_and_private_button():
         assert not plan_request(query)
     url = f"https://example.com/itinerary?trip={uuid4()}#{uuid4()}." + "x" * 43
     body, cta = itinerary_button(f"Your plan\n{url}\nPrivate", "https://example.com")
-    assert "https" not in body and cta == {"url": url, "display_text": "View my plan"}
+    assert "https" not in body and cta == {"url": url, "display_text": "Open trip"}
     assert itinerary_button(url, "https://other.example")[1] is None
     assert (
         itinerary_button("https://example.com/itinerary?trip=unsafe", "https://example.com")[1]

@@ -9,9 +9,17 @@ from uuid import UUID, uuid4
 from pydantic import AwareDatetime, Field, field_validator
 from sqlalchemy import select
 
-from vayca_agent.db.models import DomainEvent, PlaceFactRecord, PlaceRecord, Preference, User
+from vayca_agent.db.models import (
+    DomainEvent,
+    PlaceFactRecord,
+    PlaceRecord,
+    Preference,
+    TripItem,
+    User,
+)
 from vayca_agent.db.repositories import Repository, TenantScopeError
 from vayca_agent.domain.base import DomainModel
+from vayca_agent.domain.enums import TripStatus
 from vayca_agent.services.plans import owned_trip
 
 INTERACTIONS = frozenset(
@@ -67,6 +75,114 @@ async def authorized_place(
     return place
 
 
+async def _trip_item_places(repo: Repository, tenant_id: UUID, items: list[TripItem]):
+    references = {
+        item.id: str(
+            (item.metadata_json or {}).get("canonical_place_id")
+            or (item.metadata_json or {}).get("place_id")
+            or ""
+        ).strip()
+        for item in items
+        if item.kind.value != "flight"
+        and (item.metadata_json or {}).get("plan_status", "imported") != "cancelled"
+    }
+    if not references:
+        return {}
+    # ponytail: only exact PlaceRecord UUIDs match; provider IDs need provider-scoped joins.
+    place_ids = set()
+    for value in references.values():
+        try:
+            place_ids.add(UUID(value))
+        except (TypeError, ValueError):
+            continue
+    if not place_ids:
+        return {}
+    places = {
+        place.id: place
+        for place in (
+            await repo.session.scalars(
+                select(PlaceRecord).where(
+                    PlaceRecord.tenant_id == tenant_id, PlaceRecord.id.in_(place_ids)
+                )
+            )
+        ).all()
+    }
+    result = {}
+    for item_id, value in references.items():
+        try:
+            place_id = UUID(value)
+        except (TypeError, ValueError):
+            continue
+        if place_id in places:
+            result[item_id] = places[place_id]
+    return result
+
+
+async def itinerary_place_for_item(
+    repo: Repository,
+    tenant_id: UUID,
+    user_id: UUID,
+    trip_id: UUID,
+    item_id: UUID,
+    *,
+    for_memory: bool = False,
+) -> PlaceRecord | None:
+    await owned_trip(repo, tenant_id, user_id, trip_id)
+    item = await repo.session.scalar(
+        select(TripItem).where(
+            TripItem.tenant_id == tenant_id,
+            TripItem.trip_id == trip_id,
+            TripItem.id == item_id,
+        )
+    )
+    if item is None:
+        raise TenantScopeError("itinerary item is not available")
+    if for_memory:
+        metadata = item.metadata_json or {}
+        status = metadata.get("plan_status", "imported")
+        if (
+            item.kind.value == "flight"
+            or status in {"cancelled", "idea"}
+            or metadata.get("plan_visibility") == "hidden_duplicate"
+            or not item.starts_at
+        ):
+            raise ValueError("Only dated place stops can be saved as trip memories.")
+        if item.starts_at > datetime.now(UTC):
+            raise ValueError("Future itinerary stops cannot be saved as trip memories.")
+    return (await _trip_item_places(repo, tenant_id, [item])).get(item.id)
+
+
+async def itinerary_memory_candidates(
+    repo: Repository, tenant_id: UUID, user_id: UUID, trip_id: UUID
+):
+    await owned_trip(repo, tenant_id, user_id, trip_id)
+    items = list(
+        (
+            await repo.session.scalars(
+                select(TripItem)
+                .where(TripItem.tenant_id == tenant_id, TripItem.trip_id == trip_id)
+                .order_by(TripItem.starts_at, TripItem.created_at)
+            )
+        ).all()
+    )
+    now = datetime.now(UTC)
+    items = [
+        item
+        for item in items
+        if item.kind.value != "flight"
+        and (item.metadata_json or {}).get("plan_status", "imported") not in {"cancelled", "idea"}
+        and (item.metadata_json or {}).get("plan_visibility") != "hidden_duplicate"
+        and item.starts_at is not None
+        and item.starts_at <= now
+    ]
+    places = await _trip_item_places(repo, tenant_id, items)
+    return [
+        {"item_id": str(item.id), "title": item.title, "location": item.location or ""}
+        for item in items
+        if item.id in places
+    ]
+
+
 async def record_interaction(
     repo: Repository,
     tenant_id: UUID,
@@ -74,12 +190,37 @@ async def record_interaction(
     trip_id: UUID,
     data: InteractionInput,
 ) -> DomainEvent:
-    await owned_trip(repo, tenant_id, user_id, trip_id)
+    trip = await owned_trip(repo, tenant_id, user_id, trip_id)
     if data.event_type not in INTERACTIONS:
         raise ValueError("unsupported place interaction")
     if data.occurred_at > datetime.now(UTC):
         raise ValueError("interaction cannot occur in the future")
-    place = await authorized_place(repo, tenant_id, user_id, data.place_id)
+    feedback = data.context.get("source") == "post_trip_feedback"
+    if feedback and (
+        trip.status != TripStatus.COMPLETED
+        or data.event_type not in {"visited", "liked", "skipped"}
+        or data.context.get("trip_item_id") is None
+        or (data.share_with_friends and data.event_type != "visited")
+    ):
+        raise ValueError("post-trip feedback must match a completed trip stop")
+    item_id = data.context.get("trip_item_id")
+    if item_id is not None:
+        try:
+            place = await itinerary_place_for_item(
+                repo,
+                tenant_id,
+                user_id,
+                trip_id,
+                UUID(str(item_id)),
+                for_memory=feedback,
+            )
+        except ValueError as exc:
+            raise ValueError("interaction has an invalid itinerary item") from exc
+        if place is None or place.id != data.place_id:
+            raise TenantScopeError("place is not available for this itinerary item")
+        await authorized_place(repo, tenant_id, user_id, place.id)
+    else:
+        place = await authorized_place(repo, tenant_id, user_id, data.place_id)
     payload = {
         "trip_id": str(trip_id),
         "event_type": data.event_type,

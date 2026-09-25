@@ -14,6 +14,7 @@ from uuid import UUID, uuid4
 from vayca_agent.db.models import VisionBoard, VisionBoardItem
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.domain.enums import Channel
+from vayca_agent.domain.messages import MessageAttachment
 
 logger = logging.getLogger(__name__)
 
@@ -693,34 +694,61 @@ async def _whatsapp_card_attachment(
 
     if getattr(envelope, "channel", None) is not Channel.WHATSAPP:
         return ()
-    registry = getattr(coordinator, "channel_registry", None)
-    adapter = registry.get("whatsapp") if registry is not None else None
-    upload = getattr(adapter, "upload_media", None)
     providers = getattr(coordinator, "provider_registry", None)
-    if not callable(upload) or providers is None:
+    if providers is None:
         return ()
     try:
-        storage = providers.storage
         from .vision_board_cards import build_private_vision_board_card
 
         # ponytail: keep the small provider upload inline; move to a post-commit worker if
         # card volume grows enough for orphaned media to matter.
         card = await build_private_vision_board_card(
-            repo,
-            storage,
-            envelope.tenant_id,
-            envelope.user_id,
-            board.id,
-        )
-        media_id = await upload(
-            card.content,
-            filename=card.attachment.filename,
-            content_type=card.attachment.content_type,
+            repo, providers.storage, envelope.tenant_id, envelope.user_id, board.id
         )
     except Exception:
-        logger.warning("vision board card upload failed", exc_info=True)
+        logger.warning("vision board card build failed", exc_info=True)
         return ()
-    return (card.attachment.model_copy(update={"external_id": media_id, "storage_key": None}),)
+    return await _whatsapp_image_attachment(
+        coordinator,
+        envelope,
+        card.content,
+        filename=card.attachment.filename,
+        content_type=card.attachment.content_type,
+    )
+
+
+async def _whatsapp_image_attachment(
+    coordinator: Any,
+    envelope: Any,
+    content: bytes,
+    *,
+    filename: str,
+    content_type: str,
+) -> tuple[MessageAttachment, ...]:
+    """Upload an explicitly selected private image for one WhatsApp reply."""
+
+    if getattr(envelope, "channel", None) is not Channel.WHATSAPP:
+        return ()
+    registry = getattr(coordinator, "channel_registry", None)
+    adapter = registry.get("whatsapp") if registry is not None else None
+    upload = getattr(adapter, "upload_media", None)
+    if not callable(upload) or not content_type.casefold().startswith("image/"):
+        return ()
+    try:
+        media_id = await upload(content, filename=filename, content_type=content_type)
+    except Exception:
+        logger.warning("WhatsApp image upload failed", exc_info=True)
+        return ()
+    if not isinstance(media_id, str) or not media_id.strip():
+        return ()
+    return (
+        MessageAttachment(
+            filename=filename,
+            content_type=content_type,
+            external_id=media_id,
+            size_bytes=len(content),
+        ),
+    )
 
 
 def _clarification_choice(text: str) -> str | None:

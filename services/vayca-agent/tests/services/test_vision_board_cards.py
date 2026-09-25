@@ -11,7 +11,9 @@ from vayca_agent.domain.enums import Channel
 from vayca_agent.providers.storage import LocalFilesystemStorage
 from vayca_agent.services.vision_board_cards import (
     CARD_CONTENT_TYPE,
+    TRIP_CARD_FILENAME,
     build_private_vision_board_card,
+    render_trip_photo_card,
     render_vision_board_card,
 )
 from vayca_agent.services.vision_boards import _whatsapp_card_attachment
@@ -45,6 +47,46 @@ def test_vision_board_card_is_deterministic_png_with_bounded_items():
     with Image.open(BytesIO(first)) as image:
         assert image.format == "PNG"
         assert image.size == (1080, 1350)
+
+
+def test_trip_photo_card_uses_the_selected_photo_and_trip_details():
+    selected_photo = BytesIO()
+    Image.new("RGB", (32, 24), (220, 30, 40)).save(selected_photo, format="PNG")
+    card = render_trip_photo_card(
+        {
+            "name": "Autumn trip",
+            "destination": "Tokyo",
+            "starts_on": "2026-10-01",
+            "ends_on": "2026-10-05",
+        },
+        ["Neha", "Alex"],
+        ["Meiji Shrine", "Sushi dinner", "TeamLab"],
+        selected_photo.getvalue(),
+    )
+
+    with Image.open(BytesIO(card)) as image:
+        assert image.format == "PNG"
+        assert image.size == (1080, 1350)
+        assert image.getpixel((20, 20)) == (220, 30, 40)
+    assert TRIP_CARD_FILENAME == "vayca-trip-card.png"
+
+
+def test_trip_photo_card_rejects_oversized_images_before_decoding(monkeypatch):
+    class OversizedImage:
+        width = 5_000
+        height = 5_000
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_):
+            return None
+
+    monkeypatch.setattr(
+        "vayca_agent.services.vision_board_cards.Image.open", lambda _: OversizedImage()
+    )
+    with pytest.raises(ValueError, match="too large"):
+        render_trip_photo_card({"name": "Trip"}, [], [], b"compressed image")
 
 
 @pytest.mark.asyncio

@@ -12,7 +12,14 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from sqlalchemy import select
 
-from vayca_agent.db.models import AuditLog, Conversation, TripItem
+from vayca_agent.db.models import (
+    AuditLog,
+    Conversation,
+    PlaceExternalIdentity,
+    RecommendationCandidateRecord,
+    RecommendationRequestRecord,
+    TripItem,
+)
 from vayca_agent.db.repositories import TenantScopeError
 from vayca_agent.domain.enums import TripItemKind
 
@@ -136,6 +143,57 @@ async def authorized_trip(repo, tenant_id, user_id, trip_id, *, required="view")
     return await trip_access(repo, tenant_id, user_id, trip_id, required=required)
 
 
+async def _verified_canonical_place_id(repo, tenant_id, user_id, trip_id, data):
+    provenance = data.provenance
+    schema = provenance.get("schema")
+    if schema == "itinerary-draft-provenance.v1":
+        if provenance.get("source") != "itinerary_draft":
+            return None
+    elif schema != "itinerary-replan-provenance.v1":
+        return None
+    try:
+        request_id = UUID(str(provenance["recommendation_request_id"]))
+        canonical_place_id = UUID(str(provenance["canonical_place_id"]))
+    except (KeyError, TypeError, ValueError):
+        return None
+    provider, provider_id = provenance.get("provider"), provenance.get("provider_id")
+    if not isinstance(provider, str) or not isinstance(provider_id, str):
+        return None
+    candidate = await repo.session.scalar(
+        select(RecommendationCandidateRecord)
+        .join(
+            RecommendationRequestRecord,
+            RecommendationRequestRecord.id
+            == RecommendationCandidateRecord.recommendation_request_id,
+        )
+        .where(
+            RecommendationCandidateRecord.tenant_id == tenant_id,
+            RecommendationCandidateRecord.recommendation_request_id == request_id,
+            RecommendationCandidateRecord.canonical_place_id == canonical_place_id,
+            RecommendationRequestRecord.tenant_id == tenant_id,
+            RecommendationRequestRecord.user_id == user_id,
+            RecommendationRequestRecord.trip_id == trip_id,
+        )
+        .limit(1)
+    )
+    if candidate is None:
+        return None
+    if (candidate.provider, candidate.provider_id) != (provider, provider_id):
+        identity = await repo.session.scalar(
+            select(PlaceExternalIdentity).where(
+                PlaceExternalIdentity.tenant_id == tenant_id,
+                PlaceExternalIdentity.place_id == canonical_place_id,
+                PlaceExternalIdentity.provider == provider,
+                PlaceExternalIdentity.provider_place_id == provider_id,
+            )
+        )
+        if identity is None:
+            return None
+    if data.place_id and data.place_id != provider_id:
+        return None
+    return str(canonical_place_id)
+
+
 def item_view(row, default_timezone):
     from .trip_intake import _airports
 
@@ -243,6 +301,7 @@ async def agenda(repo, tenant_id, user_id, trip_id, *, for_update=False):
             "starts_on": trip.starts_on.isoformat(),
             "ends_on": trip.ends_on.isoformat(),
             "timezone": trip.timezone,
+            "status": trip.status.value,
             "access_mode": decision["mode"],
             "can_share": trip.owner_user_id == user_id,
             "owner_label": owner.display_name if decision["mode"] != "owner" and owner else None,
@@ -468,9 +527,9 @@ def _validate_fixed_sequence(before_rows, ordered_rows):
 
 
 def _shift_row_to_day(row, target_day, default_timezone):
-    if row.starts_at is None or row.ends_at is None or row.ends_at <= row.starts_at:
+    if row.starts_at is None or (row.ends_at is not None and row.ends_at <= row.starts_at):
         raise ValueError("Only scheduled plans can move between days.")
-    duration = row.ends_at - row.starts_at
+    duration = row.ends_at - row.starts_at if row.ends_at is not None else None
     zone = ZoneInfo(row.timezone or default_timezone)
     source_local = row.starts_at.astimezone(zone)
     naive = datetime(
@@ -489,7 +548,8 @@ def _shift_row_to_day(row, target_day, default_timezone):
     if first.astimezone(UTC).astimezone(zone).replace(tzinfo=None) != naive:
         raise PlanConflict("That local time does not exist on the target day.")
     row.starts_at = first.astimezone(UTC)
-    row.ends_at = row.starts_at + duration
+    if duration is not None:
+        row.ends_at = row.starts_at + duration
 
 
 def _recalculate_ordered_rows(rows, day, default_timezone):
@@ -812,7 +872,10 @@ async def undo_plans(repo, tenant_id, user_id, trip_id, data):
         raise PlanConflict("This snapshot is no longer the latest itinerary version.") from exc
     if not _same_instant(after_revision, current_revision):
         raise PlanConflict("This snapshot is no longer the latest itinerary version.")
-    if not isinstance(snapshot_items, list) or not snapshot_items:
+    empty_addition = snapshot.get("kind") == "recommendation_addition" and bool(
+        source_details.get("created_item_ids")
+    )
+    if not isinstance(snapshot_items, list) or (not snapshot_items and not empty_addition):
         raise ValueError("This itinerary snapshot has no restorable items.")
     current_by_id = {str(row.id): row for row in rows}
     snapshot_ids = [item.get("id") for item in snapshot_items if isinstance(item, dict)]
@@ -997,6 +1060,9 @@ async def save_plan(
             item_id=creation_id,
         )
     previous_day = row.starts_at.date() if item_id and row.starts_at else None
+    previous_place_id = (row.metadata_json or {}).get("place_id")
+    previous_title, previous_location = row.title, row.location
+    canonical_place_id = await _verified_canonical_place_id(repo, tenant_id, user_id, trip_id, data)
     row.kind, row.title, row.location = TripItemKind(data.kind), data.title, data.location
     row.starts_at, row.ends_at, row.timezone = start, end, data.timezone
     row.metadata_json = {
@@ -1037,6 +1103,14 @@ async def save_plan(
         if request_id
         else row.metadata_json.get("last_request_id"),
     }
+    if canonical_place_id:
+        row.metadata_json["canonical_place_id"] = canonical_place_id
+    elif (
+        previous_place_id != data.place_id
+        or previous_title != data.title
+        or previous_location != data.location
+    ):
+        row.metadata_json.pop("canonical_place_id", None)
     moved = bool(
         item_id and previous_day and data.starts_local and previous_day != data.starts_local.date()
     )

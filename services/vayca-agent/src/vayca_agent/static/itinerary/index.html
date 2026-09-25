@@ -8,7 +8,7 @@
     <script src="/itinerary/assets/editor.js" defer></script>
   </head>
   <body>
-    <a class="skip-link" href="#day-plan-view">Skip to your itinerary</a>
+    <a class="skip-link" href="#day-plan-view">Skip to your trip</a>
     <header class="masthead">
       <a href="" class="wordmark" aria-label="VAYCA home">
         <span class="wordmark-logo" aria-hidden="true"></span>
@@ -37,6 +37,81 @@
       </section>
 
       <p id="message" role="status" aria-live="polite"></p>
+
+      <section
+        id="shared-trip-actions"
+        class="shared-trip-actions"
+        hidden
+        aria-label="Shared trip actions"
+      >
+        <div>
+          <strong>A trip worth keeping?</strong>
+          <p>Save it for later or make a private copy to shape into your own trip.</p>
+        </div>
+        <div class="shared-trip-action-buttons">
+          <button id="save-shared-trip" type="button" class="quiet" hidden>Save trip</button>
+          <button id="make-trip-mine" type="button" class="primary" hidden>Make mine</button>
+        </div>
+        <p id="shared-trip-action-message" role="status" aria-live="polite"></p>
+      </section>
+
+      <section
+        id="post-trip-memory"
+        class="post-trip-memory"
+        hidden
+        aria-labelledby="post-trip-memory-title"
+      >
+        <p class="eyebrow">AFTER THE TRIP</p>
+        <h2 id="post-trip-memory-title">Your trip, remembered</h2>
+        <p id="post-trip-memory-intro">
+          Your trip story starts with the itinerary. Add the places you visited or loved when you’re
+          ready. Place memories stay private unless you choose to share visits.
+        </p>
+        <div class="memory-story">
+          <h3 id="post-trip-memory-story-title"></h3>
+          <p id="post-trip-memory-story-dates" class="hint"></p>
+          <div id="post-trip-memory-photo" class="memory-photo" hidden>
+            <button id="show-memory-photo" class="quiet" type="button">
+              View your selected trip photo
+            </button>
+            <p id="memory-photo-status" class="hint" role="status" aria-live="polite"></p>
+            <img id="memory-photo-image" alt="A photo you selected for this trip" hidden />
+          </div>
+          <h3 id="post-trip-memory-route-title"></h3>
+          <ol id="post-trip-memory-route" class="memory-story-route"></ol>
+          <button id="post-trip-memory-map" class="quiet" type="button" hidden>
+            See your visited route on the map
+          </button>
+        </div>
+        <button id="preserve-trip-memory" class="quiet" type="button">
+          Preserve this trip privately
+        </button>
+        <form id="post-trip-memory-form">
+          <div id="post-trip-memory-items"></div>
+          <p id="post-trip-memory-coverage" class="hint" hidden></p>
+          <label class="memory-pace-choice">
+            What pace worked for you on this trip?
+            <select id="post-trip-memory-pace" required>
+              <option value="">Choose a pace or skip</option>
+              <option value="relaxed">Relaxed · fewer stops, more room</option>
+              <option value="balanced">Balanced · plans and downtime</option>
+              <option value="packed">Packed · see as much as possible</option>
+              <option value="skip">Skip pace memory</option>
+            </select>
+          </label>
+          <label class="memory-sharing-choice">
+            <input id="share-post-trip-memory" type="checkbox" />
+            Share visits with friends
+          </label>
+          <p class="hint">Loved and skipped feedback always stays private.</p>
+          <div class="post-trip-memory-actions">
+            <button id="save-trip-memories" class="primary" type="submit">Save memories</button>
+            <button id="post-trip-memory-later" class="quiet" type="button">Maybe later</button>
+          </div>
+          <p id="post-trip-memory-message" role="status" aria-live="polite"></p>
+        </form>
+        <div id="post-trip-memory-recap" hidden></div>
+      </section>
 
       <section
         id="invitation-panel"
@@ -82,14 +157,10 @@
       <section id="workspace" hidden>
         <header class="trip-nav">
           <nav id="trip-tabs" class="section-tabs" aria-label="Trip sections" role="tablist">
-            <button type="button" role="tab" aria-selected="true" data-section="plan">
-              Day plan
-            </button>
+            <button type="button" role="tab" aria-selected="true" data-section="plan">Trip</button>
+            <button type="button" role="tab" aria-selected="false" data-section="map">Map</button>
             <button type="button" role="tab" aria-selected="false" data-section="saved">
-              Saved ideas
-            </button>
-            <button type="button" role="tab" aria-selected="false" data-section="details">
-              Trip details
+              Saved
             </button>
           </nav>
           <p id="sync-status" class="sync-status" role="status" aria-live="polite"></p>
@@ -107,10 +178,13 @@
                   <select id="day" hidden aria-label="View day">
                     <option value="all">All days</option>
                   </select>
-                  <details class="trip-tools">
+                  <details id="trip-tools" class="trip-tools">
                     <summary aria-label="Trip tools">•••</summary>
                     <div>
                       <button id="refresh" class="quiet" type="button">Refresh</button>
+                      <button class="quiet" type="button" data-section-link="details">
+                        Trip details
+                      </button>
                       <button id="add" class="quiet" type="button">Add plan</button>
                       <button id="reorder" class="quiet" type="button" aria-pressed="false" hidden>
                         Reorder
@@ -124,6 +198,24 @@
                     </div>
                   </details>
                 </div>
+              </div>
+              <p id="now-status" class="now-status" role="status" aria-live="polite" hidden></p>
+              <div id="live-flight-changes" class="live-flight-changes" hidden></div>
+              <div id="now-actions" class="now-actions" hidden>
+                <button type="button" data-now-action="late">Running late</button>
+                <button type="button" data-now-action="tired">We're tired</button>
+                <button type="button" data-now-action="rain">It's raining</button>
+                <button type="button" data-now-action="food">We're hungry</button>
+                <button type="button" data-now-action="walking">Less walking</button>
+                <button type="button" data-now-action="nearby">Something fun nearby</button>
+                <button id="now-weather-check" type="button">Check local weather</button>
+                <p
+                  id="now-weather-status"
+                  class="now-weather-status"
+                  role="status"
+                  aria-live="polite"
+                  hidden
+                ></p>
               </div>
               <nav id="day-tabs" class="day-tabs" aria-label="Itinerary days"></nav>
               <p id="reorder-hint" class="hint" hidden></p>
@@ -141,6 +233,33 @@
                 <p id="research-message" role="status"></p>
                 <div id="options"></div>
               </details>
+            </section>
+
+            <section id="map-view" class="secondary-view" hidden aria-labelledby="map-title">
+              <div class="section-heading map-heading">
+                <div>
+                  <p class="eyebrow">WHERE IT TAKES YOU</p>
+                  <h2 id="map-title">Today’s route</h2>
+                  <p id="map-summary" class="hint"></p>
+                </div>
+                <label class="map-day-control"
+                  >Route day<select id="map-day" aria-label="Map route day"></select
+                ></label>
+              </div>
+              <div id="map-filters" class="map-filters" role="group" aria-label="Map layers">
+                <button type="button" data-map-filter="plan" aria-pressed="true">Plan</button>
+                <button type="button" data-map-filter="saved" aria-pressed="false">
+                  Saved ideas
+                </button>
+                <button type="button" data-map-filter="visited" aria-pressed="false" hidden>
+                  Visited
+                </button>
+                <button type="button" data-map-filter="friends" aria-pressed="false">
+                  Friends
+                </button>
+              </div>
+              <p id="map-message" class="hint" role="status" aria-live="polite"></p>
+              <div id="map-content"></div>
             </section>
 
             <section id="saved-view" class="secondary-view" hidden aria-labelledby="saved-title">
@@ -162,6 +281,7 @@
                 <p class="eyebrow">The useful details</p>
                 <h2 id="details-title">Trip details</h2>
                 <p>Dates, access, and the commitments already saved to this itinerary.</p>
+                <button type="button" class="quiet" data-section-link="plan">Back to trip</button>
               </div>
               <div id="trip-details"></div>
             </section>
@@ -185,15 +305,18 @@
 
     <nav id="mobile-dock" class="mobile-dock" aria-label="Itinerary actions" hidden>
       <button type="button" class="dock-link" data-section-link="plan">
-        <span aria-hidden="true">☷</span> Day plan
+        <span aria-hidden="true">☷</span> Trip
+      </button>
+      <button type="button" class="dock-link" data-section-link="map">
+        <span aria-hidden="true">⌖</span> Map
       </button>
       <button type="button" class="dock-link" data-section-link="saved">
         <span aria-hidden="true">♡</span> Saved
       </button>
-      <button id="change-plan-toggle" class="primary dock-action" type="button">
-        <span aria-hidden="true">↝</span> Adjust my day
-      </button>
     </nav>
+    <button id="change-plan-toggle" class="primary assistant-fab" type="button">
+      <span aria-hidden="true">✳</span> Ask VAYCA
+    </button>
 
     <dialog id="change-plan-dialog" aria-labelledby="change-plan-title">
       <div id="mobile-replan-slot"></div>
@@ -202,39 +325,65 @@
     <section id="change-plan-panel" class="change-plan" hidden>
       <div class="dialog-heading">
         <div>
-          <p class="eyebrow">ADJUST YOUR DAY</p>
-          <h2 id="change-plan-title">A little change of plans?</h2>
-          <p class="hint">
-            Tell VAYCA what changed. Nothing is sent or booked until you choose an option.
-          </p>
+          <p class="eyebrow">YOUR ITINERARY</p>
+          <h2 id="change-plan-title">Ask VAYCA</h2>
         </div>
-        <button type="button" id="replan-cancel" class="quiet" aria-label="Close change planner">
+        <button type="button" id="replan-cancel" class="quiet" aria-label="Close trip assistant">
           ✕
         </button>
       </div>
-      <form id="replan-form">
-        <label
-          >What would make this day better?<input
-            id="replan-text"
-            name="text"
-            maxlength="500"
-            required
-            placeholder="I’m tired — make this afternoon easier, but keep dinner"
-        /></label>
-        <div class="dialog-actions">
-          <a
-            id="replan-whatsapp"
-            class="quiet"
-            href="https://wa.me/?text=I%20need%20help%20changing%20my%20itinerary."
-            target="_blank"
-            rel="noopener noreferrer"
-            >Text VAYCA instead</a
-          ><button id="replan-submit" class="primary">Find alternatives</button>
-        </div>
-      </form>
-      <p id="replan-message" role="status"></p>
-      <div id="replan-options" aria-live="polite"></div>
-      <div id="replan-undo"></div>
+      <div class="assistant-modes" role="group" aria-label="Trip assistant mode">
+        <button id="assistant-ask-mode" type="button" aria-pressed="true">Ask a question</button>
+        <button id="assistant-change-mode" type="button" aria-pressed="false">Change my day</button>
+      </div>
+      <section id="assistant-ask-panel" aria-label="Ask about your trip">
+        <p class="hint">Get source-checked ideas for this trip. Your itinerary stays unchanged.</p>
+        <form id="ask-form">
+          <label
+            >What would you like to know?<textarea
+              id="ask-question"
+              name="question"
+              minlength="5"
+              maxlength="300"
+              required
+              placeholder="Where can we get a great coffee near tomorrow’s first stop?"
+            ></textarea>
+          </label>
+          <div class="dialog-actions">
+            <button id="ask-submit" class="primary">Ask VAYCA</button>
+          </div>
+        </form>
+        <p id="ask-message" role="status" aria-live="polite"></p>
+        <div id="ask-results"></div>
+      </section>
+      <section id="assistant-change-panel" aria-label="Change your itinerary day" hidden>
+        <p class="hint">
+          Tell VAYCA what changed. Nothing is sent or booked until you choose an option.
+        </p>
+        <form id="replan-form">
+          <label
+            >What would make this day better?<input
+              id="replan-text"
+              name="text"
+              maxlength="500"
+              required
+              placeholder="I’m tired — make this afternoon easier, but keep dinner"
+          /></label>
+          <div class="dialog-actions">
+            <a
+              id="replan-whatsapp"
+              class="quiet"
+              href="https://wa.me/?text=I%20need%20help%20changing%20my%20itinerary."
+              target="_blank"
+              rel="noopener noreferrer"
+              >Text VAYCA instead</a
+            ><button id="replan-submit" class="primary">Find alternatives</button>
+          </div>
+        </form>
+        <p id="replan-message" role="status" aria-live="polite"></p>
+        <div id="replan-options" aria-live="polite"></div>
+        <div id="replan-undo"></div>
+      </section>
     </section>
 
     <dialog id="editor" aria-labelledby="editor-title">
@@ -324,6 +473,53 @@
       </form>
     </dialog>
 
+    <dialog id="make-mine-dialog" aria-labelledby="make-mine-title">
+      <form id="make-mine-form" class="share-form">
+        <div class="dialog-heading">
+          <div>
+            <p class="eyebrow">MAKE THIS TRIP YOURS</p>
+            <h2 id="make-mine-title">Your dates, your pace</h2>
+          </div>
+          <button id="make-mine-close" type="button" class="quiet" aria-label="Close">✕</button>
+        </div>
+        <p class="hint">
+          Keep the shared trip’s length and choose your dates, base area, and pace. Flexible
+          activities move with your dates; extra flexible activities become saved ideas. Flights,
+          bookings, and imported plans keep their original times. Your base area guides future
+          suggestions; saved places keep their original locations.
+        </p>
+        <label for="make-mine-start"
+          >Start date<input id="make-mine-start" name="starts_on" type="date" required
+        /></label>
+        <label for="make-mine-end"
+          >End date<input id="make-mine-end" name="ends_on" type="date" required
+        /></label>
+        <label for="make-mine-base"
+          >Where will you stay?<input
+            id="make-mine-base"
+            name="base_area"
+            type="text"
+            maxlength="200"
+            placeholder="Neighborhood or hotel area"
+            required
+        /></label>
+        <label for="make-mine-pace"
+          >Preferred pace<select id="make-mine-pace" name="pace" required>
+            <option value="relaxed">Relaxed · up to 2 flexible activity stops per day</option>
+            <option value="balanced" selected>
+              Balanced · up to 4 flexible activity stops per day
+            </option>
+            <option value="full">Full · up to 6 flexible activity stops per day</option>
+          </select></label
+        >
+        <p id="make-mine-message" role="status" aria-live="polite"></p>
+        <div class="dialog-actions">
+          <button id="make-mine-cancel" type="button" class="quiet">Cancel</button>
+          <button id="make-mine-submit" type="submit" class="primary">Create private trip</button>
+        </div>
+      </form>
+    </dialog>
+
     <dialog id="share-dialog" aria-labelledby="share-title">
       <form id="share-form" method="dialog" class="share-form">
         <div class="dialog-heading">
@@ -356,17 +552,27 @@
             <input id="share-audience-person" name="share-audience" type="radio" value="person" />
             <span
               ><strong>One person</strong
-              ><small>The first verified VAYCA recipient claims this invitation.</small></span
+              ><small
+                >Only the selected linked WhatsApp recipient can claim this invitation.</small
+              ></span
             >
           </label>
           <label class="share-choice" for="share-audience-group">
             <input id="share-audience-group" name="share-audience" type="radio" value="group" />
             <span
               ><strong>Whole group</strong
-              ><small>Up to 100 verified VAYCA recipients can claim it.</small></span
+              ><small
+                >Up to 100 VAYCA recipients who receive the invitation can claim it.</small
+              ></span
             >
           </label>
         </fieldset>
+        <label id="share-recipient-field" class="share-recipient-field" hidden>
+          Verified WhatsApp recipient
+          <select id="share-recipient" autocomplete="off" required>
+            <option value="">Choose a recipient</option>
+          </select>
+        </label>
         <fieldset class="share-choice-group">
           <legend>What can they do?</legend>
           <label class="share-choice share-choice-inline" for="share-access-view">
@@ -377,8 +583,20 @@
             <input id="share-access-edit" name="share-access" type="radio" value="edit" disabled />
             <span><strong>Edit</strong><small>Make VAYCA-managed plan changes.</small></span>
           </label>
+          <label class="share-choice share-choice-inline" for="share-allow-save">
+            <input id="share-allow-save" type="checkbox" />
+            <span
+              ><strong>Allow saving</strong><small>Save this itinerary to their trips.</small></span
+            >
+          </label>
+          <label class="share-choice share-choice-inline" for="share-allow-copy">
+            <input id="share-allow-copy" type="checkbox" />
+            <span
+              ><strong>Allow a private copy</strong><small>Make a copy they can shape.</small></span
+            >
+          </label>
           <p id="share-access-help" class="hint">
-            Anyone with a link is view-only. Choose a person or group to allow editing.
+            Anyone with a link is view-only. Choose a verified recipient to grant more access.
           </p>
         </fieldset>
         <label class="share-lifetime"

@@ -257,7 +257,7 @@ async def test_plan_reply_state_is_atomic(engine, monkeypatch, command, fault): 
         assert "interrupted" not in saved_reply["text"]
         if command.endswith("link"):
             cta = saved_reply["metadata"]["whatsapp_cta"]
-            assert cta["display_text"] == "View my plan"
+            assert cta["display_text"] == "Open trip"
             assert f"?trip={trip.id}#" in cta["url"]
             assert await grant_scope(uow.repo, cta["url"].split("#")[1]) == (tenant, owner, trip.id)
             assert "https://example.com/itinerary" not in saved_reply["text"]
