@@ -14,6 +14,7 @@ from vayca_agent.services.vision_board_inbox import (
     pending_trip_card_id,
     trip_card_declined,
     trip_card_intent,
+    trip_photo_declined,
 )
 
 
@@ -67,6 +68,20 @@ def test_pending_trip_card_is_active_trip_scoped_and_expires() -> None:
     assert trip_card_declined("Don't use this photo")
     assert trip_card_declined("I don't like this photo")
     assert trip_card_declined("I don't want you to use this photo")
+    assert trip_photo_declined("Don't use this photo")
+    assert trip_photo_declined("Please don't use the attached photo")
+    assert trip_photo_declined("Don't use attached picture")
+    assert trip_photo_declined("I don't want you to use this photo")
+    assert trip_photo_declined("Don't use it", has_attachment=True)
+    assert trip_photo_declined("Please don't use that", has_attachment=True)
+    assert trip_photo_declined("Don't use this", has_attachment=True)
+    assert trip_photo_declined("Don't use these", has_attachment=True)
+    assert trip_photo_declined("I don't like this", has_attachment=True)
+    assert trip_photo_declined("Not that", has_attachment=True)
+    assert not trip_photo_declined("Don't use it")
+    assert not trip_photo_declined("Don't use this")
+    assert not trip_photo_declined("Don't create a card for my trip")
+    assert not trip_photo_declined("No thanks")
     assert trip_card_declined("I don't want this photo")
     assert trip_card_declined("I don't think we should create a trip card")
     assert trip_card_declined("I don't think we should create a card for my trip")

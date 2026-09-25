@@ -63,12 +63,22 @@ _TRIP_CARD_DECLINE_RE = re.compile(
     r"(?:[\s,]+(?:thanks|thank\s+you))?[.!?]*\s*$",
     re.IGNORECASE,
 )
+_PHOTO_REFERENCE = r"(?:(?:this|that|my|the|a|an)\s+)?(?:attached\s+)?(?:photo|picture|image)"
 _TRIP_PHOTO_DECLINE_RE = re.compile(
-    r"\bnot\s+(?:this|that|my|the)\s+(?:photo|picture|image)\b|"
+    r"\bnot\s+" + _PHOTO_REFERENCE + r"\b|"
     r"\b(?:don't|don’t|dont|do\s+not|never)\s+"
     r"(?:(?:want(?:\s+you)?(?:\s+to)?\s+)?(?:like|use|select|choose|send|share)\s+"
-    r"(?:this|that|my|the)\s+(?:photo|picture|image)|"
-    r"want\s+(?:this|that|my|the)\s+(?:photo|picture|image))\b",
+    + _PHOTO_REFERENCE
+    + r"|want\s+"
+    + _PHOTO_REFERENCE
+    + r")\b",
+    re.IGNORECASE,
+)
+_TRIP_PHOTO_PRONOUN_DECLINE_RE = re.compile(
+    r"\bnot\s+(?:it|this|that|these|them|those)\b|"
+    r"\b(?:don't|don’t|dont|do\s+not|never)\s+"
+    r"(?:(?:want(?:\s+you)?(?:\s+to)?\s+)?(?:like|use|select|choose|send|share)|want)\s+"
+    r"(?:it|this|that|these|them|those)\b",
     re.IGNORECASE,
 )
 
@@ -86,7 +96,15 @@ def trip_card_declined(text: str) -> bool:
     return bool(
         _TRIP_CARD_DECLINE_RE.fullmatch(text)
         or _TRIP_CARD_DECLINE_CONTEXT_RE.search(text)
-        or _TRIP_PHOTO_DECLINE_RE.search(text)
+        or trip_photo_declined(text)
+    )
+
+
+def trip_photo_declined(text: str, *, has_attachment: bool = False) -> bool:
+    return bool(
+        _TRIP_PHOTO_DECLINE_RE.search(text)
+        or has_attachment
+        and _TRIP_PHOTO_PRONOUN_DECLINE_RE.search(text)
     )
 
 
@@ -523,7 +541,9 @@ async def create_trip_card(
         return True
 
 
-async def decline_pending_trip_card(runtime: Any, envelope: IncomingEnvelope, row: Any) -> bool:
+async def decline_pending_trip_card(
+    runtime: Any, envelope: IncomingEnvelope, row: Any, *, photo_refusal: bool = False
+) -> bool:
     if envelope.channel is not Channel.WHATSAPP or envelope.user_id is None:
         return False
     from .outbox import queue_reply
@@ -540,14 +560,17 @@ async def decline_pending_trip_card(runtime: Any, envelope: IncomingEnvelope, ro
             .with_for_update()
         )
         metadata = dict(getattr(conversation, "metadata_json", {}) or {})
-        if pending_trip_card_id(metadata) is None:
+        if pending_trip_card_id(metadata) is None and not photo_refusal:
             return False
-        conversation.metadata_json = {**metadata, "pending_trip_card": None}
+        if metadata.get("pending_trip_card") is not None:
+            conversation.metadata_json = {**metadata, "pending_trip_card": None}
         await queue_reply(
             runtime.coordinator,
             repo,
             envelope,
-            "No problem. I won't make a trip photo card. You can ask for one anytime.",
+            "Understood. I won't use it for your trip card."
+            if photo_refusal
+            else "No problem. I won't make a trip photo card. You can ask for one anytime.",
         )
     return True
 
@@ -664,5 +687,6 @@ __all__ = [
     "create_trip_card",
     "extract",
     "image_intent",
+    "trip_photo_declined",
     "trip_card_intent",
 ]

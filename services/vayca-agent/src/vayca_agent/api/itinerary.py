@@ -640,47 +640,52 @@ async def get_agenda(auth=Depends(access)):
         )
         # The configured Places key is intentionally browser-visible for Maps Embed.
         result["maps_embed_key"] = getattr(coordinator, "google_maps_embed_api_key", None)
-        conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
-        metadata = conversation.metadata_json if conversation else {}
-        drafts = metadata.get("itinerary_drafts") if isinstance(metadata, Mapping) else {}
-        has_stored = isinstance(drafts, Mapping) and str(scope[2]) in drafts
-        recent = _recent_recommendations(conversation, scope[2])
-        if has_stored:
-            result["recommendations"] = await get_or_freeze_draft(
-                uow.repository,
-                conversation,
-                tenant_id=scope[0],
-                actor_user_id=scope[1],
-                trip_id=scope[2],
-            )
-        elif recent and recent.get("itinerary"):
-            result["recommendations"] = await get_or_freeze_draft(
-                uow.repository,
-                conversation,
-                tenant_id=scope[0],
-                actor_user_id=scope[1],
-                trip_id=scope[2],
-                fallback=recent,
-            )
+        if decision["mode"] == "view":
+            result["recommendations"] = None
+            result["replan_proposal"] = None
+            result["last_replan_change"] = None
+            result["question_options"] = None
         else:
-            result["recommendations"] = recent
-        proposal = metadata.get("replan_proposal") if isinstance(metadata, Mapping) else None
-        result["replan_proposal"] = (
-            proposal
-            if isinstance(proposal, Mapping) and proposal.get("status") == "proposed"
-            else None
-        )
-        result["last_replan_change"] = (
-            metadata.get("last_replan_change") if isinstance(metadata, Mapping) else None
-        )
-        recent_question = _recent_question(conversation, scope[2], scope[1])
-        result["question_options"] = (
-            recent_question
-            if decision["mode"] != "view"
-            and recent_question
-            and recent_question.get("input_revision") == result["trip"].get("revision")
-            else None
-        )
+            conversation = await _draft_conversation(uow.repository, scope, token, lock=True)
+            metadata = conversation.metadata_json if conversation else {}
+            drafts = metadata.get("itinerary_drafts") if isinstance(metadata, Mapping) else {}
+            has_stored = isinstance(drafts, Mapping) and str(scope[2]) in drafts
+            recent = _recent_recommendations(conversation, scope[2])
+            if has_stored:
+                result["recommendations"] = await get_or_freeze_draft(
+                    uow.repository,
+                    conversation,
+                    tenant_id=scope[0],
+                    actor_user_id=scope[1],
+                    trip_id=scope[2],
+                )
+            elif recent and recent.get("itinerary"):
+                result["recommendations"] = await get_or_freeze_draft(
+                    uow.repository,
+                    conversation,
+                    tenant_id=scope[0],
+                    actor_user_id=scope[1],
+                    trip_id=scope[2],
+                    fallback=recent,
+                )
+            else:
+                result["recommendations"] = recent
+            proposal = metadata.get("replan_proposal") if isinstance(metadata, Mapping) else None
+            result["replan_proposal"] = (
+                proposal
+                if isinstance(proposal, Mapping) and proposal.get("status") == "proposed"
+                else None
+            )
+            result["last_replan_change"] = (
+                metadata.get("last_replan_change") if isinstance(metadata, Mapping) else None
+            )
+            recent_question = _recent_question(conversation, scope[2], scope[1])
+            result["question_options"] = (
+                recent_question
+                if recent_question
+                and recent_question.get("input_revision") == result["trip"].get("revision")
+                else None
+            )
         result["last_synced_at"] = datetime.now(UTC).isoformat()
         result["sync_age_seconds"] = 0
     return JSONResponse(result, headers=HEADERS)

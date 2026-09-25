@@ -69,6 +69,7 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
             destination="Paris",
             starts_on=date(2026, 10, 1),
             ends_on=date(2026, 10, 8),
+            member_user_ids=[people[2].id],
         )
         shared_stop = await repo.create_trip_item(
             tenant.id,
@@ -101,7 +102,14 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
                     "hash": hashlib.sha256(legacy_secret.encode()).hexdigest(),
                     "trip_id": str(trip.id),
                     "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
-                }
+                },
+                "recommendation_options": {
+                    "trip_id": str(trip.id),
+                    "expires_at": (datetime.now(UTC) + timedelta(hours=2)).isoformat(),
+                    "options": [{"title": "Owner-only draft"}],
+                },
+                "replan_proposal": {"status": "proposed", "title": "Owner-only replan"},
+                "last_replan_change": {"summary": "Owner-only change"},
             },
         )
         legacy_token = f"{conversation.id}.{legacy_secret}"
@@ -207,9 +215,28 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
                 # The old view session cannot obtain edits through a second invitation.
                 await resolve_access_session(repo, view_session["token"], required="edit")
             await session.commit()
+        owner_agenda = (await client.get("/itinerary/api", headers=headers)).json()
+        assert owner_agenda["recommendations"]["options"] == [{"title": "Owner-only draft"}]
+        assert owner_agenda["replan_proposal"]["title"] == "Owner-only replan"
+        assert owner_agenda["last_replan_change"]["summary"] == "Owner-only change"
+        view_agenda_response = await client.get(
+            "/itinerary/api", headers=auth(view_session["token"])
+        )
+        assert view_agenda_response.status_code == 200, view_agenda_response.text
+        view_agenda = view_agenda_response.json()
+        assert view_agenda["trip"]["access_mode"] == "view"
+        assert view_agenda["recommendations"] is None
+        assert view_agenda["replan_proposal"] is None
+        assert view_agenda["last_replan_change"] is None
+        assert view_agenda["question_options"] is None
         assert (
             await client.delete("/itinerary/api/shares/" + single["grant_id"], headers=headers)
         ).status_code == 200
+        async with factory() as session:
+            direct_member_session = await create_access_session(
+                Repository(session), tenant.id, people[2].id, trip.id
+            )
+            assert direct_member_session["token"]
         member_tokens = []
         for index, person in enumerate(people[:2]):
             message = IncomingEnvelope(
@@ -274,6 +301,9 @@ async def test_preserved_group_sharing_permissions_and_revocation(engine, monkey
         assert revoked.status_code == 200
         for token in member_tokens:
             assert (await client.get("/itinerary/api", headers=auth(token))).status_code == 401
+        async with factory() as session:
+            with pytest.raises(TenantScopeError):
+                await create_access_session(Repository(session), tenant.id, people[0].id, trip.id)
         # A separate public link stays active, until explicitly revoked.
         assert (await client.get("/itinerary/api", headers=public_headers)).status_code == 200
         assert (

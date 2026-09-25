@@ -666,6 +666,90 @@ async def test_decline_photo_and_pdf_routing(engine, monkeypatch, refusal):  # n
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("caption", ["Please don't use this", "I don't like this"])
+async def test_explicit_photo_use_refusal_skips_photo_processing(engine, monkeypatch, caption):  # noqa: F811
+    factory, coordinator, source, tenant, owner, _, trip, _ = await owner_context(engine)
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.session.scalar(
+            select(Conversation).where(
+                Conversation.tenant_id == tenant,
+                Conversation.owner_user_id == owner,
+            )
+        )
+        conversation.metadata_json = {
+            **conversation.metadata_json,
+            "pending_trip_card": {
+                "trip_id": str(trip.id),
+                "expires_at": (datetime.now(UTC) + timedelta(hours=24)).isoformat(),
+            },
+        }
+
+    processed_photos = []
+
+    async def record_photo_processing(runtime, envelope, row):
+        processed_photos.append(envelope)
+
+    monkeypatch.setattr(photo_inbox, "extract", record_photo_processing)
+    refusal = source.model_copy(
+        update={
+            "envelope_id": uuid4(),
+            "external_message_id": str(uuid4()),
+            "text": caption,
+            "attachments": [
+                MessageAttachment(
+                    filename="selected-trip-photo.jpg",
+                    content_type="image/jpeg",
+                    external_id="traveler-selected-photo",
+                )
+            ],
+        }
+    )
+    queued = await receive(
+        coordinator,
+        refusal,
+        "whatsapp",
+        refusal.external_message_id,
+        {"text": refusal.text},
+        refusal.external_thread_id,
+    )
+    async with UnitOfWork(factory) as uow:
+        work = await uow.session.get(InboundWork, UUID(queued["work_id"]))
+        assert work.result == {"photo_use_declined": True}
+
+    status = await process(Runtime(coordinator, graph=None), tenant, UUID(queued["work_id"]))
+    assert status == "completed"
+    assert processed_photos == []
+    async with UnitOfWork(factory) as uow:
+        conversation = await uow.session.scalar(
+            select(Conversation).where(
+                Conversation.tenant_id == tenant,
+                Conversation.owner_user_id == owner,
+            )
+        )
+        assert conversation.metadata_json["pending_trip_card"] is None
+        deliveries = list(
+            await uow.session.scalars(
+                select(OutboundDelivery).where(
+                    OutboundDelivery.tenant_id == tenant,
+                    OutboundDelivery.user_id == owner,
+                )
+            )
+        )
+        assert any(
+            "I won't use it for your trip card" in delivery.message["text"]
+            for delivery in deliveries
+        )
+        card_event = await uow.session.scalar(
+            select(DomainEvent).where(
+                DomainEvent.tenant_id == tenant,
+                DomainEvent.aggregate_id == trip.id,
+                DomainEvent.event_type == "trip.card_photo_selected",
+            )
+        )
+        assert card_event is None
+
+
+@pytest.mark.asyncio
 async def test_day_approval_is_atomic_and_idempotent(engine):  # noqa: F811
     factory, coordinator, source, tenant, owner, _, trip, token = await owner_context(engine)
     auth = (coordinator, (tenant, owner, trip.id), token)

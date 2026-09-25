@@ -128,9 +128,16 @@ async def receive(coordinator, envelope, provider, webhook_id, payload, thread_i
             single_trip_card_photo,
             trip_card_declined,
             trip_card_intent,
+            trip_photo_declined,
         )
 
         if (
+            envelope.attachments
+            and envelope.channel is Channel.WHATSAPP
+            and trip_photo_declined(envelope.text, has_attachment=True)
+        ):
+            work.result = {"photo_use_declined": True}
+        elif (
             envelope.attachments
             and envelope.channel is Channel.WHATSAPP
             and trip_card_intent(envelope.text)

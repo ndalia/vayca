@@ -310,8 +310,18 @@ class Runtime:
             single_trip_card_photo,
             trip_card_declined,
             trip_card_intent,
+            trip_photo_declined,
         )
 
+        if envelope.channel is Channel.WHATSAPP and trip_photo_declined(
+            envelope.text, has_attachment=bool(envelope.attachments)
+        ):
+            await decline_pending_trip_card(self, envelope, row, photo_refusal=True)
+            return {
+                "status": "completed",
+                "message_id": str(getattr(row, "id", envelope.envelope_id)),
+                "response_text": "Understood. I won't use it for your trip card.",
+            }
         if envelope.attachments:
             if envelope.channel is Channel.WHATSAPP and trip_card_declined(envelope.text):
                 await decline_pending_trip_card(self, envelope, row)

@@ -15,6 +15,7 @@ from sqlalchemy.orm import aliased
 
 from vayca_agent.db.models import (
     ChannelIdentity,
+    ContextMembership,
     DomainEvent,
     FriendRequest,
     GraphDimension,
@@ -1045,6 +1046,33 @@ async def trip_access(repo, tenant_id: UUID, user_id: UUID, trip_id: UUID, *, re
         and required == "view"
         and (access is None or not access.permission_set.get("view"))
     ):
+        if access is None:
+            prior_access = await repo.session.scalar(
+                select(TripAccess.id)
+                .where(
+                    TripAccess.tenant_id == tenant_id,
+                    TripAccess.trip_id == trip_id,
+                    TripAccess.user_id == user_id,
+                )
+                .limit(1)
+            )
+            direct_membership = await repo.session.scalar(
+                select(ContextMembership.id)
+                .join(
+                    UserPersonLink,
+                    (UserPersonLink.tenant_id == ContextMembership.tenant_id)
+                    & (UserPersonLink.person_id == ContextMembership.person_id),
+                )
+                .where(
+                    ContextMembership.tenant_id == tenant_id,
+                    ContextMembership.space_id == trip.shared_space_id,
+                    ContextMembership.status == "active",
+                    UserPersonLink.user_id == user_id,
+                )
+                .limit(1)
+            )
+            if prior_access is not None and direct_membership is None:
+                raise TenantScopeError("trip access is not available")
         return {
             "trip": trip,
             "mode": "member",
